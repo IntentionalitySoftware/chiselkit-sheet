@@ -2,24 +2,18 @@
 
 //! Capability tiers (Milestone 5 spike). Not an upstream file.
 //!
-//! `required_tier` is the single declarative table; `evaluate_function` asks
-//! it once (only when `tier3_full` is off) and sends excluded functions to the
-//! one cold stub below, so LTO can drop their implementations.
+//! The tier lists (`tier0!`..`tier2!`, everything else is tier 3) are the
+//! single declarative table. Below `tier3_full`, the one line added to
+//! `evaluate_function` (`tier_dispatch!`) returns through `Model::tier_dispatch`,
+//! an out-of-line match over the installed tiers' functions; the upstream
+//! dispatch `match` is then dead and LTO drops every implementation only it
+//! reaches. Excluded functions go to the one cold stub,
+//! `capability_not_installed`. Under `tier3_full` the macro expands to nothing.
 
 use crate::calc_result::CalcResult;
 use crate::expressions::token::Error;
 use crate::expressions::types::CellReferenceIndex;
 use crate::functions::Function;
-
-pub const INSTALLED_TIER: u8 = if cfg!(feature = "tier3_full") {
-    3
-} else if cfg!(feature = "tier2_finance") {
-    2
-} else if cfg!(feature = "tier1_table") {
-    1
-} else {
-    0
-};
 
 macro_rules! tier0 {
     () => {
@@ -103,24 +97,8 @@ pub const fn required_tier(kind: &Function) -> u8 {
     }
 }
 
-/// Expands to a `match` on the function kind that returns the stub for every
-/// function above the installed tier. Being a switch on the same discriminant
-/// as the dispatch `match`, LLVM folds it into the dispatch and drops the
-/// excluded arms (and with them the implementations).
-macro_rules! tier_gate {
-    ($kind:expr, $cell:expr) => {
-        match $kind {
-            $crate::tiers::tier0!() => {}
-            #[cfg(feature = "tier1_table")]
-            $crate::tiers::tier1!() => {}
-            #[cfg(feature = "tier2_finance")]
-            $crate::tiers::tier2!() => {}
-            _ => return $crate::tiers::capability_not_installed($kind, $cell),
-        }
-    };
-}
 #[allow(unused_imports)]
-pub(crate) use {tier0, tier1, tier2, tier_gate};
+pub(crate) use {tier0, tier1, tier2};
 
 /// True in every build below `tier3_full`. A constant, so in the full build
 /// the branch in `evaluate_function` folds away and in a tier build the
@@ -128,7 +106,7 @@ pub(crate) use {tier0, tier1, tier2, tier_gate};
 /// implementation only it reaches.
 pub(crate) const GATED: bool = !cfg!(feature = "tier3_full");
 
-/// Option B3: a tier's own dispatch table. Used as the first statement of
+/// The tier gate. Used as the first statement of
 /// `evaluate_function`: `crate::tiers::tier_dispatch!(self, kind, args, cell);`
 #[cfg(feature = "tier3_full")]
 macro_rules! tier_dispatch {
@@ -138,119 +116,7 @@ macro_rules! tier_dispatch {
 macro_rules! tier_dispatch {
     ($s:ident, $kind:expr, $args:expr, $cell:expr) => {
         if $crate::tiers::GATED {
-            return match $kind {
-            $crate::functions::Function::Sum => $s.fn_sum($args, $cell),
-            $crate::functions::Function::Average => $s.fn_average($args, $cell),
-            $crate::functions::Function::Min => $s.fn_min($args, $cell),
-            $crate::functions::Function::Max => $s.fn_max($args, $cell),
-            $crate::functions::Function::If => $s.fn_if($args, $cell),
-            $crate::functions::Function::Round => $s.fn_round($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Xlookup => $s.fn_xlookup($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Index => $s.fn_index($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Match => $s.fn_match($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Sumifs => $s.fn_sumifs($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Countifs => $s.fn_countifs($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Filter => $s.fn_filter($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Sort => $s.fn_sort($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Unique => $s.fn_unique($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Sumif => $s.fn_sumif($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Countif => $s.fn_countif($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Count => $s.fn_count($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Counta => $s.fn_counta($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Averageif => $s.fn_averageif($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Averageifs => $s.fn_averageifs($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Vlookup => $s.fn_vlookup($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Hlookup => $s.fn_hlookup($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::And => $s.fn_and($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Or => $s.fn_or($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Not => $s.fn_not($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Iferror => $s.fn_iferror($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Abs => $s.fn_abs($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Len => $s.fn_len($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Left => $s.fn_left($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Right => $s.fn_right($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Mid => $s.fn_mid($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Upper => $s.fn_upper($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Lower => $s.fn_lower($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Trim => $s.fn_trim($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Concat => $s.fn_concat($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Concatenate => $s.fn_concatenate($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Text => $s.fn_text($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Find => $s.fn_find($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Search => $s.fn_search($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Substitute => $s.fn_substitute($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Value => $s.fn_value($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Date => $s.fn_date($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Day => $s.fn_day($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Month => $s.fn_month($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Year => $s.fn_year($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Today => $s.fn_today($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Now => $s.fn_now($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Edate => $s.fn_edate($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Eomonth => $s.fn_eomonth($args, $cell),
-            #[cfg(feature = "tier1_table")]
-            $crate::functions::Function::Weekday => $s.fn_weekday($args, $cell),
-            #[cfg(feature = "tier2_finance")]
-            $crate::functions::Function::Npv => $s.fn_npv($args, $cell),
-            #[cfg(feature = "tier2_finance")]
-            $crate::functions::Function::Irr => $s.fn_irr($args, $cell),
-            #[cfg(feature = "tier2_finance")]
-            $crate::functions::Function::Xirr => $s.fn_xirr($args, $cell),
-            #[cfg(feature = "tier2_finance")]
-            $crate::functions::Function::Pmt => $s.fn_pmt($args, $cell),
-            #[cfg(feature = "tier2_finance")]
-            $crate::functions::Function::Pv => $s.fn_pv($args, $cell),
-            #[cfg(feature = "tier2_finance")]
-            $crate::functions::Function::Fv => $s.fn_fv($args, $cell),
-            #[cfg(feature = "tier2_finance")]
-            $crate::functions::Function::Let => $s.fn_let($args, $cell),
-            #[cfg(feature = "tier2_finance")]
-            $crate::functions::Function::Lambda => $s.fn_lambda($args, $cell),
-                _ => $crate::tiers::capability_not_installed($kind, $cell),
-            };
+            return $s.tier_dispatch($kind, $args, $cell);
         }
     };
 }
@@ -264,5 +130,132 @@ pub(crate) fn capability_not_installed(kind: &Function, cell: CellReferenceIndex
         error: Error::NIMPL,
         origin: cell,
         message: format!("CapabilityNotInstalled:tier{}", required_tier(kind)),
+    }
+}
+
+/// Option B4: the tier's dispatch table, kept out of line so the frames of
+/// the recursive evaluator functions it is called from do not grow.
+#[cfg(not(feature = "tier3_full"))]
+impl crate::model::Model<'_> {
+    #[inline(never)]
+    pub(crate) fn tier_dispatch(
+        &mut self,
+        kind: &Function,
+        args: &[crate::expressions::parser::Node],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
+        match kind {
+            Function::Sum => self.fn_sum(args, cell),
+            Function::Average => self.fn_average(args, cell),
+            Function::Min => self.fn_min(args, cell),
+            Function::Max => self.fn_max(args, cell),
+            Function::If => self.fn_if(args, cell),
+            Function::Round => self.fn_round(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Xlookup => self.fn_xlookup(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Index => self.fn_index(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Match => self.fn_match(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Sumifs => self.fn_sumifs(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Countifs => self.fn_countifs(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Filter => self.fn_filter(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Sort => self.fn_sort(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Unique => self.fn_unique(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Sumif => self.fn_sumif(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Countif => self.fn_countif(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Count => self.fn_count(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Counta => self.fn_counta(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Averageif => self.fn_averageif(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Averageifs => self.fn_averageifs(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Vlookup => self.fn_vlookup(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Hlookup => self.fn_hlookup(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::And => self.fn_and(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Or => self.fn_or(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Not => self.fn_not(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Iferror => self.fn_iferror(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Abs => self.fn_abs(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Len => self.fn_len(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Left => self.fn_left(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Right => self.fn_right(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Mid => self.fn_mid(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Upper => self.fn_upper(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Lower => self.fn_lower(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Trim => self.fn_trim(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Concat => self.fn_concat(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Concatenate => self.fn_concatenate(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Text => self.fn_text(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Find => self.fn_find(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Search => self.fn_search(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Substitute => self.fn_substitute(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Value => self.fn_value(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Date => self.fn_date(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Day => self.fn_day(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Month => self.fn_month(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Year => self.fn_year(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Today => self.fn_today(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Now => self.fn_now(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Edate => self.fn_edate(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Eomonth => self.fn_eomonth(args, cell),
+            #[cfg(feature = "tier1_table")]
+            Function::Weekday => self.fn_weekday(args, cell),
+            #[cfg(feature = "tier2_finance")]
+            Function::Npv => self.fn_npv(args, cell),
+            #[cfg(feature = "tier2_finance")]
+            Function::Irr => self.fn_irr(args, cell),
+            #[cfg(feature = "tier2_finance")]
+            Function::Xirr => self.fn_xirr(args, cell),
+            #[cfg(feature = "tier2_finance")]
+            Function::Pmt => self.fn_pmt(args, cell),
+            #[cfg(feature = "tier2_finance")]
+            Function::Pv => self.fn_pv(args, cell),
+            #[cfg(feature = "tier2_finance")]
+            Function::Fv => self.fn_fv(args, cell),
+            #[cfg(feature = "tier2_finance")]
+            Function::Let => self.fn_let(args, cell),
+            #[cfg(feature = "tier2_finance")]
+            Function::Lambda => self.fn_lambda(args, cell),
+            _ => capability_not_installed(kind, cell),
+        }
     }
 }
