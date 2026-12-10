@@ -171,6 +171,7 @@ def _author(spec, locked, rng):
             labels["triple"].append([*addr, patch])
     if rng:
         defined.append(["ExposureBand", layout.translate(f"{spec.sheet}!$B$4:$B$1003", 3, last)])
+        defined.append(["InputWindow", layout.translate(f"{spec.sheet}!$B$6:$C$7", 3, last)])
         inputs[1, 3, 2] = "=SUM(ExposureBand)"
         substitutions = re.compile(r"\b(" + "|".join(names) + r")\b")
         for (s, r, c), raw in inputs.items():

@@ -27,7 +27,9 @@ fresh business records, unrelated tab aliases, independently assigned IDs/order
 and layout offsets, new titles, KPI labels, headers, driver aliases and ranges.
 Every scenario formula in a variant applies that workbook's seeded calibration
 coefficient to the original sensitivity result. Its named `ExposureBand` ledger
-column is used by the first summary subtotal. The three-statement triple changes opening debt and
+column is used by the first summary subtotal. A second name, `InputWindow`,
+spans a 2×2 editable rectangle; the patch gate addresses each corner by offset
+from that name. The three-statement triple changes opening debt and
 the two live scenario selectors; it does not change affiliate calculations.
 
 To intentionally regenerate **only** the label locks after reviewing an authoring

@@ -106,6 +106,10 @@ def compare(root, ids):
                 bad = semantic(plan[0][:1], digest) + [["t", len(digest["t"]), "unknown", 0, "91"]]
                 check(ask({"patch": bad}) == {"error": True, "state": snaps[0]["state"]},
                       f"{case}: non-atomic rejection")
+                scalar = semantic(plan[0][:1], digest)[0][2]
+                for dr, dc in ((0, 1), (-1, 0)):
+                    check(ask({"patch": [["n", scalar, dr, dc, "9"]]}) ==
+                          {"error": True, "state": snaps[0]["state"]}, f"{case}: named range overrun")
                 for tx, (ops, snap) in enumerate(zip(plan, snaps[1:], strict=True), 2):
                     result = ask({"patch": semantic(ops, digest)})
                     check(result.get("state") == snap["state"],
@@ -119,6 +123,9 @@ def compare(root, ids):
                     if tx == 2:
                         print(wire([case, "digest", text]), file=counts)
                         print(wire([case, "triple", diff]), file=counts)
+                        refreshed = ask({"describe": 1500})["digest"]
+                        digest = catalogue(refreshed, expect)
+                        print(wire([case, "refresh", refreshed]), file=counts)
             with session(exe) as ask:
                 ask(book)
                 check(ask({"describe": 1500}) == {"digest": text}, f"{case}: fresh-process digest")

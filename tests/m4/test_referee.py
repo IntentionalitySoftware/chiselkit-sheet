@@ -6,6 +6,14 @@ from referee import catalogue, compact_diff, direct, semantic, wire
 
 
 class RefereeTest(unittest.TestCase):
+    def test_facade_key_is_not_label_alone_or_a_transient_index(self):
+        target = ["Growth", 97, 14, 5]
+        other = ["Growth", 5, 9, 2]
+        for params in ([other, target], [target, other]):
+            self.assertEqual(semantic([("p", target, (), "0.05")],
+                                      {"s": [[5, "Costs"], [97, "Sales"]], "p": params}),
+                             [["p", "Sales", "Growth", "0.05"]])
+
     def test_resolve_without_ground_truth_coordinates(self):
         left, right = ["units", 27, 3, 2], ["price", 3, 9, 1]
         table = [27, 9, 4, 90, ["margin", "cost"]]

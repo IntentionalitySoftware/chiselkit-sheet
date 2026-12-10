@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import random
+import re
 from collections import Counter
 
 
@@ -74,6 +75,14 @@ def compact_diff(tx, moved, digest):
     return {"tx": tx, "k": [ids, values], "other": [count, b64(other.digest())]}
 
 
+def a1(text):
+    letters, digits = re.fullmatch(r"\$?([A-Z]+)\$?(\d+)", text).groups()
+    col = 0
+    for ch in letters:
+        col = col * 26 + ord(ch) - ord("A") + 1
+    return int(digits), col
+
+
 def patch_plan(book, labels, seed):
     """Emit abstract operations keyed by semantic catalogue entries, NOT candidate indices."""
     rng = random.Random(seed)
@@ -93,14 +102,28 @@ def patch_plan(book, labels, seed):
             offset = rng.randrange(last - top)
             columns.append(("t", t, (ci, offset), str(12000 + len(columns))))
     kpis = [("k", item, (), str(33000 + i)) for i, item in enumerate(labels["kpis"])]
+    named = []
+    for name, expr in book["names"]:
+        tab, rect = expr.split("!")
+        sheet, = [s for s, title in book["sheets"] if title == tab]
+        start, _, end = rect.partition(":")
+
+        top, left = a1(start)
+        bottom, right = a1(end or start)
+        for dr in sorted({0, bottom - top}):
+            for dc in sorted({0, right - left}):
+                named.append(("n", [name, sheet, top, left], (dr, dc), str(21000 + len(named))))
     rng.shuffle(parameters)
     rng.shuffle(columns)
     rng.shuffle(kpis)
-    return [first, [], parameters, columns, kpis]
+    return [first, [], parameters, named, columns, kpis]
 
 
 def direct(ops):
     def address(kind, item, args):
+        if kind == "n":
+            _, s, r, c = item
+            return s, r + args[0], c + args[1]
         if kind != "t":
             return tuple(item[1:])
         ci, offset = args
@@ -112,7 +135,10 @@ def semantic(ops, digest):
     sheets = dict(digest["s"])
     result = []
     for kind, item, args, raw in ops:
-        if kind == "t":
+        if kind == "n":
+            name, = [name for name, _ in digest["n"] if name == item[0]]
+            result.append(["n", name, *args, raw])
+        elif kind == "t":
             col, offset = args
             sheet, header = sheets[item[0]], item[-1][col]
             idx, = [i for i, t in enumerate(digest["t"]) if sheets[t[0]] == sheet and header in t[-1]]

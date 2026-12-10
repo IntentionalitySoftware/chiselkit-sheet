@@ -93,9 +93,17 @@ class FixtureTests(unittest.TestCase):
                         (_, tab, start), (_, _, stop) = expr[2:]
                         s, top, left, bottom, _ = tables[role_ids[2]]
                         self.assertEqual(names[tab], s)
-                        self.assertEqual(coordinates(start), (top + 1, left + 1))
-                        self.assertEqual(coordinates(stop), (bottom, left + 1))
-                self.assertEqual(len(range_names), int(case_id != slug))
+                        if name == "ExposureBand":
+                            self.assertEqual(coordinates(start), (top + 1, left + 1))
+                            self.assertEqual(coordinates(stop), (bottom, left + 1))
+                        else:
+                            self.assertEqual(name, "InputWindow")
+                            self.assertEqual(coordinates(start), (top + 3, left + 1))
+                            self.assertEqual(coordinates(stop), (top + 4, left + 2))
+                            for r in (top + 3, top + 4):
+                                for c in (left + 1, left + 2):
+                                    self.assertFalse(cells[s, r, c].startswith("="))
+                self.assertCountEqual(range_names, [] if case_id == slug else ["ExposureBand", "InputWindow"])
                 expected_kpis = []
                 for s in [role_ids[0], *role_ids[4:]]:
                     start = min(c for sid, _, c in cells if sid == s)
