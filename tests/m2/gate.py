@@ -12,6 +12,9 @@ from tempfile import TemporaryDirectory
 
 from dynamic import scenarios as dynamic
 from graphs import scenarios as graphs
+from redteam.cold_chain import scenarios as cold_work
+from redteam.cycle_histories import scenarios as cycle_histories
+from redteam.dependency_reads import scenarios as dependency_reads
 from redteam.references import scenarios as references
 from redteam.spills import scenarios as spills
 from redteam.transactions import scenarios as transactions
@@ -122,6 +125,9 @@ def oracle_phase(case, directory):
         state = result["state"]
         if "oracle_sines" in batch:
             equal(result["sin_calls"], batch["oracle_sines"], "physical full-evaluation control")
+        if "oracle_sines_min" in batch and result["sin_calls"] < batch["oracle_sines_min"]:
+            raise AssertionError(f"oracle made only {result['sin_calls']} sin calls, "
+                                 f"expected at least {batch['oracle_sines_min']}")
         if batch.get("reject"):
             equal(state, previous, f"oracle rejection {i}")
         else:
@@ -136,6 +142,9 @@ def oracle_phase(case, directory):
             if case["name"] == "wire-vector" and tx == 2:
                 wire_selftest(previous, state, batch)
         cells = indexed(state)
+        for p in case.get("numeric_children", []):
+            raw, value = cells.get(p, (None, BLANK))
+            equal((raw, value[0]), (None, "number"), f"oracle spill child {i} {p}")
         for s, r, c, value in batch.get("witness", []):
             equal(cells.get((s, r, c), (None, BLANK))[1], value, f"oracle witness {i} {s},{r},{c}")
         previous = state
@@ -219,7 +228,7 @@ def candidate_phase(case, directory):
             equal((actual["diff"], actual["delta"]), (None, None), "rejection")
         else:
             tx = len(deltas) + 1
-            if "oracle_sines" in b and actual["sin_calls"] > b["cone"] + 2:
+            if ("oracle_sines" in b or "oracle_sines_min" in b) and actual["sin_calls"] > b["cone"] + 2:
                 stats = json.loads(actual["diff"])["stats"]
                 raise AssertionError(f"tx {tx}: observed {actual['sin_calls']} actual sin calls; "
                                      f"cone {b['cone']} + 2; stats={stats}")
@@ -296,7 +305,9 @@ def main():
     build("oracle")
     with TemporaryDirectory() as tmp:
         suite = list(itertools.chain([atomicity(), wire_vector()], dynamic(), graphs(cases, seed),
-                                     [trig_probe(seed)], transactions(), references(), spills()))
+                                     [trig_probe(seed)], transactions(), references(), spills(),
+                                     dependency_reads(), cold_work(),
+                                     cycle_histories(max(4, cases // 4), seed)))
         for i, case in enumerate(suite):
             directory = Path(tmp) / str(i)
             directory.mkdir()
