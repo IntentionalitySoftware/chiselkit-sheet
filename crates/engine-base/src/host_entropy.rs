@@ -16,6 +16,11 @@ pub fn reset(seed: u64) {
     STATE.with(|s| s.set(seed));
 }
 
+/// The current stream state, for restoring it later with `reset`.
+pub fn state() -> u64 {
+    STATE.with(|s| s.get())
+}
+
 /// Advances the stream and returns the high 53 bits of the output as a
 /// binary64 number in `[0, 1)`.
 pub fn draw() -> f64 {

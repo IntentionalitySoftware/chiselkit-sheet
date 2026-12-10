@@ -54,6 +54,33 @@ pub struct Workbook {
     tx_id: u64,
 }
 
+/// The batch clock and entropy stream, installed on this thread for one
+/// batch. Dropping it restores whatever the thread held before, so neither
+/// leaks into another workbook or a later operation.
+struct HostScope {
+    clock_ms: i64,
+    entropy: u64,
+}
+
+impl HostScope {
+    fn install(clock_ms: i64, seed: u64) -> Self {
+        let scope = Self {
+            clock_ms: mock_time::get_milliseconds_since_epoch(),
+            entropy: host_entropy::state(),
+        };
+        mock_time::set_mock_time(clock_ms);
+        host_entropy::reset(seed);
+        scope
+    }
+}
+
+impl Drop for HostScope {
+    fn drop(&mut self) {
+        mock_time::set_mock_time(self.clock_ms);
+        host_entropy::reset(self.entropy);
+    }
+}
+
 fn valid_sheet_name(name: &str) -> bool {
     let invalid = ['\\', '/', '*', '?', ':', '[', ']'];
     !name.is_empty() && name.chars().count() <= 31 && !name.contains(&invalid[..])
@@ -169,8 +196,7 @@ impl Workbook {
     ) -> Result<(MutationDiff, RowDelta), String> {
         self.validate(&ops, seed)?;
         let before = self.values()?;
-        mock_time::set_mock_time(clock_ms);
-        host_entropy::reset(seed);
+        let _host = HostScope::install(clock_ms, seed);
         let mut written: BTreeSet<Key> = BTreeSet::new();
         for op in &ops {
             match op {
@@ -204,6 +230,16 @@ impl Workbook {
             ops,
         };
         Ok((diff, delta))
+    }
+
+    /// Whether IronCalc stored the cell as a formula, rather than as a value.
+    fn stores_formula(&self, (sheet, row, column): Key) -> bool {
+        self.model
+            .workbook
+            .worksheet(sheet)
+            .ok()
+            .and_then(|w| w.cell(row, column))
+            .is_some_and(|cell| cell.has_formula())
     }
 
     fn index(&self, sheet_id: u32) -> Option<u32> {
@@ -305,7 +341,7 @@ impl Workbook {
             formula_hash: self
                 .inputs
                 .get(&key)
-                .filter(|input| input.starts_with('='))
+                .filter(|input| input.starts_with('=') && self.stores_formula(key))
                 .map(|input| formula_hash(input)),
         };
         let mut changed_inputs: Vec<CellChange> = written
@@ -534,6 +570,49 @@ mod batch_tests {
             (CellValue::Number(a), CellValue::Number(b)) => assert_eq!(b - a, 1.0),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn host_clock_and_entropy_stay_inside_the_batch() {
+        let clock = mock_time::get_milliseconds_since_epoch();
+        host_entropy::reset(7);
+        let mut wb = Workbook::new().unwrap();
+        wb.apply_batch(vec![set(1, 1, 1, "=RAND()")], i64::MAX, 0)
+            .unwrap();
+        assert_eq!(mock_time::get_milliseconds_since_epoch(), clock);
+        assert_eq!(host_entropy::state(), 7);
+        let mut other = Workbook::new().unwrap();
+        let (diff, delta) = other.apply_batch(vec![], 0, 0).unwrap();
+        assert_eq!(delta.tx_id, 1);
+        assert!(diff.changed_inputs.is_empty() && diff.recomputed_dependents.is_empty());
+    }
+
+    #[test]
+    fn only_stored_eq_formulas_have_a_hash() {
+        let mut wb = Workbook::new().unwrap();
+        let inputs = [
+            "=", "'=A1", " =1", "+A1", "-A1", "+1", "-1", "=\"=\"", "= 1",
+        ];
+        let ops = (1..)
+            .zip(inputs)
+            .map(|(row, input)| set(1, row, 1, input))
+            .collect();
+        let diff = apply(&mut wb, ops);
+        let hashes: Vec<Option<String>> = diff
+            .changed_inputs
+            .iter()
+            .map(|c| c.formula_hash.clone())
+            .collect();
+        let mut expected = vec![None; 7];
+        expected.push(Some(formula_hash("=\"=\"")));
+        expected.push(Some(formula_hash("= 1")));
+        assert_eq!(hashes, expected);
+        assert_eq!(value_of(&wb, 1), CellValue::Text("=".into()));
+        assert_eq!(value_of(&wb, 8), CellValue::Text("=".into()));
+    }
+
+    fn value_of(wb: &Workbook, row: i32) -> CellValue {
+        wb.cell_value(0, row, 1).unwrap()
     }
 
     #[test]
