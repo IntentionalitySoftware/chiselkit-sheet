@@ -7,11 +7,19 @@ use crate::{
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn random() -> f64 {
+    #[cfg(feature = "chiselkit")]
+    if let Some(value) = crate::chisel::host_random() {
+        return value;
+    }
     rand::random()
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn random() -> f64 {
+    #[cfg(feature = "chiselkit")]
+    if let Some(value) = crate::chisel::host_random() {
+        return value;
+    }
     use js_sys::Math;
     Math::random()
 }

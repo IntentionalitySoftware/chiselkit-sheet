@@ -1539,6 +1539,11 @@ impl<'a> Model<'a> {
         let CellReferenceIndex { sheet, row, column } = anchor;
         let height = array.len() as i32;
         let width = array[0].len() as i32;
+        #[cfg(feature = "chiselkit")]
+        self.evaluation
+            .chisel
+            .wanted
+            .insert((sheet, row, column), (width, height));
         let spill_error = |message: &str| {
             Some(CalcResult::new_error(
                 Error::SPILL,

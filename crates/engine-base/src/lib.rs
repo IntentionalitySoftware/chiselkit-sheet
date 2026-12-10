@@ -68,6 +68,9 @@ mod user_model;
 mod utils;
 mod workbook;
 
+#[cfg(feature = "chiselkit")]
+pub mod chisel;
+
 #[cfg(test)]
 mod test;
 

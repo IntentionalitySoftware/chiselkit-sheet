@@ -2317,6 +2317,10 @@ impl<'a> Model<'a> {
         args: &[Node],
         cell: CellReferenceIndex,
     ) -> CalcResult {
+        #[cfg(feature = "chiselkit")]
+        if let Some(result) = crate::chisel::host_function(self, kind, args, cell) {
+            return result;
+        }
         match kind {
             Function::And => self.fn_and(args, cell),
             Function::False => self.fn_false(args, cell),

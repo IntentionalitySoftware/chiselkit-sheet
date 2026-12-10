@@ -425,6 +425,8 @@ pub(crate) struct Evaluation {
     /// restart, the cells stay on `stack`, still `Evaluating`, to be run again
     /// from the top once the recursion has unwound.
     pub(crate) unwinding: bool,
+    #[cfg(feature = "chiselkit")]
+    pub(crate) chisel: crate::chisel::Hooks,
 }
 
 /// How deep the recursion may go when nobody has said otherwise, in formulas
@@ -476,6 +478,8 @@ impl Default for Evaluation {
             max_stack: DEFAULT_MAX_STACK,
             stack_base: 0,
             unwinding: false,
+            #[cfg(feature = "chiselkit")]
+            chisel: Default::default(),
         }
     }
 }
@@ -808,6 +812,9 @@ impl<'a> Model<'a> {
             return CalcResult::EmptyCell;
         };
         let anchor_state = self.evaluation.cells.get(&key(anchor_reference)).copied();
+        #[cfg(feature = "chiselkit")]
+        let anchor_state =
+            anchor_state.or_else(|| self.evaluation.chisel.assumed_state(&key(anchor_reference)));
         match (kind, anchor_state) {
             // Written by the anchor in this pass.
             (_, Some(CellState::Evaluated)) => self.stored_value(cell_reference),
@@ -860,6 +867,10 @@ impl<'a> Model<'a> {
             }
             Some(CellState::Evaluated) => return self.stored_value(cell_reference),
             None => {}
+        }
+        #[cfg(feature = "chiselkit")]
+        if self.evaluation.chisel.outside_frontier(&key) {
+            return self.stored_value(cell_reference);
         }
         self.evaluation.cells.insert(key, CellState::Evaluating);
         // Everything above this length is this cell and what it needs.
@@ -948,6 +959,10 @@ impl<'a> Model<'a> {
         let result = if self.evaluation.circular.contains(&key) {
             circular_reference(cell_reference)
         } else {
+            #[cfg(feature = "chiselkit")]
+            {
+                self.evaluation.chisel.formulas_run += 1;
+            }
             self.compute_formula(cell_reference, cell.f)
         };
         self.evaluation.depth -= 1;
