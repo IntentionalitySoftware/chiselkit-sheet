@@ -86,6 +86,10 @@ def selftest():
         winner["owners"] = [[*b2, *a2[1:]]]
         assert pending_anchors(winner) == {b1, a2}
         check(winner, [], [], {overlap})
+        for expr, expected in (("=IF(0,7,IF(1,SEQUENCE(2,1,B2+5),7))", {b1, a2}),
+                               ("=IF(0,SEQUENCE(2,1,B2+5),7)", set())):
+            winner["cells"][0][3] = expr
+            assert pending_anchors(winner) == expected
     error_element = state((a1, "=Source!A1:B1", "#SPILL!"), (b1, None, 42))
     assert footprints(error_element) == {a1: {b1}}
     check(error_element, [((2, 1, 2), "43")], [a1], set())

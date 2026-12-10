@@ -48,3 +48,5 @@ def selftest():
         (73, r, c) for r in (2, 3) for c in (2, 3)}
     assert refs("=SUM(OFFSET(B2,0,D1))") == {(1, 1, 4), (1, 2, 3)}
     assert refs("=SUMIFS(A1:A2,B1,7)") == {(1, r, c) for r in (1, 2) for c in (1, 2)}
+    assert refs('=SUMIF(B1,1,INDIRECT(CONCAT("A1",":A2")))') == refs("=SUMIFS(A1:A2,B1,1)")
+    assert refs("=COUNTIFS(A1:A2,1,OFFSET(B1,0,0),1)") == refs("=SUMIFS(A1:A2,B1,1)")

@@ -88,6 +88,7 @@ def parse(raw):
 
 
 UNKNOWN = object()
+ERROR = object()
 VOLATILES = {"NOW", "TODAY", "RAND", "RANDBETWEEN", "RANDARRAY"}
 
 
@@ -118,6 +119,14 @@ def dependencies(raw, sheet, catalog, scalar):
         if kind == "ref":
             p = resolve(node[1], sheet)
             return scalar(p) if p else UNKNOWN
+        if node[:2] == ("call", "CONCAT"):
+            parts = [value(arg) for arg in node[2:]]
+            if all(isinstance(part, str) for part in parts):
+                return "".join(parts)
+        if node[:2] == ("binary", "/"):
+            a, b = (value(arg) for arg in node[2:])
+            if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+                return a / b if b else ERROR
         return UNKNOWN
 
     def add(p, active):
@@ -126,23 +135,55 @@ def dependencies(raw, sheet, catalog, scalar):
             if active:
                 selected.add(p)
 
+    def area(node, active):
+        if node[0] == "ref":
+            p = resolve(node[1], sheet)
+            return (p, p) if p else None
+        if node[:2] == ("binary", ":") and all(n[0] == "ref" for n in node[2:]):
+            a = resolve(node[2][1], sheet)
+            b = resolve(node[3][1], a[0]) if a else None
+            if a and b and a[0] == b[0]:
+                return ((a[0], min(a[1], b[1]), min(a[2], b[2])),
+                        (a[0], max(a[1], b[1]), max(a[2], b[2])))
+            return None
+        if node[:2] == ("call", "OFFSET"):
+            base, dy, dx = node[2:]
+            walk(dy, active)
+            walk(dx, active)
+            p = resolve(base[1], sheet)
+            y, x = value(dy), value(dx)
+            if not p or not isinstance(y, (int, float)) or not isinstance(x, (int, float)):
+                raise ValueError(f"unresolved fixture OFFSET: {raw}")
+            q = (p[0], p[1] + int(y), p[2] + int(x))
+            return q, q
+        if node[:2] == ("call", "INDIRECT"):
+            walk(node[2], active)
+            text = value(node[2])
+            if text is UNKNOWN:
+                raise ValueError(f"unresolved fixture INDIRECT selector: {raw}")
+            if not isinstance(text, str):
+                return None
+            start, colon, end = text.partition(":")
+            a = resolve(address(start), sheet)
+            b = resolve(address(end), a[0]) if colon and a else a
+            if a and b and a[0] == b[0]:
+                return ((a[0], min(a[1], b[1]), min(a[2], b[2])),
+                        (a[0], max(a[1], b[1]), max(a[2], b[2])))
+            return None
+        raise ValueError(f"unsupported fixture reference {node} in {raw}")
+
     def walk(node, active=True):
         nonlocal metadata
         kind = node[0]
-        if kind == "ref":
-            add(resolve(node[1], sheet), active)
-        elif kind == "binary" and node[1] == ":":
-            a, b = node[2:]
-            if a[0] != "ref" or b[0] != "ref":
-                raise ValueError(f"unsupported fixture range {raw!r}")
-            start = resolve(a[1], sheet)
-            end = resolve(b[1], start[0]) if start else None
-            if start and end and start[0] == end[0]:
+        if kind == "ref" or node[:2] in (("binary", ":"), ("call", "OFFSET"), ("call", "INDIRECT")):
+            rect = area(node, active)
+            if rect:
+                start, end = rect
                 s, r, c = start
-                for y in range(min(r, end[1]), max(r, end[1]) + 1):
-                    for x in range(min(c, end[2]), max(c, end[2]) + 1):
+                for y in range(r, end[1] + 1):
+                    for x in range(c, end[2] + 1):
                         add((s, y, x), active)
-                return (abs(r - end[1]) + 1, abs(c - end[2]) + 1)
+                return (end[1] - r + 1, end[2] - c + 1)
         elif kind in ("binary", "unary"):
             for child in node[2:]:
                 walk(child, active)
@@ -150,7 +191,9 @@ def dependencies(raw, sheet, catalog, scalar):
             name, *args = node[1:]
             if name in VOLATILES:
                 host_inputs.add("clock_ms" if name in {"NOW", "TODAY"} else "seed")
-            metadata |= name == "INFO" and args == [("value", "numfile")]
+            if name == "INFO" and len(args) == 1:
+                query = value(args[0])
+                metadata |= isinstance(query, str) and query.lower() == "numfile"
             if name == "IF":
                 test = value(args[0])
                 walk(args[0], active)
@@ -158,32 +201,25 @@ def dependencies(raw, sheet, catalog, scalar):
                     walk(arm, active and isinstance(test, (float, int)) and bool(test) == (i == 0))
             elif name == "IFERROR":
                 walk(args[0], active)
-                walk(args[1], False)
+                walk(args[1], active and value(args[0]) is ERROR)
             elif name == "CHOOSE":
                 index = value(args[0])
                 walk(args[0], active)
                 for i, arm in enumerate(args[1:], 1):
                     walk(arm, active and isinstance(index, (int, float)) and int(index) == i)
-            elif name == "INDIRECT":
-                walk(args[0], active)
-                target = value(args[0])
-                if isinstance(target, str):
-                    add(resolve(address(target), sheet), active)
-                elif target is UNKNOWN:
-                    raise ValueError(f"unresolved fixture INDIRECT selector: {raw}")
-            elif name == "OFFSET":
-                base, dy, dx = args
-                walk(dy, active)
-                walk(dx, active)
-                p = resolve(base[1], sheet)
-                y, x = value(dy), value(dx)
-                if not p or not isinstance(y, (int, float)) or not isinstance(x, (int, float)):
-                    raise ValueError(f"unresolved fixture OFFSET: {raw}")
-                add((p[0], p[1]+int(y), p[2]+int(x)), active)
-            elif name == "SUMIFS":
-                h, w = walk(args[0], active)
-                for criterion, test in zip(args[1::2], args[2::2], strict=True):
-                    s, r, c = resolve(criterion[1], sheet)
+            elif name in ("SUMIFS", "COUNTIFS", "SUMIF"):
+                if name == "SUMIFS":
+                    driver, pairs = args[0], args[1:]
+                elif name == "COUNTIFS":
+                    driver, pairs = args[0], args
+                else:
+                    driver, pairs = args[-1] if len(args) == 3 else args[0], args[:2]
+                h, w = walk(driver, active)
+                for criterion, test in zip(pairs[::2], pairs[1::2], strict=True):
+                    rect = area(criterion, active)
+                    if not rect:
+                        raise ValueError(f"unresolved fixture criteria range: {raw}")
+                    s, r, c = rect[0]
                     for y in range(r, r+h):
                         for x in range(c, c+w):
                             add((s, y, x), active)

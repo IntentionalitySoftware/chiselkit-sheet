@@ -213,6 +213,15 @@ def footprints(prior, batch=None):
 
 
 def _pending(book, areas, reads):
+    def sequence(anchor):
+        node = book.anchors[anchor]
+        while node[:2] == ("call", "IF"):
+            test = book.scalar(node[2], anchor[0])
+            if not isinstance(test, (int, float)):
+                return False
+            node = node[3 if test else 4]
+        return node[:2] == ("call", "SEQUENCE")
+
     circles = {a for a in areas if book.values.get(a) == ["error", "#CIRC!"]}
     cycle_roots, overlap_roots = set(), set()
     for a, b in combinations(areas, 2):
@@ -222,12 +231,12 @@ def _pending(book, areas, reads):
             # A successful SEQUENCE never returns an error as its first
             # element. A returned range can, so its anchor value is not proof
             # that the range failed to spill.
-            if (circ not in circles or book.anchors[circ][:2] != ("call", "SEQUENCE")
+            if (circ not in circles or not sequence(circ)
                     or not reads[circ] & areas[circ]):
                 continue
             observed = reads[circ] & areas[peer]
             unowned = all(p not in book.owners for p in areas[circ] | areas[peer])
-            if (book.anchors[peer][:2] == ("call", "SEQUENCE")
+            if (sequence(peer)
                     and (any(book.owners.get(p) == peer for p in observed)
                          or (peer in circles and unowned))
                     and not reads[peer] & areas[peer] and not areas[circ] & areas[peer]
