@@ -307,7 +307,7 @@ def main():
         suite = list(itertools.chain([atomicity(), wire_vector()], dynamic(), graphs(cases, seed),
                                      [trig_probe(seed)], transactions(), references(), spills(),
                                      dependency_reads(), cold_work(),
-                                     cycle_histories(max(4, cases // 4), seed)))
+                                     cycle_histories(max(4, cases), seed)))
         for i, case in enumerate(suite):
             directory = Path(tmp) / str(i)
             directory.mkdir()

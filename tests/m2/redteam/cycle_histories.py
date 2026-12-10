@@ -2,6 +2,8 @@
 
 import random
 
+from dynamic import _batch
+
 
 SHEETS = {1: "Sheet1", 73: "Blue", 9: "Gold"}
 
@@ -52,6 +54,8 @@ def generated(seed, index):
         edits.append(put(anchor, f"=SEQUENCE(2,1,IFERROR(N({ref(observed)}),7))"))
         edits.append(put((ids[(i+1) % 3], 7, 6), f"=ISERROR({ref((s, 9, 1))})"))
     rng.shuffle(edits)
+    for i, s in enumerate(ids):
+        edits.append(put((ids[(i+1) % 3], 7, 7), f"={ref((s, 9, 1))}+100"))
     batches = [batch(*sheets(), *edits, install=True)]
     for i in range(1, 16):
         writes = []
@@ -72,5 +76,19 @@ def generated(seed, index):
 
 
 def scenarios(cases, seed):
+    pivot, selector = (1, 5, 3), (9, 1, 8)
+    anchor, child, reader = (9, 8, 1), (9, 9, 1), (1, 1, 6)
+    install = [*sheets(), put(pivot, "=INDIRECT(Gold!H1)"),
+               put(anchor, "=SEQUENCE(2,1,IFERROR(N(Blue!C3),7))"),
+               put((9, 5, 2), "=Gold!C5"), put((73, 3, 3), "=ISERROR(Gold!B5)"),
+               put((9, 5, 3), "=IFERROR(Gold!B5,Blue!C3)"), put(selector, "Gold!C5"),
+               put(reader, "=Gold!A9+100")]
+    entered = [(pivot, "#CIRC!"), (anchor, 1), (child, 2), (reader, 102)]
+    exited = [(pivot, 0), (anchor, 7), (child, 8), (reader, 108)]
+    yield dict(name="indirect-reentry-through-cross-sheet-spill-reader", cells=[], batches=[
+        _batch(install, entered, fallback="spill_shape_change"),
+        _batch([put(selector, "G1")], exited),
+        _batch([put(selector, "Gold!C5")], entered),
+    ])
     for index in range(cases):
         yield generated(seed, index)
