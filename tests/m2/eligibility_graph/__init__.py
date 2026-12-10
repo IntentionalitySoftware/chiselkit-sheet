@@ -160,4 +160,7 @@ def graph_policy(case, tx_zero_based, prior, current):
             affected |= _walk(users, entries)
     prior_circ = {(s, r, c) for s, r, c, _, v in prior["cells"] if v == ["error", "#CIRC!"]}
     cycle = not affected.isdisjoint(old.cycles | new.cycles | prior_circ)
+    if not cycle and new.cycles:
+        installed = edits & new.formulas
+        cycle = bool(installed and _walk(new.graph, installed) & new.cycles)
     return affected, cycle, len(affected & new.formulas)

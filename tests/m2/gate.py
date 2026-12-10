@@ -19,6 +19,7 @@ from policy import allowance
 from redteam.cold_chain import cold_chain, scenarios as cold_work
 from redteam.cycle_histories import scenarios as cycle_histories
 from redteam.dependency_reads import scenarios as dependency_reads
+from redteam.installed_readers import scenarios as installed_readers
 from redteam.regressions import scenarios as regressions
 from redteam.references import scenarios as references
 from redteam.spills import scenarios as spills
@@ -384,7 +385,7 @@ def main():
         suite = list(itertools.chain([atomicity(), wire_vector(), policy_controls(), acyclic_cold_control()],
                                      dynamic(), graphs(cases, seed),
                                      [trig_probe(seed)], transactions(), references(), spills(),
-                                     dependency_reads(), cold_work(), spill_controls(),
+                                     dependency_reads(), installed_readers(), cold_work(), spill_controls(),
                                      cycle_histories(max(4, cases), seed), regressions()))
         if args.history:
             suite = [case for case in suite if case["name"] == args.history]

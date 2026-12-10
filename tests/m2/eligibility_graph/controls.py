@@ -22,7 +22,12 @@ def selftest():
     assert policy({1: "=B1", 2: "1"}, {1: "2", 2: "=A1"})[1:] == (False, 1)
     assert policy({1: "=IF(FALSE,B1,0)", 2: "=A1"}, {2: "=A1+1"})[1:] == (True, 2)
     assert policy({1: "=C1", 3: "1"}, {3: "2"}, errors=(1,))[1:] == (True, 1)
-    assert policy(old, {1: '=IF(FALSE,C1,0)+E1+ISERROR(B1)'}, errors=(2, 3, 4))[1] is False
+    assert policy(old, {1: '=IF(FALSE,C1,0)+E1+ISERROR(B1)'}, errors=(2, 3, 4)) == (
+        {(1, 1, 1)}, True, 1)
+    for arm in ("=IF(FALSE,A1,0)", "=CHOOSE(1,0,A1)", "=IFERROR(1,A1)"):
+        assert policy(old, {6: arm}) == ({(1, 1, 6)}, True, 1)
+        assert policy({**old, 1: "=G1"}, {6: arm}) == ({(1, 1, 6)}, False, 1)
+        assert policy({**old, 6: arm}, {7: "=F1"})[1] is True
     assert policy({**old, 1: "=IF(E1,D1,0)", 5: "0"}, {5: "1"})[1:] == (True, 4)
     assert policy({**old, 1: "=IF(E1,D1,0)", 5: "1"}, {5: "2"})[1:] == (False, 1)
     assert policy({**old, 1: "=INDIRECT(E1)", 5: "D1"}, {5: "F1"})[1:] == (True, 4)

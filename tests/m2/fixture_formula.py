@@ -159,6 +159,11 @@ def dependencies(raw, sheet, catalog, scalar):
             elif name == "IFERROR":
                 walk(args[0], active)
                 walk(args[1], False)
+            elif name == "CHOOSE":
+                index = value(args[0])
+                walk(args[0], active)
+                for i, arm in enumerate(args[1:], 1):
+                    walk(arm, active and isinstance(index, (int, float)) and int(index) == i)
             elif name == "INDIRECT":
                 walk(args[0], active)
                 target = value(args[0])
