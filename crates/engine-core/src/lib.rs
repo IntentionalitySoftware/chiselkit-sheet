@@ -6,6 +6,7 @@
 //! recalculates the whole workbook, and the diff is derived by comparing
 //! every cell's typed value before and after the batch.
 
+pub mod capability;
 mod journal;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -294,13 +295,28 @@ impl Workbook {
                     names.push(name.to_uppercase());
                 }
                 Edit::Set {
-                    sheet_id, row, col, ..
+                    sheet_id,
+                    row,
+                    col,
+                    input,
                 } => {
                     if !ids.contains(sheet_id) {
                         return Err(format!("unknown sheet ID {sheet_id}"));
                     }
                     if !(1..=LAST_ROW).contains(row) || !(1..=LAST_COLUMN).contains(col) {
                         return Err(format!("cell ({row}, {col}) is outside the sheet"));
+                    }
+                    if let Some(formula) = input.strip_prefix('=') {
+                        if let Some((function, required_tier)) = capability::first_excluded(formula) {
+                            return Err(capability::CapabilityNotInstalled {
+                                required_tier,
+                                function,
+                                sheet_id: *sheet_id,
+                                row: *row,
+                                col: *col,
+                            }
+                            .to_string());
+                        }
                     }
                 }
             }

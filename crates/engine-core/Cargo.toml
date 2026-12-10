@@ -5,6 +5,13 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+default = ["tier3_full"]
+tier0_calc = []
+tier1_table = ["tier0_calc"]
+tier2_finance = ["tier1_table"]
+tier3_full = ["tier2_finance"]
+
 [dependencies]
 engine_base = { package = "engine-base", path = "../engine-base", features = ["mock_time"] }
 serde = { version = "1", features = ["derive"] }
