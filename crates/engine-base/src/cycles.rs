@@ -162,10 +162,7 @@ impl Model<'_> {
         };
         self.evaluate_seeded(formulas, spills, seeds(&seeded));
         let top = (0..components.len()).filter(|c| waits[*c]).map(|c| level[c]).max();
-        let Some(top) = top else {
-            return;
-        };
-        for current in 0..=top {
+        for current in top.map_or(0..0, |top| 0..top + 1) {
             let mut changed = false;
             for c in 0..components.len() {
                 if !waits[c] || level[c] != current {
