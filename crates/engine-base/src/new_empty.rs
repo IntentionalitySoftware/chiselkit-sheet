@@ -238,10 +238,6 @@ impl<'a> Model<'a> {
         self.parsed_defined_names = HashMap::new();
         self.parse_defined_names();
         self.parse_named_functions();
-        #[cfg(feature = "chiselkit")]
-        if self.evaluation.chisel.defer_evaluation {
-            return;
-        }
         self.evaluate();
     }
 

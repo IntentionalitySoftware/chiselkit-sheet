@@ -133,8 +133,6 @@ impl<'a> Model<'a> {
         }
         let mut new_args = args.to_vec();
         new_args.push(Node::BooleanKind(true));
-        #[cfg(feature = "chiselkit")]
-        crate::chisel::enter_copy_all(self, &cell, args, &new_args);
         self.fn_log_norm_dist(&new_args, cell)
     }
 }

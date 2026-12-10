@@ -46,17 +46,6 @@ pub struct CellChange {
     pub formula_hash: Option<String>,
 }
 
-/// What the recalculation of a batch cost.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RecalcStats {
-    /// Formula cells run, counted where a formula executes.
-    pub cells_evaluated: u64,
-    /// Whether the whole workbook was evaluated.
-    pub full_recalc_fallback: bool,
-    /// Why: `"volatile"` or `"spill_shape_change"`, `None` without fallback.
-    pub reason: Option<String>,
-}
-
 /// What one committed batch changed.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MutationDiff {
@@ -65,7 +54,6 @@ pub struct MutationDiff {
     pub changed_inputs: Vec<CellChange>,
     /// Every other cell whose evaluated value moved.
     pub recomputed_dependents: Vec<CellChange>,
-    pub stats: RecalcStats,
 }
 
 fn tagged<S: Serializer>(value: &CellValue, serializer: S) -> Result<S::Ok, S::Error> {

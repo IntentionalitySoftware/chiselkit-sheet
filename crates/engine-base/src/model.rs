@@ -678,8 +678,6 @@ impl<'a> Model<'a> {
                     && left2.row == right2.row
                     && left2.column == right2.column
                 {
-                    #[cfg(feature = "chiselkit")]
-                    crate::chisel::note_range(&mut self.evaluation, &left1, &right2);
                     return CalcResult::Range {
                         left: left1,
                         right: right2,
@@ -1196,8 +1194,6 @@ impl<'a> Model<'a> {
             },
             LambdaDefKind { parameters, body } => {
                 let id = self.get_next_lambda_id();
-                #[cfg(feature = "chiselkit")]
-                crate::chisel::lambda_defined(self, id, body, &cell);
                 self.lambdas.insert(id, (parameters.clone(), *body.clone()));
                 CalcResult::Lambda(id)
             }
@@ -1543,8 +1539,6 @@ impl<'a> Model<'a> {
         let CellReferenceIndex { sheet, row, column } = anchor;
         let height = array.len() as i32;
         let width = array[0].len() as i32;
-        #[cfg(feature = "chiselkit")]
-        crate::chisel::note_wanted(self, &anchor, &width, &height);
         let spill_error = |message: &str| {
             Some(CalcResult::new_error(
                 Error::SPILL,

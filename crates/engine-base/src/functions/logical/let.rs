@@ -108,8 +108,6 @@ impl<'a> Model<'a> {
         let mut bound_ids: Vec<usize> = Vec::with_capacity(pair_count);
 
         let mut seen_names = HashSet::new();
-        #[cfg(feature = "chiselkit")]
-        crate::chisel::enter_copy_all(self, &cell, args, &cloned);
 
         for i in 0..pair_count {
             // Extract the variable name from the declaration node.

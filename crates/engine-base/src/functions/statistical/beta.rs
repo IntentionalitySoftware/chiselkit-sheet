@@ -225,8 +225,6 @@ impl<'a> Model<'a> {
         }
         let mut new_args = args.to_vec();
         new_args.insert(3, Node::BooleanKind(true));
-        #[cfg(feature = "chiselkit")]
-        crate::chisel::enter_copy_all(self, &cell, args, &new_args);
         self.fn_beta_dist(&new_args, cell)
     }
 }

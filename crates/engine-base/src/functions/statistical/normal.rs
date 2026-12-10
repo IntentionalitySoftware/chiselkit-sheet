@@ -333,14 +333,6 @@ impl<'a> Model<'a> {
             return CalcResult::new_args_number_error(cell);
         }
         let new_args = vec![args[0].clone(), Node::BooleanKind(true)];
-        #[cfg(feature = "chiselkit")]
-        crate::chisel::enter_copy(
-            self,
-            &cell,
-            args,
-            const { crate::chisel::picks(0, crate::chisel::NONE, crate::chisel::NONE) },
-            &new_args,
-        );
         self.fn_norm_s_dist(&new_args, cell)
     }
 }

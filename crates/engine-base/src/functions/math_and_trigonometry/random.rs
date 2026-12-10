@@ -5,23 +5,9 @@ use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[inline(never)]
 fn random() -> f64 {
-    #[cfg(feature = "chiselkit")]
-    if let Some(value) = crate::chisel::host_random() {
-        return value;
-    }
-    rand::random()
-}
-
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-fn random() -> f64 {
-    #[cfg(feature = "chiselkit")]
-    if let Some(value) = crate::chisel::host_random() {
-        return value;
-    }
-    use js_sys::Math;
-    Math::random()
+    crate::host_entropy::draw()
 }
 
 impl<'a> Model<'a> {
@@ -52,8 +38,6 @@ impl<'a> Model<'a> {
                 message: format!("{x}>{y}"),
             };
         }
-        #[cfg(feature = "chiselkit")]
-        crate::chisel::arm_site(self, args, &cell, 1);
         CalcResult::Number((x + random() * (y - x)).floor())
     }
 
@@ -178,8 +162,6 @@ impl<'a> Model<'a> {
             false
         };
 
-        #[cfg(feature = "chiselkit")]
-        crate::chisel::arm_site(self, args, &cell, 2);
         let mut result = Vec::with_capacity(rows);
         for _ in 0..rows {
             let mut row = Vec::with_capacity(columns);

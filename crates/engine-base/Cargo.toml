@@ -17,8 +17,6 @@ name = "ironcalc_base"
 # Replaces the system clock with the mock in `mock_time.rs` so dependent
 # crates can test volatile functions (NOW, TODAY, ...) deterministically.
 mock_time = []
-# ChiselKit hooks for incremental evaluation and host randomness (src/chisel.rs).
-chiselkit = []
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }

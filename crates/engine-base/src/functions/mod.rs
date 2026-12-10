@@ -2361,10 +2361,7 @@ impl<'a> Model<'a> {
             Function::Max => self.fn_max(args, cell),
             Function::Min => self.fn_min(args, cell),
             Function::Product => self.fn_product(args, cell),
-            #[cfg(not(feature = "chiselkit"))]
             Function::Rand => self.fn_rand(args, cell),
-            #[cfg(feature = "chiselkit")]
-            Function::Rand => crate::chisel::rand(self, kind, args, cell),
             Function::Randbetween => self.fn_randbetween(args, cell),
             Function::Round => self.fn_round(args, cell),
             Function::Rounddown => self.fn_rounddown(args, cell),

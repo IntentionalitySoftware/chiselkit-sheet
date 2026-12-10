@@ -425,8 +425,6 @@ pub(crate) struct Evaluation {
     /// restart, the cells stay on `stack`, still `Evaluating`, to be run again
     /// from the top once the recursion has unwound.
     pub(crate) unwinding: bool,
-    #[cfg(feature = "chiselkit")]
-    pub(crate) chisel: crate::chisel::Hooks,
 }
 
 /// How deep the recursion may go when nobody has said otherwise, in formulas
@@ -478,8 +476,6 @@ impl Default for Evaluation {
             max_stack: DEFAULT_MAX_STACK,
             stack_base: 0,
             unwinding: false,
-            #[cfg(feature = "chiselkit")]
-            chisel: Default::default(),
         }
     }
 }
@@ -521,8 +517,6 @@ impl<'a> Model<'a> {
     /// `#CIRC!` and keeps no spill cells: its stale cells are dropped when it
     /// is marked, so there is nothing of it to read or to contradict.
     pub fn evaluate(&mut self) {
-        #[cfg(feature = "chiselkit")]
-        crate::chisel::begin_pass();
         let Survey {
             formulas,
             dynamic_anchors,
@@ -776,8 +770,6 @@ impl<'a> Model<'a> {
                 None => Found::Constant(self.get_cell_value(cell, cell_reference)),
             },
         };
-        #[cfg(feature = "chiselkit")]
-        crate::chisel::note_lookup(self, &cell_reference);
         match found {
             Found::Nothing => {
                 self.record_seen(cell_reference, Seen::Empty);
@@ -815,12 +807,7 @@ impl<'a> Model<'a> {
             self.record_seen(cell_reference, Seen::Empty);
             return CalcResult::EmptyCell;
         };
-        #[cfg(not(feature = "chiselkit"))]
         let anchor_state = self.evaluation.cells.get(&key(anchor_reference)).copied();
-        #[cfg(feature = "chiselkit")]
-        let mut anchor_state = self.evaluation.cells.get(&key(anchor_reference)).copied();
-        #[cfg(feature = "chiselkit")]
-        crate::chisel::assume_state(self, &anchor_reference, &mut anchor_state);
         match (kind, anchor_state) {
             // Written by the anchor in this pass.
             (_, Some(CellState::Evaluated)) => self.stored_value(cell_reference),
@@ -868,19 +855,11 @@ impl<'a> Model<'a> {
         let key = key(cell_reference);
         match self.evaluation.cells.get(&key) {
             Some(CellState::Evaluating) => {
-                #[cfg(feature = "chiselkit")]
-                if crate::chisel::speculation_fails(self, &cell_reference) {
-                    return CalcResult::EmptyCell;
-                }
                 self.mark_cycle(cell_reference);
                 return circular_reference(cell_reference);
             }
             Some(CellState::Evaluated) => return self.stored_value(cell_reference),
             None => {}
-        }
-        #[cfg(feature = "chiselkit")]
-        if crate::chisel::read_outside(self, &cell_reference) {
-            return self.chisel_stored_value(&cell_reference);
         }
         self.evaluation.cells.insert(key, CellState::Evaluating);
         // Everything above this length is this cell and what it needs.
@@ -969,8 +948,6 @@ impl<'a> Model<'a> {
         let result = if self.evaluation.circular.contains(&key) {
             circular_reference(cell_reference)
         } else {
-            #[cfg(feature = "chiselkit")]
-            crate::chisel::begin_run(self, &key);
             self.compute_formula(cell_reference, cell.f)
         };
         self.evaluation.depth -= 1;
@@ -1040,13 +1017,6 @@ impl<'a> Model<'a> {
     }
 
     /// The value currently stored at a position, empty if there is no cell.
-    /// `stored_value`, out of line and by reference, for a hook.
-    #[cfg(feature = "chiselkit")]
-    #[inline(never)]
-    pub(crate) fn chisel_stored_value(&self, cell_reference: &CellReferenceIndex) -> CalcResult {
-        self.stored_value(*cell_reference)
-    }
-
     fn stored_value(&self, cell_reference: CellReferenceIndex) -> CalcResult {
         match self.fetch_cell(cell_reference) {
             Some(cell) => self.get_cell_value(&cell, cell_reference),

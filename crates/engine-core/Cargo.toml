@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-engine_base = { package = "engine-base", path = "../engine-base", features = ["chiselkit", "mock_time"] }
+engine_base = { package = "engine-base", path = "../engine-base", features = ["mock_time"] }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
