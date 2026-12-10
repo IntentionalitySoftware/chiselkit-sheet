@@ -96,7 +96,7 @@ impl State<'_> {
         match (formula_node(self.model, a), formula_node(self.model, b)) {
             (Some(x), Some(y)) => {
                 template_eq(x, y)
-                    && unary_plus(self.inputs.get(&a)) == unary_plus(self.inputs.get(&b))
+                    && authored(self.inputs.get(&a), a) == authored(self.inputs.get(&b), b)
             }
             _ => false,
         }
@@ -201,7 +201,8 @@ impl State<'_> {
 /// Copy-relative template equality of two stored parses. IronCalc keeps
 /// relative axes as offsets from the formula's own cell and absolute axes as
 /// indexes, drops grouping parentheses and whitespace, and identifies
-/// functions; sheet qualifiers and names compare without case.
+/// functions; sheet qualifiers and names compare without case. Range
+/// endpoints compare as authored, see [`authored`].
 fn template_eq(a: &Node, b: &Node) -> bool {
     use Node::*;
     let sheet_eq = |x: &Option<String>, y: &Option<String>| match (x, y) {
@@ -231,34 +232,7 @@ fn template_eq(a: &Node, b: &Node) -> bool {
                 ..
             },
         ) => sheet_eq(s1, s2) && (ar1, ac1, r1, c1) == (ar2, ac2, r2, c2),
-        (
-            RangeKind {
-                sheet_name: s1,
-                absolute_row1: a1,
-                absolute_column1: b1,
-                row1: c1,
-                column1: d1,
-                absolute_row2: e1,
-                absolute_column2: f1,
-                row2: g1,
-                column2: h1,
-                ..
-            },
-            RangeKind {
-                sheet_name: s2,
-                absolute_row1: a2,
-                absolute_column1: b2,
-                row1: c2,
-                column1: d2,
-                absolute_row2: e2,
-                absolute_column2: f2,
-                row2: g2,
-                column2: h2,
-                ..
-            },
-        ) => {
-            sheet_eq(s1, s2) && (a1, b1, c1, d1, e1, f1, g1, h1) == (a2, b2, c2, d2, e2, f2, g2, h2)
-        }
+        (RangeKind { sheet_name: s1, .. }, RangeKind { sheet_name: s2, .. }) => sheet_eq(s1, s2),
         (FunctionKind { args: x, .. }, FunctionKind { args: y, .. }) => {
             same_function(a, b) && all(x, y)
         }
@@ -385,17 +359,25 @@ fn template_eq(a: &Node, b: &Node) -> bool {
     }
 }
 
-/// Positions of unary plus signs, which IronCalc's parser drops, among the
-/// formula's tokens other than parentheses.
-fn unary_plus(raw: Option<&Arc<str>>) -> Vec<usize> {
+type Axis = (bool, i32);
+
+/// What IronCalc's stored parse loses from the authored text: the positions
+/// of unary plus signs among the tokens other than parentheses, and each
+/// range token's endpoints as written, copy-relative to `(row, col)`. The
+/// parser drops a unary plus and reorders reversed range corners per axis.
+fn authored(raw: Option<&Arc<str>>, (_, row, col): Key) -> (Vec<usize>, Vec<[Axis; 4]>) {
+    let mut ranges = Vec::new();
     let Some(raw) = raw else {
-        return Vec::new();
+        return (Vec::new(), ranges);
+    };
+    let axis = |absolute: bool, index: i32, origin: i32| {
+        (absolute, if absolute { index } else { index - origin })
     };
     let (Ok(locale), Ok(language)) = (
         engine_base::locale::get_locale("en"),
         engine_base::language::get_language("en"),
     ) else {
-        return Vec::new();
+        return (Vec::new(), ranges);
     };
     let body = raw.strip_prefix('=').unwrap_or(raw);
     let mut lexer = Lexer::new(body, LexerMode::A1, locale, language);
@@ -415,6 +397,16 @@ fn unary_plus(raw: Option<&Arc<str>>) -> Vec<usize> {
                 continue;
             }
             TokenType::Addition(OpSum::Add) if operand_expected => positions.push(i),
+            TokenType::Range {
+                ref left,
+                ref right,
+                ..
+            } => ranges.push([
+                axis(left.absolute_row, left.row, row),
+                axis(left.absolute_column, left.column, col),
+                axis(right.absolute_row, right.row, row),
+                axis(right.absolute_column, right.column, col),
+            ]),
             _ => {}
         }
         operand_expected = matches!(
@@ -431,5 +423,5 @@ fn unary_plus(raw: Option<&Arc<str>>) -> Vec<usize> {
         );
         i += 1;
     }
-    positions
+    (positions, ranges)
 }

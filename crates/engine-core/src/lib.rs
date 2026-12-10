@@ -996,6 +996,29 @@ mod batch_tests {
     }
 
     #[test]
+    fn templates_compare_range_endpoints_as_authored() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 5, 1, "=SUM(C1:$C3)"),
+                set(1, 5, 2, "2"),
+                set(1, 5, 3, "=SUM(E1:$C3)"),
+                set(1, 5, 6, "=SUM(C$3:C1)"),
+                set(1, 6, 6, "2"),
+                set(1, 7, 6, "=SUM(C$3:C3)"),
+                set(1, 10, 8, "=SUM(J20:I22)"),
+                set(1, 11, 8, "2"),
+                set(1, 12, 8, "=SUM(I22:J24)"),
+            ],
+        );
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"FormulaOverrideDetected","cells":[[1,5,2]]},{"kind":"FormulaOverrideDetected","cells":[[1,6,6]]}]"#
+        );
+    }
+
+    #[test]
     fn overrides_come_from_history_or_copied_neighbours() {
         let mut wb = Workbook::new().unwrap();
         let mut ops: Vec<Edit> = (2..=5).map(|r| set(1, r, 1, &r.to_string())).collect();
