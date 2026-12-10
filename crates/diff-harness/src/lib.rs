@@ -2,6 +2,7 @@
 
 mod cases;
 mod oracle;
+mod surface;
 
 use proptest::test_runner::{Config, RngSeed, TestCaseError, TestRunner};
 use std::{
@@ -10,6 +11,7 @@ use std::{
 };
 
 pub use oracle::Oracle;
+pub use surface::check_surface;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
@@ -26,7 +28,13 @@ impl Cell {
 
 impl fmt::Display for Cell {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Sheet{}!R{}C{}", self.sheet + 1, self.row, self.column)
+        write!(
+            f,
+            "Sheet{}!R{}C{}",
+            u64::from(self.sheet) + 1,
+            self.row,
+            self.column
+        )
     }
 }
 
@@ -137,7 +145,7 @@ pub fn check_regressions<W: Workbook>() {
 }
 
 /// `PROPTEST_CASES` sets a positive case count, `PROPTEST_RNG_SEED` replays a run.
-pub fn check_generated<W: Workbook>() {
+fn check_strategy<W: Workbook>(strategy: impl proptest::strategy::Strategy<Value = Case>) {
     let cases = match std::env::var("PROPTEST_CASES") {
         Ok(s) => s
             .parse::<u32>()
@@ -159,10 +167,18 @@ pub fn check_generated<W: Workbook>() {
         ..Config::default()
     });
     runner
-        .run(&cases::graphs(), |case| {
+        .run(&strategy, |case| {
             compare::<W>(&case).map_err(TestCaseError::fail)
         })
         .unwrap_or_else(|e| panic!("PROPTEST_CASES={cases} PROPTEST_RNG_SEED={seed}\n{e}"));
+}
+
+pub fn check_generated<W: Workbook>() {
+    check_strategy::<W>(cases::graphs());
+}
+
+pub fn check_spill_rewrites<W: Workbook>() {
+    check_strategy::<W>(cases::spill_rewrites());
 }
 
 #[cfg(test)]
@@ -177,6 +193,16 @@ mod tests {
     #[test]
     fn oracle_generated() {
         check_generated::<Oracle>();
+    }
+
+    #[test]
+    fn oracle_spill_rewrites() {
+        check_spill_rewrites::<Oracle>();
+    }
+
+    #[test]
+    fn oracle_api_surface() {
+        check_surface::<Oracle>();
     }
 
     #[test]

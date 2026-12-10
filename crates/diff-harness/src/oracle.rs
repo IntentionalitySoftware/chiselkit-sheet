@@ -5,7 +5,7 @@ pub struct Oracle(Model<'static>);
 
 impl Workbook for Oracle {
     fn empty() -> Result<Self, String> {
-        Model::new_empty("m1", "en", "UTC", "en").map(Self)
+        Model::new_empty("Book1", "en", "UTC", "en").map(Self)
     }
 
     fn add_sheet(&mut self, name: &str) -> Result<(), String> {

@@ -170,8 +170,108 @@ fn errors_case() -> Case {
     }
 }
 
-pub(super) fn fixed_cases() -> [Case; 3] {
-    [types_case(), errors_case(), spill_case()]
+fn transpose_case() -> Case {
+    Case {
+        name: "typed cross-sheet transpose",
+        sheets: 2,
+        rows: 3,
+        columns: 3,
+        batches: vec![
+            batch(
+                &[
+                    ((0, 1, 1), "'#DIV/0!"),
+                    ((0, 1, 2), "=1/0"),
+                    ((0, 2, 1), "FALSE"),
+                    ((0, 2, 2), "=\"\""),
+                    ((1, 2, 2), "=TRANSPOSE(Sheet1!A1:B2)"),
+                ],
+                &[
+                    ((1, 2, 2), text("#DIV/0!")),
+                    ((1, 3, 2), error("#DIV/0!")),
+                    ((1, 2, 3), Value::Boolean(false)),
+                    ((1, 3, 3), text("")),
+                ],
+            ),
+            batch(
+                &[((0, 1, 1), "=1/0"), ((0, 1, 2), "'#DIV/0!")],
+                &[((1, 2, 2), error("#DIV/0!")), ((1, 3, 2), text("#DIV/0!"))],
+            ),
+        ],
+    }
+}
+
+pub(super) fn fixed_cases() -> [Case; 4] {
+    [types_case(), errors_case(), spill_case(), transpose_case()]
+}
+
+pub(super) fn spill_rewrites() -> impl Strategy<Value = Case> {
+    (
+        0u32..2,
+        1i32..4,
+        1i32..4,
+        2i32..5,
+        2i32..5,
+        -30i32..30,
+        -5i32..6,
+        "[A-Z0-9=#'!?]{0,6}",
+    )
+        .prop_map(|(sheet, row, col, h, w, start, step, token)| {
+            let peer = 1 - sheet;
+            let anchor = (sheet, row, col);
+            let child = (sheet, row + h - 1, col + w - 1);
+            let observer = (peer, 1, 1);
+            let blank = (peer, 2, 1);
+            let addr = format!(
+                "Sheet{}!{}{}",
+                sheet + 1,
+                char::from(b'A' + child.2 as u8 - 1),
+                child.1
+            );
+            let seq = format!("=SEQUENCE({h},{w},{start},{step})");
+            let last = number(f64::from(start + step * (h * w - 1)));
+            Case {
+                name: "rewrite a live spill child",
+                sheets: 2,
+                rows: child.1,
+                columns: child.2,
+                batches: vec![
+                    batch(
+                        &[
+                            (anchor, &seq),
+                            (observer, &format!("={addr}")),
+                            (blank, &format!("=ISBLANK({addr})")),
+                        ],
+                        &[(child, last.clone()), (observer, last.clone())],
+                    ),
+                    batch(
+                        &[(child, &format!("'{token}"))],
+                        &[
+                            (anchor, error("#SPILL!")),
+                            (child, text(&token)),
+                            (blank, Value::Boolean(false)),
+                        ],
+                    ),
+                    batch(&[(child, "")], &[(observer, last.clone())]),
+                    batch(
+                        &[(anchor, "=SEQUENCE(1)")],
+                        &[
+                            (child, Value::Blank),
+                            (blank, Value::Boolean(true)),
+                            (observer, number(0.0)),
+                        ],
+                    ),
+                    batch(
+                        &[(child, &format!("=Sheet{}!A1", peer + 1))],
+                        &[(child, error("#CIRC!")), (observer, error("#CIRC!"))],
+                    ),
+                    batch(&[(child, "=1/0")], &[(observer, error("#DIV/0!"))]),
+                    batch(
+                        &[(child, "0"), (child, ""), (anchor, &seq)],
+                        &[(child, last.clone()), (observer, last)],
+                    ),
+                ],
+            }
+        })
 }
 
 #[derive(Debug, Clone)]

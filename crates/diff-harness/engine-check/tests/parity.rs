@@ -40,3 +40,13 @@ fn engine_regressions() {
 fn engine_generated() {
     diff_harness::check_generated::<Engine>();
 }
+
+#[test]
+fn engine_spill_rewrites() {
+    diff_harness::check_spill_rewrites::<Engine>();
+}
+
+#[test]
+fn engine_api_surface() {
+    diff_harness::check_surface::<Engine>();
+}

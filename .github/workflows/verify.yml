@@ -26,3 +26,5 @@ jobs:
             target
           key: cargo-v1-${{ runner.os }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock', 'scripts/oracle.sha256') }}
       - run: scripts/verify.sh
+        env:
+          PROPTEST_CASES: '512'
