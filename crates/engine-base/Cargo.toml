@@ -19,11 +19,11 @@ name = "ironcalc_base"
 mock_time = []
 default = ["tier3_full"]
 tier0_calc = []
-tier1_table = ["tier0_calc", "tz_db"]
-# Full IANA database (chrono-tz). Off in tier0: UTC only.
+tier1_table = ["tier0_calc"]
+# Full IANA database (chrono-tz). Only tier3_full: lower tiers are UTC only.
 tz_db = ["dep:chrono-tz"]
 tier2_finance = ["tier1_table"]
-tier3_full = ["tier2_finance"]
+tier3_full = ["tier2_finance", "tz_db"]
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }

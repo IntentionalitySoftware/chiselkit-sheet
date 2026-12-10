@@ -53,3 +53,41 @@ pub extern "C" fn xlsx_roundtrip(ptr: *const u8, len: usize) -> i32 {
         Err(_) => -1,
     }
 }
+
+#[cfg(feature = "probe")]
+static mut WB: Option<Workbook> = None;
+
+#[cfg(feature = "probe")]
+#[no_mangle]
+pub extern "C" fn wb_new() {
+    unsafe { *(&raw mut WB) = Workbook::new().ok() };
+}
+
+#[cfg(feature = "probe")]
+#[no_mangle]
+pub extern "C" fn wb_set(row: i32, col: i32, ptr: *const u8, len: usize) -> i32 {
+    let input = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr, len)) };
+    let wb = unsafe { (*(&raw mut WB)).as_mut().unwrap() };
+    wb.set_user_input(0, row, col, input).map_or(-1, |_| 0)
+}
+
+#[cfg(feature = "probe")]
+#[no_mangle]
+pub extern "C" fn wb_eval() {
+    let wb = unsafe { (*(&raw mut WB)).as_mut().unwrap() };
+    let _ = wb.evaluate();
+}
+
+#[cfg(feature = "probe")]
+#[no_mangle]
+pub extern "C" fn wb_get(row: i32, col: i32) -> i32 {
+    let wb = unsafe { (*(&raw mut WB)).as_mut().unwrap() };
+    let s = match wb.cell_value(0, row, col) {
+        Ok(v) => format!("{v:?}"),
+        Err(e) => e,
+    };
+    let b = s.as_bytes();
+    let n = b.len().min(256);
+    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), &raw mut OUT as *mut u8, n) };
+    n as i32
+}
