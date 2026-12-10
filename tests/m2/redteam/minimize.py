@@ -26,7 +26,7 @@ def first_difference(batches, directory):
     streams = []
     for name in ("oracle", "candidate"):
         path = directory / name
-        gate.run(name, [], [gate.request(b, name == "oracle") for b in batches], path)
+        gate.run(name, [], [gate.request(b) for b in batches], path)
         streams.append(list(gate.records(path)))
     for i, (expected, actual) in enumerate(zip(*streams, strict=True)):
         want, got = (gate.indexed(s["state"]) for s in (expected, actual))

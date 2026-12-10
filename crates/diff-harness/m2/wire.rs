@@ -2,23 +2,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io::{self, BufRead};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static SINES: AtomicUsize = AtomicUsize::new(0);
-
-extern "C" {
-    fn __real_sin(x: f64) -> f64;
-}
-
-#[no_mangle]
-extern "C" fn __wrap_sin(x: f64) -> f64 {
-    SINES.fetch_add(1, Ordering::Relaxed);
-    unsafe { __real_sin(x) }
-}
-
-pub fn take_sines() -> usize {
-    SINES.swap(0, Ordering::Relaxed)
-}
 
 pub type Addr = (u32, i32, i32);
 

@@ -1,0 +1,16 @@
+[package]
+name = "m2-seeded-oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+ironcalc_base = { path = "../../../../oracle/ironcalc-upstream/base", features = ["mock_time"] }
+rand = "=0.10.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[patch.crates-io]
+rand = { path = "../entropy" }

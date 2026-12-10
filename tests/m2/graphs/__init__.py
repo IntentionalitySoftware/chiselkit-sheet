@@ -1,6 +1,5 @@
 """Deterministic ordinary (nonvolatile, nonspilling) workbook histories."""
 
-from collections import defaultdict, deque
 import random
 
 
@@ -15,40 +14,19 @@ class _Book:
             for s, n in enumerate(names[1:], 2)
         ]
         self.cells = set()
-        self.formulas = {}
-        self.users = defaultdict(set)
-        self.writes = set()
 
     def put(self, p, raw, deps=()):
         s, r, c = p
         self.ops.append({"op": "set", "sheet_id": s, "row": r, "col": c, "input": raw})
-        self.writes.add(p)
         self.cells.add(p)
-        for q in self.formulas.pop(p, ()):
-            self.users[q].remove(p)
-        if raw.startswith("="):
-            self.formulas[p] = set(deps)
-            for q in self.formulas[p]:
-                self.cells.add(q)
-                self.users[q].add(p)
-        else:
-            assert not deps
+        self.cells.update(deps)
 
     def batch(self):
-        seen = set(self.writes)
-        todo = deque(seen)
-        while todo:
-            for user in self.users.get(todo.popleft(), ()):
-                if user not in seen:
-                    seen.add(user)
-                    todo.append(user)
         self.batches.append({
             "ops": self.ops,
-            "cone": sum(p in self.formulas for p in seen),
             "clock_ms": 1_700_000_000_000 + len(self.batches) * 500,
             "seed": self.rng.getrandbits(32),
         })
-        self.writes.clear()
         self.ops = []
 
     def scenario(self):

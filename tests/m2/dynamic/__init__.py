@@ -5,20 +5,9 @@ Clock: pass each batch's Unix epoch milliseconds to the pinned native oracle's
 In UTC, truncate milliseconds / 1000 toward zero. NOW is the integer day since
 1899-12-30 plus seconds since that midnight / 86400; TODAY is its floor.
 
-RAND: x = unsigned seed. For word in (sheet_id, row, col, site), replace x by
-SplitMix64(x XOR word), including SplitMix64's initial add each time. Site is
-the zero-based left-to-right ordinal of the RAND call in the formula (not the
-evaluation order). The result is the top 53 bits of x times 2^-53. No tx id,
-clock, process state, traversal order or mutable stream participates. A full
-recalc/restart in one batch must obtain the same value. All operations wrap
-at 64 bits. See rand_value for the constants. Test vector: (seed
-0x123456789abcdef, sheet 1, row 1, col 3, site 0) yields f64 bits
-0x3fe8d7effd5b0dbc.
-
-The oracle has no RNG injection point. Replace ONLY the entropy-producing
-calls, ONLY in oracle_ops, by round-tripping binary64 decimal literals. Keep
-their operators, dependencies and consumers live in the real upstream model.
-The separate range probe intentionally invokes the actual upstream RAND twice.
+RAND: reset the native oracle's entropy provider to the batch seed before any
+operation. Draw from one SplitMix64 stream wherever upstream calls random(),
+including lazy arguments, repeated evaluations, and append checkpoints.
 """
 
 import struct
@@ -28,14 +17,12 @@ _MASK = (1 << 64) - 1
 _CLOCK = 1_704_153_599_999  # 2024-01-01T23:59:59.999Z
 
 
-def rand_value(seed, sheet_id, row, col, site):
-    x = seed
-    for word in (sheet_id, row, col, site):
-        z = ((x ^ word) + 0x9E3779B97F4A7C15) & _MASK
-        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _MASK
-        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _MASK
-        x = z ^ (z >> 31)
-    return (x >> 11) / (1 << 53)
+def rand_value(seed, draw):
+    """Zero-based draw from the host stream, independently computed in Python."""
+    z = (seed + (draw + 1) * 0x9E3779B97F4A7C15) & _MASK
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _MASK
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _MASK
+    return ((z ^ (z >> 31)) >> 11) / (1 << 53)
 
 
 def _set(cell, raw):
@@ -57,11 +44,9 @@ def _w(cell, value):
     return [*cell, wire]
 
 
-def _batch(ops, outcomes, *, clock=_CLOCK, seed=0, cone=None):
+def _batch(ops, outcomes, *, clock=_CLOCK, seed=0):
     batch = dict(ops=ops, clock_ms=clock, seed=seed,
                  witness=[_w(cell, value) for cell, value in outcomes])
-    if cone is not None:
-        batch["cone"] = cone
     return batch
 
 
@@ -84,11 +69,11 @@ def _spill():
                [(anchor, 10), (c2, 16), (d2, 19), (c3, 22), (d3, 25),
                 (total, 105), (below, 26)]),
         _batch([_set(start, "20")],
-               [(c2, 26), (d3, 35), (total, 165), (below, 36)], cone=3),
+               [(c2, 26), (d3, 35), (total, 165), (below, 36)]),
         _batch([_set(height, "1")],
                [(c2, None), (d2, None), (c3, None), (d3, None),
                 (anchor, 20), (d1, 23), (total, 43), (below, 1)]),
-        _batch([_set(d4, "99")], [(total, 142), (anchor, 20)], cone=1),
+        _batch([_set(d4, "99")], [(total, 142), (anchor, 20)]),
         _batch([_set(height, "4")],
                [(anchor, "#SPILL!"), (d1, None), (c4, None), (d4, 99),
                 (total, "#SPILL!")]),
@@ -104,24 +89,15 @@ def _cycles():
     circ = "#CIRC!"
     return dict(name="add-sheet-cross-sheet-cycle-and-recovery", cells=_grid(2, 3, 3),
                 batches=[
-                    _batch([_set(a, "2"), _set(b, "=A1+1")], [(b, 3)], cone=1),
+                    _batch([_set(a, "2"), _set(b, "=A1+1")], [(b, 3)]),
                     _batch([_add("Data"), _set(d, "=Sheet1!B1*2"), _set(leaf, "=A1+1")],
-                           [(d, 6), (leaf, 7)], cone=2),
-                    dict(_batch([_set(a, "=Data!A1+1")],
-                                [(a, circ), (b, circ), (d, circ), (leaf, circ)], cone=4),
-                         cycle=True),
-                    _batch([_set(d, "7")], [(a, 8), (b, 9), (d, 7), (leaf, 8)], cone=3),
+                           [(d, 6), (leaf, 7)]),
+                    _batch([_set(a, "=Data!A1+1")],
+                           [(a, circ), (b, circ), (d, circ), (leaf, circ)]),
+                    _batch([_set(d, "7")], [(a, 8), (b, 9), (d, 7), (leaf, 8)]),
                     _batch([_set(a, "2"), _set(d, "=Sheet1!B1*2")],
-                           [(a, 2), (b, 3), (d, 6), (leaf, 7)], cone=3),
+                           [(a, 2), (b, 3), (d, 6), (leaf, 7)]),
                 ])
-
-
-def _surrogate(raw, cell, seed):
-    # These fixture formulas contain only ordinary numeric RAND() calls, never
-    # this token in a string or name. This is not a spreadsheet formula parser.
-    chunks = raw.split("RAND()")
-    return chunks[0] + "".join(repr(rand_value(seed, *cell, i)) + rest
-                                for i, rest in enumerate(chunks[1:]))
 
 
 def _volatile():
@@ -145,27 +121,33 @@ def _volatile():
         (late + 999, seed_b), (_CLOCK, seed_a),
     ]):
         ops = install if i == 0 else [_set(counter, str(i))]
-        direct = rand_value(seed, *a, 0)
-        offset = rand_value(seed, *pair, 0) - rand_value(seed, *pair, 1) + direct
-        other = rand_value(seed, *cross, 0)
+        direct = rand_value(seed, 0)
+        offset = rand_value(seed, 1) - rand_value(seed, 2) + direct
+        other = rand_value(seed, 7)
         serial = 45292 + 86399 / 86400 if clock == _CLOCK else 45293
         batch = _batch(ops, [(now, serial), (today, int(serial)), (a, direct),
-                             (b, rand_value(seed, *b, 0)), (pair, offset),
+                             (b, rand_value(seed, 6)), (pair, offset),
                              (cross, other), (link, offset - other), (probe, 1),
-                             (branch, rand_value(seed, *branch, 0 if i == 2 else 1))],
+                             (branch, rand_value(seed, 5))],
                        clock=clock, seed=seed)
-        oracle_ops = []
-        for op in ops:
-            cell = (op["sheet_id"], op.get("row"), op.get("col"))
-            oracle_ops.append(_set(cell, _surrogate(formulas[cell], cell, seed))
-                              if cell in formulas else op)
-        if i:
-            oracle_ops.extend(_set(cell, _surrogate(raw, cell, seed))
-                              for cell, raw in formulas.items())
-        batch["oracle_ops"] = oracle_ops
         batches.append(batch)
-    return dict(name="injected-clock-and-keyed-random", batches=batches, cells=_grid(2, 3, 7))
+    return dict(name="injected-clock-and-seeded-random", seeded=True, batches=batches, cells=_grid(2, 3, 7))
+
+
+def entropy_checkpoints():
+    p = (1, 1, 1)
+    seed = 31
+    return dict(name="reset-entropy-before-append", seeded=True, cells=[], batches=[
+        _batch([_set(p, "=RAND()")], [(p, rand_value(seed, 0))], seed=seed),
+        _batch([_add("Data")], [(p, rand_value(seed, 1))], seed=seed),
+        dict(_batch([_set(p, "42"), _set((0, 1, 1), "bad")],
+                    [(p, rand_value(seed, 1))], seed=72), reject=True),
+        _batch([], [(p, rand_value(seed, 0))], seed=seed),
+    ])
 
 
 def scenarios():
-    return [_spill(), _cycles(), _volatile()]
+    p = (1, 1, 1)
+    unseeded = dict(name="upstream-rand-range", cells=[], batches=[
+        _batch([_set(p, "=IF(AND(RAND()>=0,RAND()<1),1,0)")], [(p, 1)])])
+    return [_spill(), _cycles(), _volatile(), entropy_checkpoints(), unseeded]

@@ -12,8 +12,7 @@ def scenarios():
     for name, raw in (("if", "=IF(A4>0,SEQUENCE(2),C3)"),
                       ("let", "=LET(y,0,IF(A4>0,A4,C3))")):
         yield dict(name=f"install-{name}-anchor-above-existing-cycle", cells=[], batches=[
-            *batches, dict(_batch([_set(a2, raw)], [(c3, "#CIRC!"), (a2, "#CIRC!")]),
-                           expected_reasons=["cycle"])])
+            *batches, _batch([_set(a2, raw)], [(c3, "#CIRC!"), (a2, "#CIRC!")])])
     for name, expr, before, after, active in (
         ("choose-enter", "=CHOOSE(E1,0,D1)", "1", "2", True),
         ("iferror-enter", "=IFERROR(1/E1,D1)", "1", "0", True),
@@ -22,7 +21,6 @@ def scenarios():
         inputs = [expr, "=D1", "=ISERROR(B1)", "=B1+C1", before]
         marker = (1, 1, 3)
         update = _batch([_set((1, 1, 5), after)], [])
-        update["expected_reasons"] = ["cycle"] if active else []
         update["witness"] = [[*marker, ["boolean", True] if active else ["error", "#CIRC!"]]]
         yield dict(name=name, cells=[], batches=[
             _batch([_set((1, 1, c), raw) for c, raw in enumerate(inputs, 1)], [(marker, "#CIRC!")]),

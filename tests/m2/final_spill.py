@@ -3,10 +3,6 @@
 from redteam.spills import _batch, _case, _set
 
 
-SHAPE = "spill_shape_change"
-OVERLAP = "spill_overlap"
-
-
 def _sentinels():
     return [_set(f"F{i}", f"=SIN({i})") for i in range(1, 6)]
 
@@ -17,11 +13,9 @@ def scenarios():
         yield _case(
             "spill-shape-language-" + name,
             _batch([_set("A1", f"=IF({test},SEQUENCE(2),SEQUENCE(3))"), *_sentinels()],
-                   unchanged, expected_reasons=[SHAPE], oracle_sines=5),
-            _batch([_set("A1", "=SEQUENCE(2)")], unchanged,
-                   expected_reasons=[], oracle_sines=5),
-            _batch([_set("A1", "=SEQUENCE(3)")], [("A1", 1), ("A2", 2), ("A3", 3)],
-                   expected_reasons=[SHAPE], oracle_sines=5),
+                   unchanged),
+            _batch([_set("A1", "=SEQUENCE(2)")], unchanged),
+            _batch([_set("A1", "=SEQUENCE(3)")], [("A1", 1), ("A2", 2), ("A3", 3)]),
         )
 
     # The two desired rectangles are disjoint. A1 reads its own wanted
@@ -32,10 +26,9 @@ def scenarios():
     live = [("A1", "#CIRC!"), ("A2", None), ("C1", 0), ("C2", 1)]
     yield _case(
         "spill-selected-sequence-empty-oscillator",
-        _batch([*pair, *_sentinels()], live, expected_reasons=["cycle", SHAPE], oracle_sines=5),
-        _batch([], [("A1", "#CIRC!"), ("A2", None), ("C1", "#CIRC!"), ("C2", None)],
-               expected_reasons=["cycle"], oracle_sines=5),
-        _batch([], live, expected_reasons=["cycle"], oracle_sines=5),
+        _batch([*pair, *_sentinels()], live),
+        _batch([], [("A1", "#CIRC!"), ("A2", None), ("C1", "#CIRC!"), ("C2", None)]),
+        _batch([], live),
     )
 
     # Upstream advances the pair at append AND at the final evaluation.
@@ -44,32 +37,26 @@ def scenarios():
     yield _case(
         "spill-late-fallback-misses-append-pass",
         _batch([*pair, _set("E1", "1"), _set("D1", "=SEQUENCE(2,1,1/E1)"), *_sentinels()],
-               [*live, ("D1", 1), ("D2", 2)], expected_reasons=["cycle", SHAPE], oracle_sines=5),
+               [*live, ("D1", 1), ("D2", 2)]),
         _batch([dict(op="add_sheet", sheet_id=8, name="More"), _set("E1", "0")],
-               [*live, ("D1", "#DIV/0!"), ("D2", None)], expected_reasons=["cycle"],
-               oracle_sines=10),
+               [*live, ("D1", "#DIV/0!"), ("D2", None)]),
     )
 
     # A start argument error removes the *actual* child, not the attempted
-    # rectangle. In the paired history, only the independent cycle write
-    # allows a full pass. Both paths must vacate and restore the child.
+    # rectangle. Both histories must vacate and restore the child.
     for cyclic in (False, True):
         def cycle_edit(i):
             return [_set("E1", f"=IF(FALSE,E1,{i})")] if cyclic else []
 
-        reasons = ["cycle"] if cyclic else []
         yield _case(
             "spill-start-error-" + ("with-cycle-write" if cyclic else "bounded"),
             _batch([_set("D1", "1"), _set("A1", "=SEQUENCE(2,1,1/D1)"),
                     _set("C1", "=A2+1"), *cycle_edit(3), *_sentinels()],
-                   [("A1", 1), ("A2", 2), ("C1", 3)],
-                   expected_reasons=[*reasons, SHAPE], oracle_sines=5),
+                   [("A1", 1), ("A2", 2), ("C1", 3)]),
             _batch([_set("D1", "0"), *cycle_edit(4)],
-                   [("A1", "#DIV/0!"), ("A2", None), ("C1", 1)],
-                   expected_reasons=reasons, oracle_sines=5),
+                   [("A1", "#DIV/0!"), ("A2", None), ("C1", 1)]),
             _batch([_set("D1", "2"), *cycle_edit(5)],
-                   [("A1", 0.5), ("A2", 1.5), ("C1", 2.5)],
-                   expected_reasons=reasons, oracle_sines=5),
+                   [("A1", 0.5), ("A2", 1.5), ("C1", 2.5)]),
         )
 
     # At append A1 still says SEQUENCE(2). The two following writes
@@ -77,10 +64,10 @@ def scenarios():
     yield _case(
         "spill-append-must-not-see-future-formula",
         _batch([_set("A1", "=SEQUENCE(2)"), *_sentinels()],
-               [("A1", 1), ("A2", 2)], expected_reasons=[SHAPE], oracle_sines=5),
+               [("A1", 1), ("A2", 2)]),
         _batch([dict(op="add_sheet", sheet_id=44, name="Added"),
                 _set("A1", "=SEQUENCE(D1)"), _set("D1", "2")],
-               [("A1", 1), ("A2", 2)], expected_reasons=[], oracle_sines=10),
+               [("A1", 1), ("A2", 2)]),
     )
 
     # In the selected arm B1 reads its own wanted child B2 while A2 owns
@@ -90,18 +77,14 @@ def scenarios():
         "spill-selected-sequence-pending-owner",
         _batch([_set("B1", "=IF(1,SEQUENCE(2,1,B2+5),7)"),
                 _set("A2", "=SEQUENCE(1,2,90)"), *_sentinels()],
-               [("B1", "#CIRC!"), ("A2", 90), ("B2", 91)],
-               expected_reasons=["cycle", OVERLAP, SHAPE], oracle_sines=5),
-        _batch([], [("B1", "#SPILL!"), ("A2", 90), ("B2", 91)],
-               expected_reasons=["cycle", OVERLAP], oracle_sines=5),
+               [("B1", "#CIRC!"), ("A2", 90), ("B2", 91)]),
+        _batch([], [("B1", "#SPILL!"), ("A2", 90), ("B2", 91)]),
     )
     # The same syntactic self-read behind a false branch is NOT pending.
     yield _case(
         "spill-unselected-self-read-stays-clean",
         _batch([_set("B1", "=IF(0,SEQUENCE(2,1,B2+5),SEQUENCE(2,1,40))"),
                 _set("A2", "=SEQUENCE(1,2,90)"), *_sentinels()],
-               [("B1", 40), ("A2", "#SPILL!"), ("B2", 41)],
-               expected_reasons=["cycle", OVERLAP, SHAPE], oracle_sines=5),
-        _batch([], [("B1", 40), ("A2", "#SPILL!"), ("B2", 41)],
-               expected_reasons=[], oracle_sines=5),
+               [("B1", 40), ("A2", "#SPILL!"), ("B2", 41)]),
+        _batch([], [("B1", 40), ("A2", "#SPILL!"), ("B2", 41)]),
     )

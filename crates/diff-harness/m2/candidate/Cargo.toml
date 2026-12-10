@@ -3,7 +3,6 @@ name = "m2-candidate"
 version = "0.1.0"
 edition = "2021"
 publish = false
-build = "../probe-build.rs"
 
 [workspace]
 

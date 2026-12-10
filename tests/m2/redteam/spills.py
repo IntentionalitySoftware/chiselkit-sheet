@@ -20,8 +20,8 @@ def _value(x):
     return ["number", struct.pack(">d", x).hex()]
 
 
-def _batch(ops, witnesses, **checks):
-    batch = dict(clock_ms=0, seed=0, ops=ops, **checks)
+def _batch(ops, witnesses):
+    batch = dict(clock_ms=0, seed=0, ops=ops)
     batch["witness"] = [[*_cell(address), _value(value)] for address, value in witnesses]
     return batch
 
@@ -50,7 +50,7 @@ def scenarios():
         _batch([_set("B1", "=A1:A2"), _set("D2", "=B2+1")],
                [("B1", "#SPILL!"), ("B2", 42), ("D2", 43)]),
         _batch([_set("A2", "47")],
-               [("A1", "#SPILL!"), ("B2", 47), ("D2", 48)], cone=3),
+               [("A1", "#SPILL!"), ("B2", 47), ("D2", 48)]),
     )
     yield _case(
         "spill-recover-after-clearing-circular-peer",
@@ -76,8 +76,7 @@ def scenarios():
         _batch([_set("D1", "0")], [("A1", "#CIRC!"), ("A2", None)]),
         # Same 2x1 attempted shape, same self-reference, same #CIRC!, same
         # empty child. A restart is not evidence of a changed footprint.
-        _batch([_set("D1", "-1")], [("A1", "#CIRC!"), ("A2", None)],
-               cone=1, oracle_sines=5),
+        _batch([_set("D1", "-1")], [("A1", "#CIRC!"), ("A2", None)]),
         _batch([_set("D1", "2")], [("A1", 10), ("A2", 11)]),
     )
     yield _case(

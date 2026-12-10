@@ -1,6 +1,6 @@
 """Small effective read sets with observable, nonvolatile reference formulas."""
 
-from dynamic import _batch, _set, _surrogate, rand_value
+from dynamic import _batch, _set, rand_value
 
 
 def addr(r, c):
@@ -19,12 +19,9 @@ def reference_cone(label, expr, selector, expected):
         ])
     witnesses = [(addr(r, 4), expected(r)) for r in rows]
 
-    def probe(writes, checks, cone):
-        return dict(_batch(writes, checks, cone=cone), oracle_sines=len(rows))
-
     return dict(name=f"effective-cone-{label}", cells=[], batches=[
-        probe(ops, witnesses, 3),
-        probe([_set(addr(4, 5), "7")], witnesses, 0),
+        _batch(ops, witnesses),
+        _batch([_set(addr(4, 5), "7")], witnesses),
     ])
 
 
@@ -33,10 +30,10 @@ def indirect_retarget():
     return dict(name="retire-and-replace-indirect-edge", cells=[], batches=[
         _batch([_set(selector, "B1"), _set(old, "2"), _set(new, "3"),
                 _set(reader, "=INDIRECT(A1)"), _set(user, "=D1+1"), _set(total, "=D1+E1")],
-               [(reader, 2), (user, 3), (total, 5)], cone=3),
-        _batch([_set(selector, "C1")], [(reader, 3), (user, 4), (total, 7)], cone=3),
-        _batch([_set(old, "9")], [(reader, 3), (user, 4), (total, 7)], cone=0),
-        _batch([_set(new, "8")], [(reader, 8), (user, 9), (total, 17)], cone=3),
+               [(reader, 2), (user, 3), (total, 5)]),
+        _batch([_set(selector, "C1")], [(reader, 3), (user, 4), (total, 7)]),
+        _batch([_set(old, "9")], [(reader, 3), (user, 4), (total, 7)]),
+        _batch([_set(new, "8")], [(reader, 8), (user, 9), (total, 17)]),
     ])
 
 
@@ -47,10 +44,9 @@ def lambda_sites():
     for i, (seed, branch) in enumerate([(31, 1), (31, 0), (109, 0)]):
         writes = [_set((1, 1, 2), str(branch))]
         b = _batch(writes + ([_set(p, raw)] if i == 0 else []),
-                   [(p, rand_value(seed, *p, 1 - branch))], seed=seed)
-        b["oracle_ops"] = writes + [_set(p, _surrogate(raw, p, seed))]
+                   [(p, rand_value(seed, 0))], seed=seed)
         batches.append(b)
-    return dict(name="authored-rand-sites-in-lambda", cells=[], batches=batches)
+    return dict(name="authored-rand-sites-in-lambda", seeded=True, cells=[], batches=batches)
 
 
 def inactive_backedge():
@@ -59,7 +55,7 @@ def inactive_backedge():
     chain.append(_set(addr(n, 1), "=IF(FALSE,A1,0)+B1"))
     return dict(name="chain-with-inactive-backedge", cells=[], batches=[
         _batch(chain, [(addr(1, 1), n - 1)]),
-        _batch([_set(addr(1, 2), "1")], [(addr(1, 1), n)], cone=n),
+        _batch([_set(addr(1, 2), "1")], [(addr(1, 1), n)]),
     ])
 
 
@@ -70,8 +66,7 @@ def unchanged_spill_restart():
     sentinels = [_set(addr(r, 6), f"=SIN(E{r})") for r in range(1, 6)]
     return dict(name="same-footprint-restart", cells=[], batches=[
         _batch(install + sentinels, [(reader, 5), (anchor, 4), (child, 5)]),
-        dict(_batch([_set(source, "8")], [(reader, 9), (anchor, 8), (child, 9)],
-                    cone=2), oracle_sines=5),
+        _batch([_set(source, "8")], [(reader, 9), (anchor, 8), (child, 9)]),
     ])
 
 

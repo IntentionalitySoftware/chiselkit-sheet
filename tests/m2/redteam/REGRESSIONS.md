@@ -56,7 +56,20 @@ mandatory through the existing suites:
 final formulas together, the other CHIS-7 reproduction. Its C1 must be
 boolean TRUE while A1, B1 and D1 are `#CIRC!`.
 
-Separately, the CHIS-8 **builder** reported nine intermediate fuzzer
-mismatches, fixed before round 2. These were not red-team gate cases.
-They remain reproducible from `handoffs/sheet/m2fuzz.py --seed S --case K`:
+The CHIS-8 builder reported nine intermediate fuzzer mismatches, fixed before
+round 2. `m2fuzz-regressions.jsonl` freezes the unminimized authored inputs,
+clocks and seeds from `handoffs/sheet/m2fuzz.py --seed S --case K`:
 7/{389, 823, 1459, 1829, 2079, 2432}, 11/2788, 17/867 and 37/2155.
+They now run in both profiles.
+
+## CHIS-13
+
+Both failing rotating histories (lazy-reader seeds 942073 and
+3136919394231621152) always run, alongside a fresh seeded walk. The full
+suite also includes `three-cell-cycle` and `abs-iferror-chain`, where debug
+and release can disagree upstream. Reproduce a same-profile comparison with:
+
+```sh
+python3 -B tests/m2/gate.py --profile release --history three-cell-cycle
+python3 -B tests/m2/gate.py --profile debug --history lazy-reader-walk-942073
+```

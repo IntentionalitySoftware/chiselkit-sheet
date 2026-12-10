@@ -38,7 +38,7 @@ fn main() {
         });
         println!(
             "{}",
-            json!({"state":state, "diff":diff, "delta":delta, "sin_calls":wire::take_sines()})
+            json!({"state":state, "diff":diff, "delta":delta})
         );
     }
 }

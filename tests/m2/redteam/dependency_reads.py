@@ -1,6 +1,6 @@
 """Reads that aren't ordinary rectangle literals in the stored formula tree."""
 
-from dynamic import _add, _batch, _set, _surrogate, rand_value
+from dynamic import _add, _batch, _set, rand_value
 
 
 def scenarios():
@@ -35,13 +35,12 @@ def scenarios():
                for c, tail in enumerate(formulas, 1)]
     yield dict(name="unchanged-upstream-cycle-outside-cone", cells=[], batches=[
         _batch(install, [(out, 1)]),
-        dict(_batch([_set((1, 1, 5), "1")], [(out, 2)], cone=1), oracle_sines=4),
+        _batch([_set((1, 1, 5), "1")], [(out, 2)]),
     ])
 
     raw, seed = "=LET(x,RAND(),x)", 31
-    authored = _batch([_set(out, raw)], [(out, rand_value(seed, *out, 0))], seed=seed)
-    authored["oracle_ops"] = [_set(out, _surrogate(raw, out, seed))]
-    yield dict(name="authored-rand-site-in-let", cells=[], batches=[authored])
+    authored = _batch([_set(out, raw)], [(out, rand_value(seed, 0))], seed=seed)
+    yield dict(name="authored-rand-site-in-let", seeded=True, cells=[], batches=[authored])
 
 
 def changing_cycle_entry():
