@@ -1,0 +1,12 @@
+[package]
+name = "m2-host-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+engine-core = { path = "../../../engine-core" }
+engine_base = { package = "engine-base", path = "../../../engine-base", features = ["mock_time"] }
+serde_json = "1"

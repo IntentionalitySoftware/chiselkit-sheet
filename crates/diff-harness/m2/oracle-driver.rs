@@ -129,9 +129,13 @@ fn main() {
             .collect();
         cells.extend(raw.keys().copied());
         cells.extend(probes.iter().copied());
+        let mut formulas = Vec::new();
         let state = wire::snapshot(sheets, cells, |p, i| {
+            if model.get_cell_formula(i, p.1, p.2).unwrap().is_some() {
+                formulas.push(p);
+            }
             (raw.get(&p).cloned(), read(&model, i, p.1, p.2))
         });
-        println!("{}", json!({"state":state}));
+        println!("{}", json!({"state":state, "formulas":formulas}));
     }
 }

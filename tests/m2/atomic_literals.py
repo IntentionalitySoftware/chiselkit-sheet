@@ -32,3 +32,27 @@ def scenarios():
         batch([put(a, '="="')], (a, ["text", "="]), (probe, ["boolean", True])),
         batch([put(a, "=")], (a, ["text", "="]), (probe, ["boolean", False])),
     ])
+
+    payload = "λ\u0000e\u0301" * 1100
+    corner = (high, 1_048_576, 16_384)
+    literal = "'" + payload
+    formula = '="' + payload + '"'
+    seed = 2**63 - 1
+    yield dict(name="resume-spill-and-equal-display-formula", reopen_after=2, seeded=True,
+               cells=[a, child, probe, corner], batches=[
+                   batch([new, put(corner, formula), put(a, "=SEQUENCE(2)"),
+                          put(probe, "=RAND()")], (corner, ["text", payload]),
+                         (child, num(2)), seed=seed),
+                   batch([put(child, "="), put(corner, literal)],
+                         (child, ["text", "="]), (a, ["error", "#SPILL!"]),
+                         (corner, ["text", payload]), clock_ms=-1, seed=1),
+                   batch([put(corner, ""), put(child, ""), add(23, "Data"),
+                          put(probe, "=NOW()"), add(17, "DATA")],
+                         (corner, ["text", payload]), (a, ["error", "#SPILL!"]),
+                         clock_ms=1000, reject=True),
+                   batch([add(23, "Data"), put(child, ""), put(corner, formula)],
+                         (corner, ["text", payload]), (child, num(2)), seed=seed),
+                   batch([put(a, "="), put(corner, literal), put(corner, formula)],
+                         (a, ["text", "="]), (child, ["blank"]),
+                         (corner, ["text", payload]), clock_ms=-(2**63)),
+               ])

@@ -10,10 +10,12 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import host_isolation
 from atomic_literals import scenarios as atomic_literals
 from dynamic import scenarios as dynamic
 from final_eval import scenarios as final_eval
 from final_spill import scenarios as final_spill
+from formula_identity import scenarios as formula_identity
 from redteam.spill_controls import scenarios as spill_controls
 from graphs import scenarios as graphs
 from redteam.cold_chain import cold_chain, scenarios as cold_work
@@ -91,8 +93,8 @@ def request(batch):
     return req
 
 
-def formula_hash(raw):
-    if not raw or not raw.startswith("=") or raw == "=":
+def formula_hash(raw, stored):
+    if not stored or not raw or not raw.startswith("="):
         return None
     h = 0xcbf29ce484222325
     for byte in raw.encode("utf-8"):
@@ -104,7 +106,7 @@ def indexed(state):
     return {tuple(row[:3]): row[3:] for row in state["cells"]}
 
 
-def diff_lists(before, after, batch):
+def diff_lists(before, after, batch, formulas):
     old, new = indexed(before), indexed(after)
     edits = {(op["sheet_id"], op["row"], op["col"]) for op in batch["ops"] if op["op"] == "set"}
     direct, moved = [], []
@@ -113,7 +115,8 @@ def diff_lists(before, after, batch):
         raw, v2 = new.get(p, (None, BLANK))
         if p in edits or v1 != v2:
             (direct if p in edits else moved).append(dict(
-                sheet_id=p[0], row=p[1], col=p[2], before=v1, after=v2, formula_hash=formula_hash(raw)))
+                sheet_id=p[0], row=p[1], col=p[2], before=v1, after=v2,
+                formula_hash=formula_hash(raw, p in formulas)))
     return direct, moved
 
 
@@ -132,28 +135,44 @@ def oracle_phase(case, directory):
     previous = EMPTY
     tx = 0
     replays = records(replay)
+    previous_formulas = []
     for i, (batch, result) in enumerate(zip(batches, records(out), strict=True), 1):
         state = result["state"]
         if batch.get("reject"):
             equal(state, previous, f"oracle rejection {i}")
+            equal(result["formulas"], previous_formulas, f"oracle rejection {i} formula identity")
         else:
             tx += 1
-            equal(next(replays)["state"], state, f"oracle replay {i}")
+            equal(next(replays), result, f"oracle replay {i}")
             if case["name"] == "wire-vector" and tx == 2:
-                wire_selftest(previous, state, batch)
+                wire_selftest(previous, state, batch, set(map(tuple, result["formulas"])))
         cells = indexed(state)
+        if probes := case.get("formula_probes"):
+            stored = set(map(tuple, result["formulas"]))
+            for target, probe in probes.items():
+                equal(cells[probe][1], ["boolean", target in stored], f"oracle ISFORMULA {target}")
         for p in case.get("numeric_children", []):
             raw, value = cells.get(p, (None, BLANK))
             equal((raw, value[0]), (None, "number"), f"oracle spill child {i} {p}")
         for s, r, c, value in batch.get("witness", []):
             equal(cells.get((s, r, c), (None, BLANK))[1], value, f"oracle witness {i} {s},{r},{c}")
         previous = state
+        previous_formulas = result["formulas"]
     equal(next(replays, None), None, "extra oracle replay")
     replay.unlink()
+    if cut := case.get("reopen_after"):
+        prefix = [b for b in batches[:cut] if not b.get("reject")]
+        prefix_db = directory / "reference-prefix.db"
+        reference_write(prefix_db, prefix)
+        loaded = audit(prefix_db, prefix)
+        run(oracle, case["cells"], map(request, [*loaded, *batches[cut:]]), replay)
+        expected = [r for i, r in enumerate(records(out))
+                    if i >= cut or not batches[i].get("reject")]
+        equal(list(records(replay)), expected, "oracle resume from journal prefix")
 
 
-def check_diff(raw, before, after, batch, tx):
-    direct, moved = diff_lists(before, after, batch)
+def check_diff(raw, before, after, batch, tx, formulas):
+    direct, moved = diff_lists(before, after, batch, formulas)
     expected = dict(tx_id=tx, changed_inputs=direct, recomputed_dependents=moved)
     equal(json.loads(raw), expected, f"tx {tx} diff")
     equal(raw, wire(expected), f"tx {tx} canonical bytes")
@@ -169,7 +188,7 @@ def wire_vector():
     ])
 
 
-def wire_selftest(before, after, batch):
+def wire_selftest(before, after, batch, formulas):
     # Independently specified golden; only B1 and D1 move. E1 was edited to itself.
     def change(col, a, b, h=None):
         return dict(sheet_id=1, row=1, col=col, before=a, after=b, formula_hash=h)
@@ -179,7 +198,7 @@ def wire_selftest(before, after, batch):
     moved = [change(2, three, four, "78963ea477c45e2a"),
              change(4, ["text", "é"], ["text", "b"], "d94a45f8457999b5")]
     valid = dict(tx_id=2, changed_inputs=direct, recomputed_dependents=moved)
-    check_diff(wire(valid), before, after, batch, 2)
+    check_diff(wire(valid), before, after, batch, 2, formulas)
     for malformed in (
         wire({**valid, "changed_inputs": direct[:-1]}),
         wire({**valid, "recomputed_dependents": moved + moved[:1]}),
@@ -189,7 +208,7 @@ def wire_selftest(before, after, batch):
         json.dumps(valid),
     ):
         try:
-            check_diff(malformed, before, after, batch, 2)
+            check_diff(malformed, before, after, batch, 2, formulas)
         except AssertionError:
             continue
         raise AssertionError("diff comparator accepted its negative control")
@@ -262,8 +281,26 @@ def candidate_phase(case, directory):
         state = oracle["state"]
         if not batch.get("reject"):
             tx += 1
-            check_diff(actual["diff"], previous, state, batch, tx)
+            check_diff(actual["diff"], previous, state, batch, tx, set(map(tuple, oracle["formulas"])))
         previous = state
+    if cut := case.get("reopen_after"):
+        partial = directory / "partial.db"
+        expected = list(records(live))
+        prefix = [r for r in expected[:cut] if r["delta"] is not None]
+
+        def append(receipts):
+            rows = "".join(wire(r["delta"]) + "\n" for r in receipts if r["delta"] is not None)
+            subprocess.run([store, "write", partial], input=rows, text=True, check=True)
+
+        append(prefix)
+        loaded = json.loads(subprocess.check_output([store, "read", partial]))
+        equal(loaded, [r["delta"] for r in prefix], "native journal prefix")
+        resumed = directory / "resumed"
+        run("candidate", probes, itertools.chain(loaded, map(request, batches[cut:])), resumed)
+        receipts = list(records(resumed))
+        equal(receipts, prefix + expected[cut:], "resume rejected and accepted batches")
+        append(receipts[len(prefix):])
+        equal(audit(partial, valid), [authored(b) for b in valid], "reopened writer")
     if case.get("second_book"):
         # The live transcript above matched an isolated oracle. A second book on
         # the same thread must start empty and produce that same transcript.
@@ -321,7 +358,8 @@ def main():
                                       cycle_and_spill_control(), acyclic_cold_control()],
                                      dynamic(), graphs(cases, seed),
                                      [] if seed in LAZY_SEEDS else [lazy_walk(seed)],
-                                     transactions(), atomic_literals(), wire_edges(), references(), spills(),
+                                     transactions(), atomic_literals(), formula_identity(),
+                                     wire_edges(), references(), spills(),
                                      dependency_reads(), installed_readers(), final_eval(), final_spill(), spill_redteam(),
                                      cold_work(), spill_controls(),
                                      cycle_histories(max(4, cases), seed), regressions()))
@@ -336,6 +374,7 @@ def main():
                 oracle_phase(case, directory)
             except Exception as err:
                 raise RuntimeError(f"oracle: {case['name']} (M2_SEED={seed})") from err
+        ambient = None if args.history else host_isolation.reference(PROFILE)
         print(f"M2 {PROFILE} oracle OK: {len(suite)} workbook histories; full snapshots, witnesses and SQLite replay", flush=True)
         if args.oracle_only:
             return
@@ -357,6 +396,8 @@ def main():
                 failures.append(message)
         if failures:
             raise AssertionError(f"M2 {PROFILE} candidate: {len(failures)} failed histories (M2_SEED={seed})")
+        if ambient is not None:
+            host_isolation.compare(PROFILE, ambient)
         print(f"M2 {PROFILE} OK: {len(suite)} histories, exact diffs and durable fresh-process replay")
 
 
