@@ -156,6 +156,18 @@ class Referee:
         return rectangle((sheet, *coordinates(first.upper())),
                          (sheet, *coordinates((end or first).upper())))
 
+    def choose(self, args, sheet, reads, sums):
+        """Our CHOOSE reference fixtures use scalar numeric indices only."""
+        if len(args) < 2:
+            return None
+        index = self.scalar(args[0], sheet, reads, sums)
+        if index is _ERROR:
+            return None
+        if type(index) is not float:
+            raise ValueError("unsupported CHOOSE reference index")
+        index = int(index)
+        return args[index] if 1 <= index < len(args) else None
+
     def resolve(self, node, sheet, reads, sums):
         """Resolve an address operand. Collect selectors, not the base cell's value."""
         kind = node[0]
@@ -170,6 +182,13 @@ class Referee:
                     else self.resolve(parse(expr), sheet, reads, sums))
         if node[:2] == ("un", "+"):
             return self.resolve(node[2], sheet, reads, sums)
+        if node[:2] == ("call", "CHOOSE"):
+            arm = self.choose(node[2], sheet, reads, sums)
+            if arm is not None and (is_reference(arm) or arm[:2] == ("call", "CHOOSE")):
+                return self.resolve(arm, sheet, reads, sums)
+            if arm is not None:
+                self.collect(arm, sheet, reads, sums)
+            return None
         if node[:2] == ("bin", ":"):
             left, right = node[2:]
             a = self.resolve(left, sheet, reads, sums)
@@ -205,6 +224,9 @@ class Referee:
 
     def scalar(self, node, sheet, reads, sums):
         """Only for scalar selectors. Formula cell values always come from the oracle."""
+        if node[:2] == ("call", "CHOOSE"):
+            arm = self.choose(node[2], sheet, reads, sums)
+            return _ERROR if arm is None else self.scalar(arm, sheet, reads, sums)
         if is_reference(node):
             area = self.resolve(node, sheet, reads, sums)
             if not area:
@@ -277,7 +299,11 @@ class Referee:
                     sums.append(bounds)
         elif node[0] == "call":
             _, name, args = node
-            if name == "IF":
+            if name == "CHOOSE":
+                arm = self.choose(args, sheet, reads, sums)
+                if arm is not None:
+                    self.collect(arm, sheet, reads, sums, sum_arg=sum_arg)
+            elif name == "IF":
                 condition = self.scalar(args[0], sheet, reads, sums)
                 if condition is not _ERROR:
                     if not isinstance(condition, (bool, float)):
