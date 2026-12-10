@@ -4,11 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use engine_base::expressions::lexer::{Lexer, LexerMode};
-use engine_base::expressions::parser::Node;
-use engine_base::expressions::token::{OpSum, TokenType};
+use engine_base::expressions::parser::{Node, Parser};
+use engine_base::expressions::token::{OpSum, OpUnary, TokenType};
+use engine_base::expressions::types::{CellReferenceRC, ParsedReference};
 use engine_base::Model;
 
-use crate::lineage::{same_function, Graph, Role, Values};
+use crate::lineage::{self, FxMap, Graph, Role, Values};
 use crate::{Addr, CellValue, IntegrityFlag, IntegrityKind, Key, LAST_ROW};
 
 pub(crate) struct State<'a> {
@@ -75,6 +76,7 @@ impl State<'_> {
     /// Literals whose two neighbours on one axis are formulas with the same
     /// copy-relative template.
     fn holes(&self) -> Vec<Key> {
+        let mut templates = Templates::new(self.model, self.inputs);
         let mut holes = Vec::new();
         for &(sheet, row, col) in self.inputs.keys() {
             if !self.literal((sheet, row, col)) {
@@ -83,23 +85,13 @@ impl State<'_> {
             let hole = [(1, 0), (0, 1)].iter().any(|(dr, dc)| {
                 let before = (sheet, row - dr, col - dc);
                 let after = (sheet, row + dr, col + dc);
-                before.1 >= 1 && before.2 >= 1 && self.same_template(before, after)
+                before.1 >= 1 && before.2 >= 1 && templates.same(before, after)
             });
             if hole {
                 holes.push((sheet, row, col));
             }
         }
         holes
-    }
-
-    fn same_template(&self, a: Key, b: Key) -> bool {
-        match (formula_node(self.model, a), formula_node(self.model, b)) {
-            (Some(x), Some(y)) => {
-                template_eq(x, y)
-                    && authored(self.inputs.get(&a), a) == authored(self.inputs.get(&b), b)
-            }
-            _ => false,
-        }
     }
 
     /// Numeric literals just outside a summed rectangle that nothing reads.
@@ -198,216 +190,161 @@ impl State<'_> {
     }
 }
 
-/// Copy-relative template equality of two stored parses. IronCalc keeps
-/// relative axes as offsets from the formula's own cell and absolute axes as
-/// indexes, drops grouping parentheses and whitespace, and identifies
-/// functions; sheet qualifiers and names compare without case. Range
-/// endpoints compare as authored, see [`authored`].
-fn template_eq(a: &Node, b: &Node) -> bool {
-    use Node::*;
-    let sheet_eq = |x: &Option<String>, y: &Option<String>| match (x, y) {
-        (Some(x), Some(y)) => x.to_lowercase() == y.to_lowercase(),
-        (None, None) => true,
-        _ => false,
-    };
-    let all = |x: &[Node], y: &[Node]| {
-        x.len() == y.len() && x.iter().zip(y).all(|(x, y)| template_eq(x, y))
-    };
-    match (a, b) {
-        (
-            ReferenceKind {
-                sheet_name: s1,
-                absolute_row: ar1,
-                absolute_column: ac1,
-                row: r1,
-                column: c1,
-                ..
-            },
-            ReferenceKind {
-                sheet_name: s2,
-                absolute_row: ar2,
-                absolute_column: ac2,
-                row: r2,
-                column: c2,
-                ..
-            },
-        ) => sheet_eq(s1, s2) && (ar1, ac1, r1, c1) == (ar2, ac2, r2, c2),
-        (RangeKind { sheet_name: s1, .. }, RangeKind { sheet_name: s2, .. }) => sheet_eq(s1, s2),
-        (FunctionKind { args: x, .. }, FunctionKind { args: y, .. }) => {
-            same_function(a, b) && all(x, y)
+/// One token of a canonical copy-relative template.
+#[derive(PartialEq, Debug)]
+enum Tok {
+    Open(String),
+    Close,
+    /// Optional sheet qualifier (lowercase) and each axis as
+    /// `(absolute, index)` or `(relative, index - formula position)`.
+    Ref(Option<String>, bool, i32, bool, i32),
+    Num(u64),
+    Text(String),
+    Atom(String),
+}
+
+type Template = Vec<Tok>;
+
+/// Canonical copy-relative templates of stored formulas, computed once per
+/// cell. A template is the authored operator tree: grouping parentheses
+/// and whitespace are gone, unary plus keeps its operand, and a compact
+/// range token is the same range operator over its two endpoints, as
+/// authored, as `A1 : B1` or `(A1):B1`.
+pub(crate) struct Templates<'a> {
+    model: &'a Model<'static>,
+    inputs: &'a BTreeMap<Key, Arc<str>>,
+    parser: Parser<'static>,
+    cache: FxMap<Key, Option<Arc<Template>>>,
+}
+
+impl<'a> Templates<'a> {
+    pub(crate) fn new(model: &'a Model<'static>, inputs: &'a BTreeMap<Key, Arc<str>>) -> Self {
+        Templates {
+            model,
+            inputs,
+            parser: lineage::parser(model),
+            cache: FxMap::default(),
         }
-        (
-            DefinedNameKind {
-                name: n1,
-                scope: p1,
-                sheet: q1,
-                ..
-            },
-            DefinedNameKind {
-                name: n2,
-                scope: p2,
-                sheet: q2,
-                ..
-            },
-        ) => {
-            n1.to_lowercase() == n2.to_lowercase()
-                && p1 == p2
-                && sheet_eq(
-                    &q1.as_ref().map(|q| q.1.clone()),
-                    &q2.as_ref().map(|q| q.1.clone()),
-                )
+    }
+
+    fn get(&mut self, key: Key) -> Option<Arc<Template>> {
+        if let Some(t) = self.cache.get(&key) {
+            return t.clone();
         }
-        (
-            OpSumKind {
-                kind: k1,
-                left: l1,
-                right: r1,
-            },
-            OpSumKind {
-                kind: k2,
-                left: l2,
-                right: r2,
-            },
-        ) => k1 == k2 && template_eq(l1, l2) && template_eq(r1, r2),
-        (
-            OpProductKind {
-                kind: k1,
-                left: l1,
-                right: r1,
-            },
-            OpProductKind {
-                kind: k2,
-                left: l2,
-                right: r2,
-            },
-        ) => k1 == k2 && template_eq(l1, l2) && template_eq(r1, r2),
-        (
-            CompareKind {
-                kind: k1,
-                left: l1,
-                right: r1,
-            },
-            CompareKind {
-                kind: k2,
-                left: l2,
-                right: r2,
-            },
-        ) => k1 == k2 && template_eq(l1, l2) && template_eq(r1, r2),
-        (
-            OpPowerKind {
-                left: l1,
-                right: r1,
-            },
-            OpPowerKind {
-                left: l2,
-                right: r2,
-            },
-        )
-        | (
-            OpConcatenateKind {
-                left: l1,
-                right: r1,
-            },
-            OpConcatenateKind {
-                left: l2,
-                right: r2,
-            },
-        )
-        | (
-            OpRangeKind {
-                left: l1,
-                right: r1,
-            },
-            OpRangeKind {
-                left: l2,
-                right: r2,
-            },
-        )
-        | (
-            OpIntersectKind {
-                left: l1,
-                right: r1,
-            },
-            OpIntersectKind {
-                left: l2,
-                right: r2,
-            },
-        ) => template_eq(l1, l2) && template_eq(r1, r2),
-        (
-            UnaryKind {
-                kind: k1,
-                right: r1,
-            },
-            UnaryKind {
-                kind: k2,
-                right: r2,
-            },
-        ) => k1 == k2 && template_eq(r1, r2),
-        (OpUnionKind(x), OpUnionKind(y)) => all(x, y),
-        (
-            ImplicitIntersection {
-                automatic: x1,
-                child: c1,
-            },
-            ImplicitIntersection {
-                automatic: x2,
-                child: c2,
-            },
-        ) => x1 == x2 && template_eq(c1, c2),
-        (SpillRangeOperator { child: c1 }, SpillRangeOperator { child: c2 }) => template_eq(c1, c2),
-        _ => a == b,
+        let template = formula_node(self.model, key).map(|_| {
+            let raw: Arc<str> = match self.inputs.get(&key) {
+                Some(raw) => raw.clone(),
+                None => Arc::from(
+                    self.model
+                        .get_cell_formula(key.0, key.1, key.2)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default()
+                        .as_str(),
+                ),
+            };
+            let sheet = self.model.workbook.worksheets[key.0 as usize].get_name();
+            Arc::new(template(&mut self.parser, &raw, &sheet, key))
+        });
+        self.cache.insert(key, template.clone());
+        template
+    }
+
+    /// Whether both cells are stored formulas with the same template.
+    pub(crate) fn same(&mut self, a: Key, b: Key) -> bool {
+        match (self.get(a), self.get(b)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        }
     }
 }
 
-type Axis = (bool, i32);
+/// A copy-relative axis.
+fn axis(absolute: bool, index: i32, origin: i32) -> (bool, i32) {
+    (absolute, if absolute { index } else { index - origin })
+}
 
-/// What IronCalc's stored parse loses from the authored text: the positions
-/// of unary plus signs among the tokens other than parentheses, and each
-/// range token's endpoints as written, copy-relative to `(row, col)`. The
-/// parser drops a unary plus and reorders reversed range corners per axis.
-fn authored(raw: Option<&Arc<str>>, (_, row, col): Key) -> (Vec<usize>, Vec<[Axis; 4]>) {
-    let mut ranges = Vec::new();
-    let Some(raw) = raw else {
-        return (Vec::new(), ranges);
-    };
-    let axis = |absolute: bool, index: i32, origin: i32| {
-        (absolute, if absolute { index } else { index - origin })
-    };
+fn sheet_key(name: &Option<String>) -> Option<String> {
+    name.as_ref().map(|s| s.to_lowercase())
+}
+
+/// The canonical template of the authored formula `raw` at `key`.
+///
+/// IronCalc's parser keeps every operator but drops a unary plus and stores
+/// compact ranges with reordered corners. So the formula is parsed again
+/// with each unary plus spelled as a minus, which the parser keeps as a node
+/// over exactly the operand the plus had. Walking that tree in pre-order
+/// meets the unary nodes in the order of their signs in the text and the
+/// range nodes in the order of their range tokens, which restores both.
+/// A formula that does not parse is compared by its copy-relative tokens.
+fn template(parser: &mut Parser<'static>, raw: &str, sheet: &str, (_, row, col): Key) -> Template {
+    let body = raw.strip_prefix('=').unwrap_or(raw);
     let (Ok(locale), Ok(language)) = (
         engine_base::locale::get_locale("en"),
         engine_base::language::get_language("en"),
     ) else {
-        return (Vec::new(), ranges);
+        return vec![Tok::Atom(raw.to_string())];
     };
-    let body = raw.strip_prefix('=').unwrap_or(raw);
+    let mut chars: Vec<char> = body.chars().collect();
     let mut lexer = Lexer::new(body, LexerMode::A1, locale, language);
-    let mut positions = Vec::new();
+    let mut signs: Vec<&'static str> = Vec::new();
+    let mut ranges: Vec<[Tok; 2]> = Vec::new();
+    let mut tokens = vec![Tok::Atom("tokens".into())];
     let mut operand_expected = true;
-    let mut i = 0;
+    let mut braces = 0usize;
+    let mut lexed = true;
     loop {
         let token = lexer.next_token();
-        match token {
-            TokenType::EOF | TokenType::Illegal(_) => break,
-            TokenType::LeftParenthesis => {
-                operand_expected = true;
-                continue;
+        let position = lexer.get_position() as usize;
+        match &token {
+            TokenType::EOF => break,
+            TokenType::Illegal(_) => {
+                lexed = false;
+                tokens.push(Tok::Atom(body.to_string()));
+                break;
             }
-            TokenType::RightParenthesis => {
-                operand_expected = false;
-                continue;
+            TokenType::Addition(op) if operand_expected && braces == 0 => {
+                if *op == OpSum::Add {
+                    signs.push("+");
+                    match position.checked_sub(1).and_then(|p| chars.get_mut(p)) {
+                        Some(c) if *c == '+' => *c = '-',
+                        _ => lexed = false,
+                    }
+                } else {
+                    signs.push("-");
+                }
             }
-            TokenType::Addition(OpSum::Add) if operand_expected => positions.push(i),
-            TokenType::Range {
-                ref left,
-                ref right,
-                ..
-            } => ranges.push([
-                axis(left.absolute_row, left.row, row),
-                axis(left.absolute_column, left.column, col),
-                axis(right.absolute_row, right.row, row),
-                axis(right.absolute_column, right.column, col),
-            ]),
+            TokenType::LeftBrace => braces += 1,
+            TokenType::RightBrace => braces = braces.saturating_sub(1),
             _ => {}
+        }
+        match &token {
+            TokenType::Reference {
+                sheet,
+                row: r,
+                column: c,
+                absolute_column,
+                absolute_row,
+            } => {
+                let (ar, r) = axis(*absolute_row, *r, row);
+                let (ac, c) = axis(*absolute_column, *c, col);
+                tokens.push(Tok::Ref(sheet_key(sheet), ar, r, ac, c));
+            }
+            TokenType::Range { sheet, left, right } => {
+                let end = |qualifier: Option<String>, p: &ParsedReference| {
+                    let (ar, r) = axis(p.absolute_row, p.row, row);
+                    let (ac, c) = axis(p.absolute_column, p.column, col);
+                    Tok::Ref(qualifier, ar, r, ac, c)
+                };
+                let pair = [end(sheet_key(sheet), left), end(None, right)];
+                tokens.push(Tok::Open("range".into()));
+                tokens.push(end(sheet_key(sheet), left));
+                tokens.push(end(None, right));
+                tokens.push(Tok::Close);
+                ranges.push(pair);
+            }
+            TokenType::Ident(name) => tokens.push(Tok::Atom(name.to_uppercase())),
+            other => tokens.push(Tok::Atom(format!("{other:?}"))),
         }
         operand_expected = matches!(
             token,
@@ -420,8 +357,172 @@ fn authored(raw: Option<&Arc<str>>, (_, row, col): Key) -> (Vec<usize>, Vec<[Axi
                 | TokenType::Semicolon
                 | TokenType::Colon
                 | TokenType::At
+                | TokenType::LeftParenthesis
         );
-        i += 1;
     }
-    (positions, ranges)
+    if !lexed {
+        return tokens;
+    }
+    let rewritten: String = chars.into_iter().collect();
+    let context = CellReferenceRC {
+        sheet: sheet.to_string(),
+        row,
+        column: col,
+    };
+    let tree = parser.parse(&rewritten, &context);
+    let mut walk = Walk {
+        signs: signs.into_iter(),
+        ranges: ranges.into_iter(),
+        out: Vec::new(),
+        ok: true,
+    };
+    walk.node(&tree);
+    if walk.ok && walk.signs.next().is_none() && walk.ranges.next().is_none() {
+        walk.out
+    } else {
+        tokens
+    }
+}
+
+struct Walk {
+    signs: std::vec::IntoIter<&'static str>,
+    ranges: std::vec::IntoIter<[Tok; 2]>,
+    out: Template,
+    ok: bool,
+}
+
+impl Walk {
+    fn open(&mut self, label: impl Into<String>, children: &[&Node]) {
+        self.out.push(Tok::Open(label.into()));
+        for child in children {
+            self.node(child);
+        }
+        self.out.push(Tok::Close);
+    }
+
+    fn node(&mut self, node: &Node) {
+        use Node::*;
+        match node {
+            ReferenceKind {
+                sheet_name,
+                absolute_row,
+                absolute_column,
+                row,
+                column,
+                ..
+            } => self.out.push(Tok::Ref(
+                sheet_key(sheet_name),
+                *absolute_row,
+                *row,
+                *absolute_column,
+                *column,
+            )),
+            RangeKind { .. } | WrongRangeKind { .. } => match self.ranges.next() {
+                Some([a, b]) => {
+                    self.out.push(Tok::Open("range".into()));
+                    self.out.push(a);
+                    self.out.push(b);
+                    self.out.push(Tok::Close);
+                }
+                None => self.ok = false,
+            },
+            WrongReferenceKind {
+                sheet_name,
+                absolute_row,
+                absolute_column,
+                row,
+                column,
+            } => {
+                self.out.push(Tok::Open("wrong".into()));
+                self.out.push(Tok::Ref(
+                    sheet_key(sheet_name),
+                    *absolute_row,
+                    *row,
+                    *absolute_column,
+                    *column,
+                ));
+                self.out.push(Tok::Close);
+            }
+            OpRangeKind { left, right } => self.open("range", &[left, right]),
+            OpIntersectKind { left, right } => self.open("intersect", &[left, right]),
+            OpConcatenateKind { left, right } => self.open("&", &[left, right]),
+            OpPowerKind { left, right } => self.open("^", &[left, right]),
+            OpSumKind { kind, left, right } => self.open(format!("{kind:?}"), &[left, right]),
+            OpProductKind { kind, left, right } => self.open(format!("{kind:?}"), &[left, right]),
+            CompareKind { kind, left, right } => self.open(format!("{kind:?}"), &[left, right]),
+            UnaryKind {
+                kind: OpUnary::Minus,
+                right,
+            } => match self.signs.next() {
+                Some(sign) => self.open(sign, &[right]),
+                None => self.ok = false,
+            },
+            UnaryKind {
+                kind: OpUnary::Percentage,
+                right,
+            } => self.open("%", &[right]),
+            OpUnionKind(parts) => {
+                self.out.push(Tok::Open("union".into()));
+                for part in parts {
+                    self.node(part);
+                }
+                self.out.push(Tok::Close);
+            }
+            FunctionKind { kind, args } => {
+                self.out.push(Tok::Open(format!("fn {kind:?}")));
+                for arg in args {
+                    self.node(arg);
+                }
+                self.out.push(Tok::Close);
+            }
+            NamedFunctionKind { name, args, .. } => {
+                self.out
+                    .push(Tok::Open(format!("call {}", name.to_lowercase())));
+                for arg in args {
+                    self.node(arg);
+                }
+                self.out.push(Tok::Close);
+            }
+            LambdaDefKind { parameters, body } => {
+                self.open(format!("lambda {parameters:?}"), &[body])
+            }
+            LambdaCallKind { lambda, args } => {
+                self.out.push(Tok::Open("apply".into()));
+                self.node(lambda);
+                for arg in args {
+                    self.node(arg);
+                }
+                self.out.push(Tok::Close);
+            }
+            DefinedNameKind {
+                name, scope, sheet, ..
+            } => self.out.push(Tok::Atom(format!(
+                "name {} {scope:?} {:?}",
+                name.to_lowercase(),
+                sheet.as_ref().map(|s| s.1.to_lowercase())
+            ))),
+            NamedVariableKind { name, .. } => self
+                .out
+                .push(Tok::Atom(format!("var {}", name.to_lowercase()))),
+            TableNameKind(name) => self
+                .out
+                .push(Tok::Atom(format!("table {}", name.to_lowercase()))),
+            ImplicitIntersection {
+                automatic: true,
+                child,
+            } => self.node(child),
+            ImplicitIntersection {
+                automatic: false,
+                child,
+            } => self.open("@", &[child]),
+            SpillRangeOperator { child } => self.open("#", &[child]),
+            NumberKind(n) => self.out.push(Tok::Num(n.to_bits())),
+            StringKind(s) => self.out.push(Tok::Text(s.clone())),
+            BooleanKind(b) => self.out.push(Tok::Atom(format!("{b}"))),
+            ErrorKind(e) => self.out.push(Tok::Atom(format!("{e}"))),
+            ArrayKind(rows) => self.out.push(Tok::Atom(format!("{rows:?}"))),
+            EmptyArgKind => self.out.push(Tok::Atom("empty".into())),
+            ParseErrorKind { .. } => self.ok = false,
+        }
+    }
 }

@@ -16,7 +16,7 @@ use engine_base::expressions::lexer::{Lexer, LexerMode};
 use engine_base::expressions::parser::{new_parser_english, Node, Parser};
 use engine_base::expressions::token::{OpCompare, OpProduct, OpSum, OpUnary, TokenType};
 use engine_base::expressions::types::CellReferenceRC;
-use engine_base::number_format::{number_to_text, to_excel_precision};
+use engine_base::number_format::{number_to_text, to_excel_precision, to_precision};
 use engine_base::types::Cell;
 use engine_base::Model;
 
@@ -76,11 +76,12 @@ impl Rect {
     }
 
     fn push_members(&self, reads: &mut Vec<Key>) {
-        for r in self.r1..=self.r2 {
-            for c in self.c1..=self.c2 {
-                reads.push((self.sheet, r, c));
-            }
-        }
+        reads.extend(self.members());
+    }
+
+    /// Every address, row by row.
+    fn members(self) -> impl Iterator<Item = Key> {
+        (self.r1..=self.r2).flat_map(move |r| (self.c1..=self.c2).map(move |c| (self.sheet, r, c)))
     }
 }
 
@@ -99,8 +100,13 @@ enum Sv {
     Bool(bool),
     Blank,
     Err(String),
-    /// Outside what is resolved without an evaluator: arrays, unlisted functions.
+    /// Not known without IronCalc's evaluator: arrays, multi-cell values,
+    /// formatted text numbers and functions outside the interpreter.
     Unknown,
+}
+
+fn error(text: &str) -> Sv {
+    Sv::Err(text.into())
 }
 
 impl Sv {
@@ -114,6 +120,9 @@ impl Sv {
         }
     }
 
+    /// IronCalc's cast to a number. Text that does not read as a plain
+    /// number may still be a formatted one (a date, a currency), which only
+    /// the evaluator can tell.
     fn number(self) -> Result<f64, Sv> {
         match self {
             Sv::Num(n) => Ok(n),
@@ -124,7 +133,7 @@ impl Sv {
                 .parse::<f64>()
                 .ok()
                 .filter(|n| n.is_finite())
-                .ok_or_else(|| Sv::Err("#VALUE!".into())),
+                .ok_or(Sv::Unknown),
             other => Err(other),
         }
     }
@@ -137,7 +146,7 @@ impl Sv {
             Sv::Text(s) => match s.to_lowercase().as_str() {
                 "true" => Ok(true),
                 "false" => Ok(false),
-                _ => Err(Sv::Err("#VALUE!".into())),
+                _ => Err(error("#VALUE!")),
             },
             other => Err(other),
         }
@@ -151,6 +160,65 @@ impl Sv {
             Sv::Blank => Ok(String::new()),
             other => Err(other),
         }
+    }
+
+    /// Neither an error nor unknown: what an eager operator may combine.
+    fn settled(&self) -> bool {
+        !matches!(self, Sv::Err(_) | Sv::Unknown)
+    }
+}
+
+/// IronCalc's `^`: `0^0` is `#NUM!`, odd roots of negative numbers are real,
+/// overflow is `#NUM!` and a vanishing base to a negative power `#DIV/0!`.
+fn power(x: f64, y: f64) -> Sv {
+    if x == 0.0 && y == 0.0 {
+        return error("#NUM!");
+    }
+    if y == 0.0 {
+        return Sv::Num(1.0);
+    }
+    let result = if x < 0.0 && one_over_odd_integer(y) {
+        -(-x).powf(y)
+    } else {
+        x.powf(y)
+    };
+    if result.is_infinite() {
+        return error(if y < 0.0 { "#DIV/0!" } else { "#NUM!" });
+    }
+    if result.is_nan() {
+        return error("#NUM!");
+    }
+    Sv::Num(result)
+}
+
+fn one_over_odd_integer(y: f64) -> bool {
+    const TOLERANCE: f64 = 1.0 / (16_777_216.0 * 16_777_216.0);
+    let inverse = 1.0 / y;
+    let integer = inverse.round();
+    (inverse - integer).abs() <= integer.abs() * TOLERANCE && integer % 2.0 != 0.0
+}
+
+/// IronCalc's ROUND after its 15-digit precision step.
+fn round(value: f64, digits: f64) -> Sv {
+    let value = to_precision(value, 15);
+    let digits = if digits > 0.0 {
+        digits.floor()
+    } else {
+        digits.ceil()
+    };
+    let scale = 10f64.powf(digits);
+    if scale == 0.0 {
+        return Sv::Num(0.0);
+    }
+    let scaled = value * scale;
+    if !scaled.is_finite() {
+        return Sv::Num(value);
+    }
+    let result = to_precision(scaled, 15).round() / scale;
+    if result.is_finite() {
+        Sv::Num(result)
+    } else {
+        error("#NUM!")
     }
 }
 
@@ -187,6 +255,14 @@ fn compare(left: &Sv, right: &Sv) -> std::cmp::Ordering {
     }
 }
 
+/// An eager arithmetic operator: the left operand's error comes first.
+fn arithmetic(a: Sv, b: Sv, op: impl Fn(f64, f64) -> Sv) -> Sv {
+    match (a.number(), b.number()) {
+        (Ok(a), Ok(b)) => op(a, b),
+        (Err(e), _) | (_, Err(e)) => e,
+    }
+}
+
 enum Ref {
     /// Not a reference-valued expression.
     No,
@@ -206,8 +282,17 @@ enum Fun {
     Choose,
     IfError,
     IfNa,
+    Switch,
+    Ifs,
     Sum,
+    Min,
+    Max,
+    Average,
     Abs,
+    Round,
+    And,
+    Or,
+    Not,
     Indirect,
     Offset,
     /// Takes references for their coordinates only.
@@ -231,8 +316,17 @@ impl Functions {
             ("CHOOSE(1,1)", Fun::Choose),
             ("IFERROR(1,1)", Fun::IfError),
             ("IFNA(1,1)", Fun::IfNa),
+            ("SWITCH(1,1,1)", Fun::Switch),
+            ("IFS(1,1)", Fun::Ifs),
             ("SUM(1)", Fun::Sum),
+            ("MIN(1)", Fun::Min),
+            ("MAX(1)", Fun::Max),
+            ("AVERAGE(1)", Fun::Average),
             ("ABS(1)", Fun::Abs),
+            ("ROUND(1,1)", Fun::Round),
+            ("AND(1)", Fun::And),
+            ("OR(1)", Fun::Or),
+            ("NOT(1)", Fun::Not),
             ("INDIRECT(1)", Fun::Indirect),
             ("OFFSET(A1,1,1)", Fun::Offset),
             ("ROW(A1)", Fun::Coordinates),
@@ -262,6 +356,33 @@ pub(crate) fn same_function(a: &Node, b: &Node) -> bool {
     matches!((a, b), (Node::FunctionKind { kind: x, .. }, Node::FunctionKind { kind: y, .. }) if x == y)
 }
 
+/// IronCalc's English parser over the workbook's sheets and defined names.
+pub(crate) fn parser(model: &Model<'static>) -> Parser<'static> {
+    let worksheets: Vec<String> = model
+        .workbook
+        .worksheets
+        .iter()
+        .map(|w| w.get_name())
+        .collect();
+    let defined = model
+        .workbook
+        .defined_names
+        .iter()
+        .map(|d| {
+            let scope = d.sheet_id.and_then(|id| {
+                model
+                    .workbook
+                    .worksheets
+                    .iter()
+                    .position(|w| w.sheet_id == id)
+                    .map(|i| i as u32)
+            });
+            (d.name.clone(), scope, d.formula.clone())
+        })
+        .collect();
+    new_parser_english(worksheets, defined, HashMap::new())
+}
+
 /// Resolves the direct reads of formulas against committed values.
 pub(crate) struct Resolver<'m> {
     model: &'m Model<'static>,
@@ -273,29 +394,7 @@ pub(crate) struct Resolver<'m> {
 
 impl<'m> Resolver<'m> {
     pub(crate) fn new(model: &'m Model<'static>, values: &'m Values) -> Self {
-        let worksheets: Vec<String> = model
-            .workbook
-            .worksheets
-            .iter()
-            .map(|w| w.get_name())
-            .collect();
-        let defined = model
-            .workbook
-            .defined_names
-            .iter()
-            .map(|d| {
-                let scope = d.sheet_id.and_then(|id| {
-                    model
-                        .workbook
-                        .worksheets
-                        .iter()
-                        .position(|w| w.sheet_id == id)
-                        .map(|i| i as u32)
-                });
-                (d.name.clone(), scope, d.formula.clone())
-            })
-            .collect();
-        let mut parser = new_parser_english(worksheets, defined, HashMap::new());
+        let mut parser = parser(model);
         let functions = Functions::new(&mut parser);
         Resolver {
             model,
@@ -395,14 +494,14 @@ impl<'m> Resolver<'m> {
             row: key.1,
             col: key.2,
         };
-        self.collect(node, ctx, reads, sums, false);
+        self.eval(node, ctx, reads, sums, false);
     }
 
     fn value(&self, key: Key) -> Sv {
         Sv::of(self.values.get(&key))
     }
 
-    fn area(&mut self, node: &Node, ctx: Ctx, reads: &mut Vec<Key>) -> Ref {
+    fn area(&mut self, node: &Node, ctx: Ctx, reads: &mut Vec<Key>, sums: &mut Vec<Rect>) -> Ref {
         match node {
             Node::ReferenceKind {
                 sheet_index,
@@ -456,8 +555,8 @@ impl<'m> Resolver<'m> {
             }
             Node::WrongReferenceKind { .. } | Node::WrongRangeKind { .. } => Ref::Area(None),
             Node::OpRangeKind { left, right } => {
-                let a = self.endpoint(left, ctx, reads);
-                let b = self.endpoint(right, ctx, reads);
+                let a = self.endpoint(left, ctx, reads, sums);
+                let b = self.endpoint(right, ctx, reads, sums);
                 Ref::Area(match (a, b) {
                     (Some(a), Some(b)) if a.sheet == b.sheet => {
                         Rect::new(a.sheet, a.r1, a.c1, b.r2, b.c2)
@@ -466,8 +565,8 @@ impl<'m> Resolver<'m> {
                 })
             }
             Node::OpIntersectKind { left, right } => {
-                let a = self.endpoint(left, ctx, reads);
-                let b = self.endpoint(right, ctx, reads);
+                let a = self.endpoint(left, ctx, reads, sums);
+                let b = self.endpoint(right, ctx, reads, sums);
                 Ref::Area(match (a, b) {
                     (Some(a), Some(b)) if a.sheet == b.sheet => {
                         let (r1, c1) = (a.r1.max(b.r1), a.c1.max(b.c1));
@@ -483,34 +582,71 @@ impl<'m> Resolver<'m> {
             }
             Node::DefinedNameKind { formula, scope, .. } => match self.name(formula, *scope) {
                 Some(NameDef::Area(area)) => Ref::Area(area),
-                Some(NameDef::Expr(expr)) => self.area(&expr, ctx, reads),
+                Some(NameDef::Expr(expr)) => self.area(&expr, ctx, reads, sums),
                 None => Ref::Area(None),
             },
-            Node::ImplicitIntersection { child, .. } => match self.area(child, ctx, reads) {
+            Node::ImplicitIntersection { child, .. } => match self.area(child, ctx, reads, sums) {
                 Ref::Area(Some(r)) => Ref::Area(intersect(r, ctx)),
                 other => other,
             },
-            Node::SpillRangeOperator { child } => match self.area(child, ctx, reads) {
+            Node::SpillRangeOperator { child } => match self.area(child, ctx, reads, sums) {
                 Ref::Area(Some(r)) if r.single() => Ref::Area(self.spill_range(r)),
                 Ref::Area(_) => Ref::Area(None),
                 Ref::No => Ref::No,
             },
             Node::FunctionKind { args, .. } => match self.functions.of(node) {
-                Fun::Indirect => Ref::Area(self.indirect(args, ctx, reads)),
-                Fun::Offset => Ref::Area(self.offset(args, ctx, reads)),
+                Fun::Indirect => Ref::Area(self.indirect(args, ctx, reads, sums)),
+                Fun::Offset => Ref::Area(self.offset(args, ctx, reads, sums)),
+                Fun::Choose => self.choose_area(args, ctx, reads, sums),
                 _ => Ref::No,
             },
             _ => Ref::No,
         }
     }
 
+    /// CHOOSE returns its selected argument as a reference when that argument
+    /// is one. Otherwise it is a value, see [`Resolver::eval`].
+    fn choose_area(
+        &mut self,
+        args: &[Node],
+        ctx: Ctx,
+        reads: &mut Vec<Key>,
+        sums: &mut Vec<Rect>,
+    ) -> Ref {
+        if args.len() < 2 {
+            return Ref::No;
+        }
+        let (mut r, mut s) = (Vec::new(), Vec::new());
+        let Ok(n) = self.eval(&args[0], ctx, &mut r, &mut s, false).number() else {
+            return Ref::No;
+        };
+        let i = n as usize;
+        if i < 1 || i >= args.len() {
+            return Ref::No;
+        }
+        match self.area(&args[i], ctx, &mut r, &mut s) {
+            Ref::Area(area) => {
+                reads.append(&mut r);
+                sums.append(&mut s);
+                Ref::Area(area)
+            }
+            Ref::No => Ref::No,
+        }
+    }
+
     /// One end of a range or intersection operator. An expression that is
     /// not a reference still contributes its reads.
-    fn endpoint(&mut self, node: &Node, ctx: Ctx, reads: &mut Vec<Key>) -> Option<Rect> {
-        match self.area(node, ctx, reads) {
+    fn endpoint(
+        &mut self,
+        node: &Node,
+        ctx: Ctx,
+        reads: &mut Vec<Key>,
+        sums: &mut Vec<Rect>,
+    ) -> Option<Rect> {
+        match self.area(node, ctx, reads, sums) {
             Ref::Area(area) => area,
             Ref::No => {
-                self.collect(node, ctx, reads, &mut Vec::new(), false);
+                self.eval(node, ctx, reads, sums, false);
                 None
             }
         }
@@ -530,12 +666,18 @@ impl<'m> Resolver<'m> {
         }
     }
 
-    fn indirect(&mut self, args: &[Node], ctx: Ctx, reads: &mut Vec<Key>) -> Option<Rect> {
+    fn indirect(
+        &mut self,
+        args: &[Node],
+        ctx: Ctx,
+        reads: &mut Vec<Key>,
+        sums: &mut Vec<Rect>,
+    ) -> Option<Rect> {
         if args.is_empty() || args.len() > 2 {
             return None;
         }
-        let text = self.scalar(&args[0], ctx, reads).text().ok()?;
-        if args.len() == 2 && !self.scalar(&args[1], ctx, reads).truth().ok()? {
+        let text = self.eval(&args[0], ctx, reads, sums, false).text().ok()?;
+        if args.len() == 2 && !self.eval(&args[1], ctx, reads, sums, false).truth().ok()? {
             return None;
         }
         self.reference_text(&text, Some(ctx.sheet)).flatten()
@@ -543,20 +685,26 @@ impl<'m> Resolver<'m> {
 
     /// `OFFSET` the way IronCalc computes it. The base supplies coordinates
     /// only; offsets and dimensions are read until the first error.
-    fn offset(&mut self, args: &[Node], ctx: Ctx, reads: &mut Vec<Key>) -> Option<Rect> {
+    fn offset(
+        &mut self,
+        args: &[Node],
+        ctx: Ctx,
+        reads: &mut Vec<Key>,
+        sums: &mut Vec<Rect>,
+    ) -> Option<Rect> {
         if !(3..=5).contains(&args.len()) {
             return None;
         }
-        let base = match self.area(&args[0], ctx, reads) {
+        let base = match self.area(&args[0], ctx, reads, sums) {
             Ref::Area(area) => area?,
             Ref::No => {
-                self.collect(&args[0], ctx, reads, &mut Vec::new(), false);
+                self.eval(&args[0], ctx, reads, sums, false);
                 return None;
             }
         };
         let mut dims = Vec::with_capacity(4);
         for arg in &args[1..] {
-            dims.push(self.scalar(arg, ctx, reads).number().ok()?);
+            dims.push(self.eval(arg, ctx, reads, sums, false).number().ok()?);
         }
         let shift = |n: f64| n.trunc() as i32;
         let extent = |n: f64| {
@@ -576,17 +724,31 @@ impl<'m> Resolver<'m> {
         Rect::new(base.sheet, row, col, row + height, col + width)
     }
 
-    fn scalar(&mut self, node: &Node, ctx: Ctx, reads: &mut Vec<Key>) -> Sv {
-        match self.area(node, ctx, reads) {
-            Ref::Area(None) => return Sv::Err("#REF!".into()),
-            Ref::Area(Some(r)) if r.single() => {
-                let key = (r.sheet, r.r1, r.c1);
-                reads.push(key);
-                return self.value(key);
-            }
+    /// Consumes `node` as a value: adds the cells it reads to `reads`, the
+    /// rectangles of active `SUM` arguments to `sums`, and returns the value
+    /// IronCalc gives it on the committed state when that is known.
+    /// Selectors (IF, CHOOSE, IFERROR, IFNA, SWITCH, IFS) take only the
+    /// arguments IronCalc evaluates; an unknown selector takes all of them.
+    fn eval(
+        &mut self,
+        node: &Node,
+        ctx: Ctx,
+        reads: &mut Vec<Key>,
+        sums: &mut Vec<Rect>,
+        sum_arg: bool,
+    ) -> Sv {
+        match self.area(node, ctx, reads, sums) {
+            Ref::Area(None) => return error("#REF!"),
             Ref::Area(Some(r)) => {
                 r.push_members(reads);
-                return Sv::Unknown;
+                if sum_arg {
+                    sums.push(r);
+                }
+                return if r.single() {
+                    self.value((r.sheet, r.r1, r.c1))
+                } else {
+                    Sv::Unknown
+                };
             }
             Ref::No => {}
         }
@@ -595,10 +757,10 @@ impl<'m> Resolver<'m> {
             Node::StringKind(s) => Sv::Text(s.replace("\"\"", "\"")),
             Node::BooleanKind(b) => Sv::Bool(*b),
             Node::ErrorKind(e) => Sv::Err(e.to_string()),
+            Node::ParseErrorKind { .. } => error("#ERROR!"),
             Node::EmptyArgKind => Sv::Blank,
             Node::UnaryKind { kind, right } => {
-                let v = self.scalar(right, ctx, reads);
-                match v.number() {
+                match self.eval(right, ctx, reads, sums, false).number() {
                     Ok(n) => Sv::Num(match kind {
                         OpUnary::Minus => -n,
                         OpUnary::Percentage => n / 100.0,
@@ -607,33 +769,31 @@ impl<'m> Resolver<'m> {
                 }
             }
             Node::OpSumKind { kind, left, right } => {
-                let op = match kind {
-                    OpSum::Add => |a: f64, b: f64| a + b,
-                    OpSum::Minus => |a: f64, b: f64| a - b,
-                };
-                self.arithmetic(left, right, ctx, reads, op)
+                let (a, b) = self.operands(left, right, ctx, reads, sums);
+                arithmetic(a, b, |a, b| {
+                    Sv::Num(match kind {
+                        OpSum::Add => a + b,
+                        OpSum::Minus => a - b,
+                    })
+                })
             }
-            Node::OpProductKind { kind, left, right } => match kind {
-                OpProduct::Times => self.arithmetic(left, right, ctx, reads, |a, b| a * b),
-                OpProduct::Divide => {
-                    let a = self.scalar(left, ctx, reads);
-                    let b = self.scalar(right, ctx, reads);
-                    match (a.number(), b.number()) {
-                        (Ok(_), Ok(0.0)) => Sv::Err("#DIV/0!".into()),
-                        (Ok(a), Ok(b)) => finite(a / b),
-                        (Err(e), _) | (_, Err(e)) => e,
-                    }
-                }
-            },
+            Node::OpProductKind { kind, left, right } => {
+                let (a, b) = self.operands(left, right, ctx, reads, sums);
+                arithmetic(a, b, |a, b| match kind {
+                    OpProduct::Times => Sv::Num(a * b),
+                    OpProduct::Divide if b == 0.0 => error("#DIV/0!"),
+                    OpProduct::Divide => Sv::Num(a / b),
+                })
+            }
             Node::OpPowerKind { left, right } => {
-                self.arithmetic(left, right, ctx, reads, f64::powf)
+                let (a, b) = self.operands(left, right, ctx, reads, sums);
+                arithmetic(a, b, power)
             }
             Node::CompareKind { kind, left, right } => {
-                let a = self.scalar(left, ctx, reads);
-                let b = self.scalar(right, ctx, reads);
+                let (a, b) = self.operands(left, right, ctx, reads, sums);
                 match (&a, &b) {
-                    (Sv::Err(_), _) | (_, Sv::Unknown) => a,
-                    (_, Sv::Err(_)) | (Sv::Unknown, _) => b,
+                    (Sv::Err(_) | Sv::Unknown, _) => a,
+                    (_, Sv::Err(_) | Sv::Unknown) => b,
                     _ => {
                         let o = compare(&a, &b);
                         Sv::Bool(match kind {
@@ -648,194 +808,427 @@ impl<'m> Resolver<'m> {
                 }
             }
             Node::OpConcatenateKind { left, right } => {
-                let a = self.scalar(left, ctx, reads);
-                let b = self.scalar(right, ctx, reads);
+                let (a, b) = self.operands(left, right, ctx, reads, sums);
                 match (a.text(), b.text()) {
                     (Ok(a), Ok(b)) => Sv::Text(a + &b),
                     (Err(e), _) | (_, Err(e)) => e,
                 }
             }
             Node::DefinedNameKind { formula, scope, .. } => match self.name(formula, *scope) {
-                Some(NameDef::Expr(expr)) => self.scalar(&expr, ctx, reads),
-                _ => Sv::Err("#NAME?".into()),
+                Some(NameDef::Expr(expr)) => self.eval(&expr, ctx, reads, sums, sum_arg),
+                _ => error("#NAME?"),
             },
-            Node::FunctionKind { args, .. } => match self.functions.of(node) {
-                Fun::Abs if args.len() == 1 => match self.scalar(&args[0], ctx, reads).number() {
-                    Ok(n) => Sv::Num(n.abs()),
-                    Err(e) => e,
-                },
-                Fun::If if args.len() == 2 || args.len() == 3 => {
-                    match self.scalar(&args[0], ctx, reads).truth() {
-                        Ok(true) => self.scalar(&args[1], ctx, reads),
-                        Ok(false) if args.len() == 3 => self.scalar(&args[2], ctx, reads),
-                        Ok(false) => Sv::Bool(false),
-                        Err(Sv::Unknown) => {
-                            for arm in &args[1..] {
-                                self.collect(arm, ctx, reads, &mut Vec::new(), false);
-                            }
-                            Sv::Unknown
-                        }
-                        Err(e) => e,
-                    }
+            Node::FunctionKind { args, .. } => self.function(node, args, ctx, reads, sums),
+            Node::OpUnionKind(parts) => {
+                for part in parts {
+                    self.eval(part, ctx, reads, sums, sum_arg);
                 }
-                _ => {
-                    self.collect(node, ctx, reads, &mut Vec::new(), false);
-                    Sv::Unknown
-                }
-            },
-            _ => {
-                self.collect(node, ctx, reads, &mut Vec::new(), false);
                 Sv::Unknown
             }
+            Node::ImplicitIntersection { child, .. } | Node::SpillRangeOperator { child } => {
+                self.eval(child, ctx, reads, sums, false);
+                Sv::Unknown
+            }
+            Node::LambdaDefKind { body, .. } => {
+                self.eval(body, ctx, reads, sums, false);
+                Sv::Unknown
+            }
+            Node::LambdaCallKind { lambda, args } => {
+                self.eval(lambda, ctx, reads, sums, false);
+                self.all(args, ctx, reads, sums);
+                Sv::Unknown
+            }
+            Node::NamedFunctionKind { args, .. } => {
+                self.all(args, ctx, reads, sums);
+                Sv::Unknown
+            }
+            _ => Sv::Unknown,
         }
     }
 
-    fn arithmetic(
+    /// Both operands of an eager binary operator, left first.
+    fn operands(
         &mut self,
         left: &Node,
         right: &Node,
         ctx: Ctx,
         reads: &mut Vec<Key>,
-        op: impl Fn(f64, f64) -> f64,
-    ) -> Sv {
-        let a = self.scalar(left, ctx, reads);
-        let b = self.scalar(right, ctx, reads);
-        match (a.number(), b.number()) {
-            (Ok(a), Ok(b)) => finite(op(a, b)),
-            (Err(e), _) | (_, Err(e)) => e,
-        }
+        sums: &mut Vec<Rect>,
+    ) -> (Sv, Sv) {
+        let a = self.eval(left, ctx, reads, sums, false);
+        let b = self.eval(right, ctx, reads, sums, false);
+        (a, b)
     }
 
-    fn collect(
+    /// Consumes every node in `args`; the value is unknown.
+    fn all(&mut self, args: &[Node], ctx: Ctx, reads: &mut Vec<Key>, sums: &mut Vec<Rect>) -> Sv {
+        for arg in args {
+            self.eval(arg, ctx, reads, sums, false);
+        }
+        Sv::Unknown
+    }
+
+    fn function(
         &mut self,
         node: &Node,
+        args: &[Node],
         ctx: Ctx,
         reads: &mut Vec<Key>,
         sums: &mut Vec<Rect>,
-        sum_arg: bool,
-    ) {
-        match self.area(node, ctx, reads) {
-            Ref::Area(Some(r)) => {
-                r.push_members(reads);
-                if sum_arg {
-                    sums.push(r);
+    ) -> Sv {
+        let arity = error("#ERROR!");
+        match self.functions.of(node) {
+            Fun::If => {
+                if args.len() != 2 && args.len() != 3 {
+                    return arity;
                 }
-                return;
+                match self.eval(&args[0], ctx, reads, sums, false) {
+                    Sv::Unknown => self.all(&args[1..], ctx, reads, sums),
+                    p => match p.truth() {
+                        Ok(true) => self.eval(&args[1], ctx, reads, sums, false),
+                        Ok(false) => match args.get(2) {
+                            Some(arm) => self.eval(arm, ctx, reads, sums, false),
+                            None => Sv::Bool(false),
+                        },
+                        Err(e) => e,
+                    },
+                }
             }
-            Ref::Area(None) => return,
-            Ref::No => {}
-        }
-        match node {
-            Node::FunctionKind { args, .. } => match self.functions.of(node) {
-                Fun::If if !args.is_empty() => match self.scalar(&args[0], ctx, reads).truth() {
-                    Ok(true) => {
-                        if let Some(arm) = args.get(1) {
-                            self.collect(arm, ctx, reads, sums, false);
-                        }
-                    }
-                    Ok(false) => {
-                        if let Some(arm) = args.get(2) {
-                            self.collect(arm, ctx, reads, sums, false);
-                        }
-                    }
-                    Err(Sv::Unknown) => {
-                        for arm in &args[1..] {
-                            self.collect(arm, ctx, reads, sums, false);
-                        }
-                    }
-                    Err(_) => {}
-                },
-                Fun::Choose if !args.is_empty() => {
-                    match self.scalar(&args[0], ctx, reads).number() {
-                        Ok(n) => {
-                            let i = n.trunc();
-                            if i >= 1.0 && (i as usize) < args.len() {
-                                self.collect(&args[i as usize], ctx, reads, sums, false);
-                            }
-                        }
-                        Err(Sv::Unknown) => {
-                            for arm in &args[1..] {
-                                self.collect(arm, ctx, reads, sums, false);
-                            }
-                        }
-                        Err(_) => {}
-                    }
+            Fun::Choose => {
+                if args.len() < 2 {
+                    return arity;
                 }
-                fun @ (Fun::IfError | Fun::IfNa) if args.len() == 2 => {
-                    self.collect(&args[0], ctx, reads, sums, false);
-                    let fallback = match self.scalar(&args[0], ctx, &mut Vec::new()) {
-                        Sv::Unknown => true,
-                        Sv::Err(e) => fun == Fun::IfError || e == "#N/A",
-                        _ => false,
+                match self.eval(&args[0], ctx, reads, sums, false).number() {
+                    Ok(n) => {
+                        let i = n as usize;
+                        if i < 1 || i >= args.len() {
+                            error("#VALUE!")
+                        } else {
+                            self.eval(&args[i], ctx, reads, sums, false)
+                        }
+                    }
+                    Err(Sv::Unknown) => self.all(&args[1..], ctx, reads, sums),
+                    Err(e) => e,
+                }
+            }
+            fun @ (Fun::IfError | Fun::IfNa) => {
+                if args.len() != 2 {
+                    return arity;
+                }
+                match self.eval(&args[0], ctx, reads, sums, false) {
+                    Sv::Err(e) if fun == Fun::IfError || e == "#N/A" => {
+                        self.eval(&args[1], ctx, reads, sums, false)
+                    }
+                    Sv::Unknown => self.all(&args[1..], ctx, reads, sums),
+                    v => v,
+                }
+            }
+            Fun::Switch => {
+                if args.len() < 3 {
+                    return arity;
+                }
+                let subject = self.eval(&args[0], ctx, reads, sums, false);
+                if !subject.settled() {
+                    return match subject {
+                        Sv::Unknown => self.all(&args[1..], ctx, reads, sums),
+                        e => e,
                     };
-                    if fallback {
-                        self.collect(&args[1], ctx, reads, sums, false);
+                }
+                let cases = (args.len() - 1) / 2;
+                for i in 0..cases {
+                    let case = self.eval(&args[2 * i + 1], ctx, reads, sums, false);
+                    match case {
+                        Sv::Unknown => return self.all(&args[2 * i + 2..], ctx, reads, sums),
+                        Sv::Err(_) => return case,
+                        _ if compare(&subject, &case).is_eq() => {
+                            return self.eval(&args[2 * i + 2], ctx, reads, sums, false)
+                        }
+                        _ => {}
                     }
                 }
-                Fun::Sum => {
-                    for arg in args {
-                        self.collect(arg, ctx, reads, sums, true);
+                if args.len().is_multiple_of(2) {
+                    self.eval(&args[args.len() - 1], ctx, reads, sums, false)
+                } else {
+                    error("#N/A")
+                }
+            }
+            Fun::Ifs => {
+                if args.len() < 2 || !args.len().is_multiple_of(2) {
+                    return arity;
+                }
+                for i in 0..args.len() / 2 {
+                    match self.eval(&args[2 * i], ctx, reads, sums, false) {
+                        Sv::Unknown => return self.all(&args[2 * i + 1..], ctx, reads, sums),
+                        c => match c.truth() {
+                            Ok(true) => {
+                                return self.eval(&args[2 * i + 1], ctx, reads, sums, false)
+                            }
+                            Ok(false) => {}
+                            Err(e) => return e,
+                        },
                     }
                 }
-                Fun::Coordinates => {
-                    for arg in args {
-                        if let Ref::No = self.area(arg, ctx, reads) {
-                            self.collect(arg, ctx, reads, sums, false);
+                error("#N/A")
+            }
+            Fun::Sum => {
+                if args.is_empty() {
+                    return arity;
+                }
+                let mut total = Sv::Num(0.0);
+                for arg in args {
+                    let part = self.sum_argument(arg, ctx, reads, sums);
+                    total = match (total, part) {
+                        (Sv::Num(t), Sv::Num(p)) => Sv::Num(t + p),
+                        (Sv::Num(_), other) => other,
+                        (settled, _) => settled,
+                    };
+                }
+                total
+            }
+            fun @ (Fun::Min | Fun::Max) => {
+                if args.is_empty() {
+                    return arity;
+                }
+                let pick = if fun == Fun::Min { f64::min } else { f64::max };
+                let mut result = Ok(f64::NAN);
+                for arg in args {
+                    let part = self.extremum_argument(arg, ctx, reads, sums, pick);
+                    result = match (result, part) {
+                        (Ok(acc), Ok(None)) => Ok(acc),
+                        (Ok(acc), Ok(Some(v))) => Ok(pick(v, acc)),
+                        (Ok(_), Err(e)) => Err(e),
+                        (Err(e), _) => Err(e),
+                    };
+                }
+                match result {
+                    Ok(n) if n.is_finite() => Sv::Num(n),
+                    Ok(_) => Sv::Num(0.0),
+                    Err(e) => e,
+                }
+            }
+            Fun::Average => {
+                if args.is_empty() {
+                    return arity;
+                }
+                let (mut sum, mut count, mut result) = (0.0, 0.0, None);
+                for arg in args {
+                    let mut add = |v: Sv, result: &mut Option<Sv>| match v {
+                        Sv::Num(n) => {
+                            sum += n;
+                            count += 1.0;
+                        }
+                        Sv::Blank => {}
+                        Sv::Err(_) => *result = Some(v),
+                        _ => *result = Some(Sv::Unknown),
+                    };
+                    match self.area(arg, ctx, reads, sums) {
+                        Ref::Area(None) => {
+                            if result.is_none() {
+                                result = Some(error("#REF!"));
+                            }
+                        }
+                        Ref::Area(Some(r)) => {
+                            r.push_members(reads);
+                            for key in r.members() {
+                                if result.is_none() {
+                                    add(self.value(key), &mut result);
+                                }
+                            }
+                        }
+                        Ref::No => {
+                            let v = self.eval(arg, ctx, reads, sums, false);
+                            if result.is_none() {
+                                add(
+                                    if matches!(v, Sv::Blank) {
+                                        Sv::Unknown
+                                    } else {
+                                        v
+                                    },
+                                    &mut result,
+                                );
+                            }
                         }
                     }
                 }
-                _ => {
-                    for arg in args {
-                        self.collect(arg, ctx, reads, sums, false);
+                match result {
+                    Some(v) => v,
+                    None if count == 0.0 => error("#DIV/0!"),
+                    None => Sv::Num(sum / count),
+                }
+            }
+            Fun::Abs => {
+                if args.len() != 1 {
+                    return arity;
+                }
+                match self.eval(&args[0], ctx, reads, sums, false).number() {
+                    Ok(n) => Sv::Num(n.abs()),
+                    Err(e) => e,
+                }
+            }
+            Fun::Round => {
+                if args.len() != 2 {
+                    return arity;
+                }
+                let (a, b) = self.operands(&args[0], &args[1], ctx, reads, sums);
+                match a.number() {
+                    Ok(value) => match b.number() {
+                        Ok(digits) => round(value, digits),
+                        Err(e) => e,
+                    },
+                    Err(e) => e,
+                }
+            }
+            fun @ (Fun::And | Fun::Or) => {
+                if args.is_empty() {
+                    return arity;
+                }
+                let fold = |acc: Option<bool>, v: bool| {
+                    if fun == Fun::And {
+                        acc.unwrap_or(true) && v
+                    } else {
+                        acc.unwrap_or(false) || v
+                    }
+                };
+                let mut acc: Option<bool> = None;
+                let mut result: Option<Sv> = None;
+                for arg in args {
+                    if matches!(arg, Node::EmptyArgKind) {
+                        acc = Some(acc.unwrap_or(false));
+                        continue;
+                    }
+                    let mut values = Vec::new();
+                    match self.area(arg, ctx, reads, sums) {
+                        Ref::Area(None) => values.push(error("#REF!")),
+                        Ref::Area(Some(r)) => {
+                            r.push_members(reads);
+                            values.extend(r.members().map(|key| match self.value(key) {
+                                Sv::Text(_) => Sv::Blank,
+                                v => v,
+                            }));
+                        }
+                        Ref::No => values.push(match self.eval(arg, ctx, reads, sums, false) {
+                            Sv::Text(s) => match s.to_lowercase().as_str() {
+                                "true" => Sv::Bool(true),
+                                "false" => Sv::Bool(false),
+                                _ => Sv::Blank,
+                            },
+                            v => v,
+                        }),
+                    }
+                    for v in values {
+                        if result.is_some() {
+                            break;
+                        }
+                        match v {
+                            Sv::Bool(b) => acc = Some(fold(acc, b)),
+                            Sv::Num(n) => acc = Some(fold(acc, n != 0.0)),
+                            Sv::Blank => {}
+                            other => result = Some(other),
+                        }
                     }
                 }
-            },
-            Node::DefinedNameKind { formula, scope, .. } => {
-                if let Some(NameDef::Expr(expr)) = self.name(formula, *scope) {
-                    self.collect(&expr, ctx, reads, sums, false);
+                match (result, acc) {
+                    (Some(v), _) => v,
+                    (None, Some(b)) => Sv::Bool(b),
+                    (None, None) => error("#VALUE!"),
                 }
             }
-            Node::OpUnionKind(parts) => {
-                for part in parts {
-                    self.collect(part, ctx, reads, sums, sum_arg);
+            Fun::Not => {
+                if args.len() != 1 {
+                    return arity;
+                }
+                match self.eval(&args[0], ctx, reads, sums, false).truth() {
+                    Ok(b) => Sv::Bool(!b),
+                    Err(e) => e,
                 }
             }
-            Node::ImplicitIntersection { child, .. } | Node::SpillRangeOperator { child } => {
-                self.collect(child, ctx, reads, sums, false)
-            }
-            Node::OpSumKind { left, right, .. }
-            | Node::OpProductKind { left, right, .. }
-            | Node::OpPowerKind { left, right }
-            | Node::CompareKind { left, right, .. }
-            | Node::OpConcatenateKind { left, right }
-            | Node::OpRangeKind { left, right }
-            | Node::OpIntersectKind { left, right } => {
-                self.collect(left, ctx, reads, sums, false);
-                self.collect(right, ctx, reads, sums, false);
-            }
-            Node::UnaryKind { right, .. } => self.collect(right, ctx, reads, sums, false),
-            Node::LambdaDefKind { body, .. } => self.collect(body, ctx, reads, sums, false),
-            Node::LambdaCallKind { lambda, args } => {
-                self.collect(lambda, ctx, reads, sums, false);
+            Fun::Coordinates => {
                 for arg in args {
-                    self.collect(arg, ctx, reads, sums, false);
+                    if let Ref::No = self.area(arg, ctx, reads, sums) {
+                        self.eval(arg, ctx, reads, sums, false);
+                    }
                 }
+                Sv::Unknown
             }
-            Node::NamedFunctionKind { args, .. } => {
-                for arg in args {
-                    self.collect(arg, ctx, reads, sums, false);
-                }
-            }
-            _ => {}
+            Fun::Indirect | Fun::Offset | Fun::Other => self.all(args, ctx, reads, sums),
         }
     }
-}
 
-fn finite(n: f64) -> Sv {
-    if n.is_finite() {
-        Sv::Num(n)
-    } else {
-        Sv::Err("#NUM!".into())
+    /// One argument of `SUM`: a reference contributes the numbers in its
+    /// rectangle (and the rectangle itself to `sums`), anything else is cast
+    /// to a number. The first error wins.
+    fn sum_argument(
+        &mut self,
+        arg: &Node,
+        ctx: Ctx,
+        reads: &mut Vec<Key>,
+        sums: &mut Vec<Rect>,
+    ) -> Sv {
+        match self.area(arg, ctx, reads, sums) {
+            Ref::Area(None) => error("#REF!"),
+            Ref::Area(Some(r)) => {
+                r.push_members(reads);
+                sums.push(r);
+                let mut part = 0.0;
+                for key in r.members() {
+                    match self.value(key) {
+                        Sv::Num(n) => part += n,
+                        e @ Sv::Err(_) => return e,
+                        _ => {}
+                    }
+                }
+                Sv::Num(part)
+            }
+            Ref::No => match arg {
+                Node::OpUnionKind(parts) => {
+                    let mut total = Sv::Num(0.0);
+                    for part in parts {
+                        let value = self.sum_argument(part, ctx, reads, sums);
+                        total = match (total, value) {
+                            (Sv::Num(t), Sv::Num(p)) => Sv::Num(t + p),
+                            (Sv::Num(_), other) => other,
+                            (settled, _) => settled,
+                        };
+                    }
+                    total
+                }
+                _ => match self.eval(arg, ctx, reads, sums, false).number() {
+                    Ok(n) => Sv::Num(n),
+                    Err(e) => e,
+                },
+            },
+        }
+    }
+
+    /// One argument of MIN or MAX: `Ok(None)` when it holds no number.
+    fn extremum_argument(
+        &mut self,
+        arg: &Node,
+        ctx: Ctx,
+        reads: &mut Vec<Key>,
+        sums: &mut Vec<Rect>,
+        pick: fn(f64, f64) -> f64,
+    ) -> Result<Option<f64>, Sv> {
+        match self.area(arg, ctx, reads, sums) {
+            Ref::Area(None) => Err(error("#REF!")),
+            Ref::Area(Some(r)) => {
+                r.push_members(reads);
+                let mut best: Option<f64> = None;
+                for key in r.members() {
+                    match self.value(key) {
+                        Sv::Num(n) => best = Some(pick(n, best.unwrap_or(f64::NAN))),
+                        e @ Sv::Err(_) => return Err(e),
+                        _ => {}
+                    }
+                }
+                Ok(best)
+            }
+            Ref::No => match self.eval(arg, ctx, reads, sums, false) {
+                Sv::Blank if matches!(arg, Node::EmptyArgKind) => Ok(Some(0.0)),
+                Sv::Blank => Err(Sv::Unknown),
+                v => v.number().map(Some),
+            },
+        }
     }
 }
 

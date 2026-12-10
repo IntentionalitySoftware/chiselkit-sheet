@@ -150,7 +150,8 @@ pub struct Workbook {
     /// Literals whose committed preimage was a stored formula, and which
     /// have stayed literals since.
     overrides: BTreeSet<Key>,
-    /// The direct-read graph of the current committed state.
+    /// The direct-read graph of the current committed state, built by the
+    /// first `trace_cell` or `verify_integrity` after a commit.
     lineage: OnceLock<Arc<Graph>>,
 }
 
@@ -442,8 +443,6 @@ impl Workbook {
                 self.overrides.insert(key);
             }
         }
-        let graph = Arc::new(self.build_graph(&after));
-        let _ = self.lineage.set(graph);
         let diff = self.diff(before, after, &written);
         let delta = RowDelta {
             tx_id: self.tx_id,
@@ -1071,5 +1070,109 @@ mod batch_tests {
         );
         apply(&mut wb, vec![set(1, 9, 9, "=A4")]);
         assert_eq!(flags_json(&wb), "[]");
+    }
+
+    #[test]
+    fn selectors_follow_the_branch_ironcalc_takes() {
+        let (a1, b1, c1) = ((1, 1, 1), (1, 1, 2), (1, 1, 3));
+        let mut wb = Workbook::new().unwrap();
+        let formulas = [
+            "=IF(SUM(A1)>0,B1,C1)",
+            "=CHOOSE(SUM(A1)+1,C1,B1)",
+            "=IFERROR(1/SUM(A1),C1)+B1*0",
+            "=IFNA(IF(SUM(A1)>0,B1,NA()),C1)",
+            "=SWITCH(SUM(A1),1,B1,C1)",
+            "=IFS(MAX(A1,0)=1,B1,TRUE,C1)",
+            "=IF(AND(ROUND(A1,0)=1,NOT(A1=0)),B1,C1)",
+            "=IF(OR(MIN(A1)>0,FALSE),B1,C1)",
+            "=IF(AVERAGE(A1)>0,B1,C1)",
+            "=IF(ABS(-A1)>0,B1,C1)",
+        ];
+        let mut ops = vec![set(1, 1, 1, "1"), set(1, 1, 2, "7"), set(1, 1, 3, "2")];
+        for (i, f) in formulas.iter().enumerate() {
+            ops.push(set(1, 5 + i as i32, 1, f));
+        }
+        apply(&mut wb, ops);
+        for i in 0..formulas.len() {
+            let target = (1, 5 + i as i32, 1);
+            let reads = reads_of(&wb, target, target);
+            assert_eq!(reads, vec![a1, b1], "{}", formulas[i]);
+        }
+        apply(&mut wb, vec![set(1, 1, 1, "0")]);
+        for i in [0, 1, 4, 5, 6, 7, 8, 9] {
+            let target = (1, 5 + i as i32, 1);
+            let reads = reads_of(&wb, target, target);
+            assert_eq!(reads, vec![a1, c1], "{}", formulas[i]);
+        }
+    }
+
+    #[test]
+    fn active_sums_inside_selectors_keep_their_rectangles() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "1"),
+                set(1, 2, 1, "9"),
+                set(1, 1, 2, "7"),
+                set(1, 1, 3, "2"),
+                set(1, 1, 4, "=IF(SUM(A1)>0,B1,C1)"),
+                set(1, 2, 2, "8"),
+                set(1, 3, 2, "8"),
+                set(1, 1, 5, "=SUM(OFFSET(B1,SUM(A1),0))"),
+                set(1, 1, 6, r#"=INDIRECT("B"&SUM(A1))"#),
+            ],
+        );
+        assert_eq!(reads_of(&wb, (1, 1, 4), (1, 1, 4)), vec![(1, 1, 1), (1, 1, 2)]);
+        assert_eq!(reads_of(&wb, (1, 1, 5), (1, 1, 5)), vec![(1, 1, 1), (1, 2, 2)]);
+        assert_eq!(reads_of(&wb, (1, 1, 6), (1, 1, 6)), vec![(1, 1, 1), (1, 1, 2)]);
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"OrphanNumericRow","cells":[[1,2,1]]},{"kind":"OrphanNumericRow","cells":[[1,3,2]]}]"#
+        );
+        apply(&mut wb, vec![set(1, 1, 1, "2")]);
+        assert_eq!(reads_of(&wb, (1, 1, 5), (1, 1, 5)), vec![(1, 1, 1), (1, 3, 2)]);
+        assert_eq!(reads_of(&wb, (1, 1, 6), (1, 1, 6)), vec![(1, 1, 1), (1, 2, 2)]);
+    }
+
+    #[test]
+    fn error_predicates_select_no_arm() {
+        let mut wb = Workbook::new().unwrap();
+        apply(&mut wb, vec![set(1, 1, 1, "=IF(0^0,A1,17)")]);
+        assert_eq!(reads_of(&wb, (1, 1, 1), (1, 1, 1)), vec![]);
+        assert_eq!(flags_json(&wb), "[]");
+        apply(&mut wb, vec![set(1, 1, 1, "=IF((-8)^(1/3)<0,17,A1)")]);
+        assert_eq!(flags_json(&wb), "[]");
+        apply(&mut wb, vec![set(1, 1, 1, "=IF(0^1,A1,17)")]);
+        assert_eq!(flags_json(&wb), "[]");
+        apply(&mut wb, vec![set(1, 1, 1, "=IF(0^-1,A1,17)")]);
+        assert_eq!(flags_json(&wb), "[]");
+    }
+
+    #[test]
+    fn templates_ignore_range_spelling_but_keep_unary_scope() {
+        let override_at = |cells: [&str; 3]| {
+            let mut wb = Workbook::new().unwrap();
+            let mut ops: Vec<Edit> = [1, 3]
+                .iter()
+                .flat_map(|r| [set(1, *r, 1, "1"), set(1, *r, 2, "1")])
+                .collect();
+            for (i, input) in cells.iter().enumerate() {
+                ops.push(set(1, 1 + i as i32, 3, input));
+            }
+            apply(&mut wb, ops);
+            flags_json(&wb) == r#"[{"kind":"FormulaOverrideDetected","cells":[[1,2,3]]}]"#
+        };
+        assert!(override_at(["=SUM(A1:B1)", "2", "=SUM(A3 : B3)"]));
+        assert!(override_at(["=SUM(A1:B1)", "2", "=SUM((A3):B3)"]));
+        assert!(override_at(["=SUM( A1 : (B1) )", "2", "=SUM(A3:B3)"]));
+        assert!(override_at(["=SUM($A$1:B1)", "2", "=SUM(($A$1) :B3)"]));
+        assert!(override_at(["=+(A1+B1)", "2", "=+((A3)+B3)"]));
+        assert!(override_at(["=-+A1+B1", "2", "=-(+A3)+B3"]));
+        assert!(!override_at(["=+(1+2)", "3", "=+1+2"]));
+        assert!(!override_at(["=+(A1+B1)", "2", "=+A3+B3"]));
+        assert!(!override_at(["=+-A1+B1", "2", "=-+A3+B3"]));
+        assert!(!override_at(["=SUM(B1:A1)", "2", "=SUM(A3:B3)"]));
+        assert!(!override_at(["=A1+B1", "2", "=+A3+B3"]));
     }
 }
