@@ -1,0 +1,124 @@
+"""Ground truth never crosses the candidate's stdin boundary."""
+
+import base64
+import hashlib
+import json
+import random
+from collections import Counter
+
+
+def wire(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def pairs(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def parse(text):
+    def invalid(x):
+        raise ValueError(f"not JSON: {x}")
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=invalid)
+
+
+def check(ok, message):
+    if not ok:
+        raise AssertionError(message)
+
+
+def reference(book, labels):
+    return {"s": book["sheets"], "n": book["names"], "p": labels["inputs"],
+            "k": labels["kpis"], "t": labels["tables"], "f": labels["templates"]}
+
+
+def catalogue(text, expected):
+    actual = parse(text)
+    check(isinstance(actual, dict) and actual.keys() == expected.keys(), "digest fields")
+    # All six catalogues are sets; the engine, not the fixture, assigns handle indices.
+    for key, want in expected.items():
+        check(isinstance(actual[key], list), f"digest {key} is not an array")
+        observed, target = Counter(map(wire, actual[key])), Counter(map(wire, want))
+        check(observed == target,
+              f"digest {key}: missing={list((target-observed).elements())[:2]}, "
+              f"extra={list((observed-target).elements())[:2]}")
+    return actual
+
+
+def b64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def compact_diff(tx, moved, digest):
+    kpis = {tuple(item[1:]): idx for idx, item in enumerate(digest["k"])}
+    k = []
+    other = hashlib.sha256()
+    count = 0
+    for s, r, c, before, after in sorted(moved, key=lambda x: x[:3]):
+        idx = kpis.get((s, r, c))
+        if idx is None:
+            count += 1
+            other.update((wire([s, r, c, before, after]) + "\n").encode())
+        else:
+            k.append([idx, before, after])
+    k.sort()
+    ids = [i for i, _, _ in k]
+    if all(v[0] == "number" for _, *values in k for v in values):
+        values = b64(b"".join(bytes.fromhex(v[1]) for _, *values in k for v in values))
+    else:
+        values = [row[1:] for row in k]
+    return {"tx": tx, "k": [ids, values], "other": [count, b64(other.digest())]}
+
+
+def patch_plan(book, labels, seed):
+    """Emit abstract operations keyed by semantic catalogue entries, NOT candidate indices."""
+    rng = random.Random(seed)
+    inputs = {tuple(row[1:]): row for row in labels["inputs"]}
+    triple = labels["triple"]
+    check(len(triple) == 3 and len({tuple(x[:3]) for x in triple}) == 3, "not three assumptions")
+    raw = {tuple(x[:3]): x[3] for x in book["cells"]}
+    check(all(tuple(x[:3]) in inputs and raw[tuple(x[:3])] != x[3] for x in triple),
+          "triple must change three labelled assumptions")
+    first = [("p", inputs[tuple(x[:3])], (), x[3]) for x in triple]
+    # Distinct writes let the state commitment distinguish a permutation of handles.
+    parameters = [("p", item, (), str(47 + i)) for i, item in enumerate(labels["inputs"])]
+    columns = []
+    for t in labels["tables"]:
+        _, top, _, last, headers = t
+        for ci in range(len(headers)):
+            offset = rng.randrange(last - top)
+            columns.append(("t", t, (ci, offset), str(12000 + len(columns))))
+    kpis = [("k", item, (), str(33000 + i)) for i, item in enumerate(labels["kpis"])]
+    rng.shuffle(parameters)
+    rng.shuffle(columns)
+    rng.shuffle(kpis)
+    return [first, [], parameters, columns, kpis]
+
+
+def direct(ops):
+    def address(kind, item, args):
+        if kind != "t":
+            return tuple(item[1:])
+        ci, offset = args
+        return item[0], item[1] + 1 + offset, item[2] + ci
+    return [[*address(kind, item, args), raw] for kind, item, args, raw in ops]
+
+
+def semantic(ops, digest):
+    sheets = dict(digest["s"])
+    result = []
+    for kind, item, args, raw in ops:
+        if kind == "t":
+            col, offset = args
+            sheet, header = sheets[item[0]], item[-1][col]
+            idx, = [i for i, t in enumerate(digest["t"]) if sheets[t[0]] == sheet and header in t[-1]]
+            result.append(["t", idx, header, offset, raw])
+        else:
+            label, sheet = item[0], sheets[item[1]]
+            handle, = [h for h in digest[kind] if (h[0], sheets[h[1]]) == (label, sheet)]
+            result.append([kind, sheets[handle[1]], handle[0], raw])
+    return result

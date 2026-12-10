@@ -3,7 +3,7 @@ on:
   push:
     branches: ['m*']
   pull_request:
-    branches: [main, m1, m2]
+    branches: [main, m1, m2, m3]
 
 permissions:
   contents: read
@@ -30,13 +30,34 @@ jobs:
             target
           key: cargo-v2-${{ runner.os }}-${{ matrix.profile }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock', 'scripts/oracle.sha256') }}
           restore-keys: cargo-v2-${{ runner.os }}-${{ matrix.profile }}-
-      - run: scripts/verify.sh --profile "${{ matrix.profile }}"
+      - run: scripts/verify.sh --through-m3 --profile "${{ matrix.profile }}"
         env:
           M2_SEED: ${{ github.run_id }}
           PROPTEST_CASES: '512'
+  semantic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-m4-${{ runner.os }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock', 'scripts/oracle.sha256') }}
+          restore-keys: |
+            cargo-m4-${{ runner.os }}-
+            cargo-v2-${{ runner.os }}-release-
+      - run: scripts/verify.sh --m4-only
   verify:
     runs-on: ubuntu-latest
-    needs: parity
+    needs: [parity, semantic]
     if: always()
     steps:
-      - run: test "${{ needs.parity.result }}" = success
+      - run: test "${{ needs.parity.result }}" = success && test "${{ needs.semantic.result }}" = success
