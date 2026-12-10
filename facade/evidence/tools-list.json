@@ -1,0 +1,239 @@
+{
+  "tools": [
+    {
+      "name": "set_growth_assumptions",
+      "description": "Set the revenue growth path and optionally the terminal growth. Returns only the valuation KPIs that moved.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "revenue_growth": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -0.5,
+              "maximum": 1
+            },
+            "minItems": 5,
+            "maxItems": 5,
+            "description": "Year-over-year revenue growth per forecast year, as a ratio (0.08 = 8%). Unit: ratio. Order: FY2027, FY2028, FY2029, FY2030, FY2031."
+          },
+          "terminal_growth": {
+            "type": "number",
+            "minimum": -0.02,
+            "maximum": 0.05,
+            "description": "Perpetual growth after FY2031. Unit: ratio."
+          }
+        },
+        "additionalProperties": false,
+        "minProperties": 1
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "tx_id": {
+            "type": "integer"
+          },
+          "applied": {
+            "type": "object"
+          },
+          "moved": {
+            "type": "object",
+            "description": "Declared outputs whose value moved: before, after, delta, unit."
+          }
+        },
+        "required": [
+          "tx_id",
+          "applied",
+          "moved"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "set_margin_assumptions",
+      "description": "Set the EBIT margin path and optionally the tax rate. Returns only the valuation KPIs that moved.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ebit_margin": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -1,
+              "maximum": 0.8
+            },
+            "minItems": 5,
+            "maxItems": 5,
+            "description": "EBIT as a share of revenue per forecast year. Unit: ratio. Order: FY2027, FY2028, FY2029, FY2030, FY2031."
+          },
+          "tax_rate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 0.6,
+            "description": "Cash tax rate on EBIT. Unit: ratio."
+          }
+        },
+        "additionalProperties": false,
+        "minProperties": 1
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "tx_id": {
+            "type": "integer"
+          },
+          "applied": {
+            "type": "object"
+          },
+          "moved": {
+            "type": "object",
+            "description": "Declared outputs whose value moved: before, after, delta, unit."
+          }
+        },
+        "required": [
+          "tx_id",
+          "applied",
+          "moved"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "set_discount_rate",
+      "description": "Set the WACC. Accepts percent (9 = 9%). Returns only the valuation KPIs that moved.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "wacc_percent": {
+            "type": "number",
+            "minimum": 2,
+            "maximum": 30,
+            "description": "Weighted average cost of capital. Unit: percent."
+          }
+        },
+        "required": [
+          "wacc_percent"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "tx_id": {
+            "type": "integer"
+          },
+          "applied": {
+            "type": "object"
+          },
+          "moved": {
+            "type": "object",
+            "description": "Declared outputs whose value moved: before, after, delta, unit."
+          }
+        },
+        "required": [
+          "tx_id",
+          "applied",
+          "moved"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_valuation",
+      "description": "Read the current valuation KPIs and the assumptions that drive them.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "kpis": {
+            "type": "object"
+          },
+          "inputs": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "kpis"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "explain_valuation",
+      "description": "Explain one KPI: the declared assumptions it depends on, the intermediate KPIs on its path, and any hard-coded constants found in its formulas.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "kpi": {
+            "type": "string",
+            "enum": [
+              "enterprise_value",
+              "equity_value",
+              "value_per_share",
+              "pv_terminal_value",
+              "implied_exit_multiple"
+            ],
+            "description": "The KPI to explain."
+          }
+        },
+        "required": [
+          "kpi"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "kpi": {
+            "type": "string"
+          },
+          "value": {},
+          "drivers": {
+            "type": "array"
+          },
+          "via": {
+            "type": "array"
+          },
+          "constants": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "kpi",
+          "value",
+          "drivers"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

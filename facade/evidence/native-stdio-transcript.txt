@@ -1,0 +1,497 @@
+facade-mcp-native: 5 tools, 0 journal deltas restored
+tools/list: ['set_growth_assumptions', 'set_margin_assumptions', 'set_discount_rate', 'get_valuation', 'explain_valuation'] (spawn->first tools/list 10.1 ms)
+
+### get_valuation
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "enterprise_value=2827.2, equity_value=2577.2, value_per_share=25.7718, pv_explicit_fcf=660.7, pv_terminal_value=2166.4, terminal_value_share=0.7663, implied_exit_multiple=10.7184"
+  }
+ ],
+ "structuredContent": {
+  "kpis": {
+   "enterprise_value": {
+    "value": 2827.179587692309,
+    "unit": "USD_m"
+   },
+   "equity_value": {
+    "value": 2577.179587692309,
+    "unit": "USD_m"
+   },
+   "value_per_share": {
+    "value": 25.77179587692309,
+    "unit": "USD"
+   },
+   "pv_explicit_fcf": {
+    "value": 660.7352075095396,
+    "unit": "USD_m"
+   },
+   "pv_terminal_value": {
+    "value": 2166.4443801827692,
+    "unit": "USD_m"
+   },
+   "terminal_value_share": {
+    "value": 0.7662917451774381,
+    "unit": "ratio"
+   },
+   "implied_exit_multiple": {
+    "value": 10.718428396999823,
+    "unit": "x"
+   }
+  },
+  "inputs": {
+   "ebit_margin": {
+    "value": [
+     0.18,
+     0.19,
+     0.2,
+     0.21,
+     0.21
+    ],
+    "unit": "ratio"
+   },
+   "revenue_growth": {
+    "value": [
+     0.12,
+     0.1,
+     0.08,
+     0.06,
+     0.05
+    ],
+    "unit": "ratio"
+   },
+   "tax_rate": {
+    "value": 0.25,
+    "unit": "ratio"
+   },
+   "terminal_growth": {
+    "value": 0.025,
+    "unit": "ratio"
+   },
+   "wacc": {
+    "value": 0.09,
+    "unit": "ratio"
+   }
+  }
+ },
+ "isError": false
+}
+
+### set_discount_rate 10%
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "tx 2: enterprise_value 2827.2 -> 2436.2; equity_value 2577.2 -> 2186.2; implied_exit_multiple 10.7184 -> 9.2893; pv_explicit_fcf 660.7 -> 642.5; pv_terminal_value 2166.4 -> 1793.8; terminal_value_share 0.7663 -> 0.7363; value_per_share 25.7718 -> 21.8623"
+  }
+ ],
+ "structuredContent": {
+  "tx_id": 2,
+  "applied": {
+   "wacc_percent": 10
+  },
+  "moved": {
+   "enterprise_value": {
+    "before": 2827.179587692309,
+    "after": 2436.2320060105176,
+    "delta": -390.94758168179123,
+    "unit": "USD_m"
+   },
+   "equity_value": {
+    "before": 2577.179587692309,
+    "after": 2186.2320060105176,
+    "delta": -390.94758168179123,
+    "unit": "USD_m"
+   },
+   "implied_exit_multiple": {
+    "before": 10.718428396999823,
+    "after": 9.28930461073318,
+    "delta": -1.4291237862666435,
+    "unit": "x"
+   },
+   "pv_explicit_fcf": {
+    "before": 660.7352075095396,
+    "after": 642.4539744552967,
+    "delta": -18.281233054242875,
+    "unit": "USD_m"
+   },
+   "pv_terminal_value": {
+    "before": 2166.4443801827692,
+    "after": 1793.7780315552209,
+    "delta": -372.66634862754836,
+    "unit": "USD_m"
+   },
+   "terminal_value_share": {
+    "before": 0.7662917451774381,
+    "after": 0.736291957058985,
+    "delta": -0.029999788118453163,
+    "unit": "ratio"
+   },
+   "value_per_share": {
+    "before": 25.77179587692309,
+    "after": 21.862320060105176,
+    "delta": -3.9094758168179133,
+    "unit": "USD"
+   }
+  }
+ },
+ "isError": false
+}
+
+### set_growth_assumptions
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "tx 3: enterprise_value 2436.2 -> 2777.2; equity_value 2186.2 -> 2527.2; fcf [5 values] -> [5 values]; implied_exit_multiple 9.2893 -> 9.9384; pv_explicit_fcf 642.5 -> 675.3; pv_terminal_value 1793.8 -> 2101.9; terminal_value_share 0.7363 -> 0.7568; value_per_share 21.8623 -> 25.2719"
+  }
+ ],
+ "structuredContent": {
+  "tx_id": 3,
+  "applied": {
+   "revenue_growth": [
+    0.15,
+    0.12,
+    0.1,
+    0.08,
+    0.06
+   ],
+   "terminal_growth": 0.03
+  },
+  "moved": {
+   "enterprise_value": {
+    "before": 2436.2320060105176,
+    "after": 2777.1864012021033,
+    "delta": 340.9543951915857,
+    "unit": "USD_m"
+   },
+   "equity_value": {
+    "before": 2186.2320060105176,
+    "after": 2527.1864012021033,
+    "delta": 340.9543951915857,
+    "unit": "USD_m"
+   },
+   "fcf": {
+    "before": [
+     128.0,
+     152.04000000000002,
+     176.42239999999995,
+     200.04969600000007,
+     211.38274080000005
+    ],
+    "after": [
+     128.75,
+     156.86,
+     185.472,
+     214.36184000000003,
+     230.0571504000001
+    ],
+    "unit": "USD_m",
+    "labels": [
+     "FY2027",
+     "FY2028",
+     "FY2029",
+     "FY2030",
+     "FY2031"
+    ]
+   },
+   "implied_exit_multiple": {
+    "before": 9.28930461073318,
+    "after": 9.93842253882685,
+    "delta": 0.6491179280936716,
+    "unit": "x"
+   },
+   "pv_explicit_fcf": {
+    "before": 642.4539744552967,
+    "after": 675.289088177037,
+    "delta": 32.8351137217403,
+    "unit": "USD_m"
+   },
+   "pv_terminal_value": {
+    "before": 1793.7780315552209,
+    "after": 2101.8973130250665,
+    "delta": 308.11928146984565,
+    "unit": "USD_m"
+   },
+   "terminal_value_share": {
+    "before": 0.736291957058985,
+    "after": 0.7568441614560916,
+    "delta": 0.020552204397106588,
+    "unit": "ratio"
+   },
+   "v
+
+### set_margin_assumptions
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "tx 4: enterprise_value 2777.2 -> 2951.3; equity_value 2527.2 -> 2701.3; fcf [5 values] -> [5 values]; implied_exit_multiple 9.9384 -> 9.9883; pv_explicit_fcf 675.3 -> 738.3; pv_terminal_value 2101.9 -> 2213.0; terminal_value_share 0.7568 -> 0.7498; value_per_share 25.2719 -> 27.0133"
+  }
+ ],
+ "structuredContent": {
+  "tx_id": 4,
+  "applied": {
+   "ebit_margin": [
+    0.2,
+    0.21,
+    0.22,
+    0.22,
+    0.22
+   ]
+  },
+  "moved": {
+   "enterprise_value": {
+    "before": 2777.1864012021033,
+    "after": 2951.334936138241,
+    "delta": 174.14853493613782,
+    "unit": "USD_m"
+   },
+   "equity_value": {
+    "before": 2527.1864012021033,
+    "after": 2701.334936138241,
+    "delta": 174.14853493613782,
+    "unit": "USD_m"
+   },
+   "fcf": {
+    "before": [
+     128.75,
+     156.86,
+     185.472,
+     214.36184000000003,
+     230.0571504000001
+    ],
+    "after": [
+     146.0,
+     176.18,
+     206.72400000000002,
+     225.83792000000005,
+     242.22179520000006
+    ],
+    "unit": "USD_m",
+    "labels": [
+     "FY2027",
+     "FY2028",
+     "FY2029",
+     "FY2030",
+     "FY2031"
+    ]
+   },
+   "implied_exit_multiple": {
+    "before": 9.93842253882685,
+    "after": 9.98829943641264,
+    "delta": 0.04987689758578995,
+    "unit": "x"
+   },
+   "pv_explicit_fcf": {
+    "before": 675.289088177037,
+    "after": 738.2963950549826,
+    "delta": 63.00730687794555,
+    "unit": "USD_m"
+   },
+   "pv_terminal_value": {
+    "before": 2101.8973130250665,
+    "after": 2213.0385410832587,
+    "delta": 111.14122805819216,
+    "unit": "USD_m"
+   },
+   "terminal_value_share": {
+    "before": 0.7568441614560916,
+    "after": 0.7498432366944338,
+    "delta": -0.007000924761657812,
+    "unit": "ratio"
+   },
+   "value_per_share": {
+    "before": 25.271
+
+### explain_valuation value_per_share (cells omitted)
+{
+ "kpi": "value_per_share",
+ "value": 27.01334936138241,
+ "unit": "USD",
+ "drivers": [
+  {
+   "input": "ebit_margin",
+   "value": [
+    0.2,
+    0.21,
+    0.22,
+    0.22,
+    0.22
+   ],
+   "unit": "ratio",
+   "cells_used": 5,
+   "settable": [
+    "set_margin_assumptions"
+   ]
+  },
+  {
+   "input": "revenue_growth",
+   "value": [
+    0.15,
+    0.12,
+    0.1,
+    0.08,
+    0.06
+   ],
+   "unit": "ratio",
+   "cells_used": 5,
+   "settable": [
+    "set_growth_assumptions"
+   ]
+  },
+  {
+   "input": "tax_rate",
+   "value": 0.25,
+   "unit": "ratio",
+   "cells_used": 1,
+   "settable": [
+    "set_margin_assumptions"
+   ]
+  },
+  {
+   "input": "terminal_growth",
+   "value": 0.03,
+   "unit": "ratio",
+   "cells_used": 1,
+   "settable": [
+    "set_growth_assumptions"
+   ]
+  },
+  {
+   "input": "wacc",
+   "value": 0.1,
+   "unit": "ratio",
+   "cells_used": 1,
+   "settable": [
+    "set_discount_rate"
+   ]
+  }
+ ],
+ "via": [
+  "enterprise_value",
+  "equity_value",
+  "fcf",
+  "pv_explicit_fcf",
+  "pv_terminal_value"
+ ],
+ "constants": [
+  {
+   "ref": "Assumptions!C17",
+   "value": 100.0,
+   "label": "Diluted shares (m)",
+   "authored": "100"
+  },
+  {
+   "ref": "Assumptions!C16",
+   "value": 250.0,
+   "label": "Net debt",
+   "authored": "250"
+  },
+  {
+   "ref": "Assumptions!C4",
+   "value": 2027.0,
+   "label": "Fiscal year",
+   "authored": "2027"
+  },
+  {
+   "ref": "Assumptions!C8",
+   "value": 0.04,
+   "label": "D&A % revenue",
+   "authored": "0.04"
+  },
+  {
+   "ref": "Assumptions!C9",
+   "value": 0.05,
+   "label": "Capex % revenue",
+   "authored": "0.05"
+  },
+  {
+   "ref": "Assumptions!C15",
+   "value": 1000.0,
+   "label": "Base revenue FY2026",
+   "authored": "1000"
+  },
+  {
+   "ref": "Assumptions!C10",
+   "value": 0.1,
+   "label": "NWC % incremental revenue",
+   "authored": "0.1"
+  },
+  {
+   "ref": "Assumptions!G4",
+   "value": 2031.0,
+   "label": "Fiscal year",
+   "authored": "2031"
+  },
+  {
+   "ref": "Assumptions!D4",
+   "value": 2028.0,
+   "label": "Fiscal year",
+   "authored": "2028"
+  },
+  {
+   "ref": "Assumptions!E4",
+   "value": 2029.0,
+   "label": "Fiscal year",
+   "authored": "2029"
+  },
+  {
+   "ref": "Assumptions!F4",
+   "value": 2030.0,
+   "label": "Fiscal year",
+   "authored": "2030"
+  }
+ ],
+ "formula_cells": 67,
+ "lineage": {
+  "engine": "spike-text-walker",
+  "note": "stand-in for M3 trace_cell; blind to defined names, INDIRECT and OFFSET"
+ },
+ "truncated": false
+}facade-mcp-native: 5 tools, 114 journal deltas restored
+
+
+### set_cell (raw)
+{
+ "code": -32602,
+ "message": "Unknown tool: set_cell"
+}
+
+### set_discount_rate 45% (out of range)
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "invalid_params: 'wacc_percent' = 45 is above the maximum 30"
+  }
+ ],
+ "isError": true
+}
+
+### set_discount_rate 3% (constraint)
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "constraint_violation: WACC must exceed terminal growth by at least 1 point. (wacc = 0.03, terminal_growth = 0.03); nothing was changed"
+  }
+ ],
+ "isError": true
+}
+
+### formula injection attempt
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "invalid_params: 'revenue_growth[0]' must be a finite number"
+  }
+ ],
+ "isError": true
+}
+
+set_discount_rate round trip over stdio: p50 0.701 ms p95 0.926 ms (n=100)
+restart: state restored from 114 journaled deltas; get_valuation identical
+E2E OK
