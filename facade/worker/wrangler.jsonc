@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "chiselkit-facade-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [{ "name": "FACADE", "class_name": "FacadeObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FacadeObject"] }],
+  "vars": { "ADMIN_ENABLED": "1" }
+}

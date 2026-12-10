@@ -3,7 +3,8 @@
 import json, sys
 from pathlib import Path
 
-A, M, V = 2, 3, 4
+A, M, V, L = 2, 3, 4, 5
+LINES = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 ops = [
     {"op": "add_sheet", "sheet_id": A, "name": "Assumptions"},
     {"op": "add_sheet", "sheet_id": M, "name": "Model"},
@@ -38,7 +39,10 @@ for r, l in labels.items(): s(M, f"B{r}", l)
 for i, c in enumerate(COLS):
     prev_rev = "Assumptions!$C$15" if i == 0 else f"{COLS[i-1]}5"
     s(M, f"{c}4", f"=Assumptions!{c}4")
-    s(M, f"{c}5", f"={prev_rev}*(1+Assumptions!{c}5)")
+    if LINES:
+        s(M, f"{c}5", f"=SUM(Lines!{c}2:{c}{LINES + 1})")
+    else:
+        s(M, f"{c}5", f"={prev_rev}*(1+Assumptions!{c}5)")
     s(M, f"{c}6", f"={c}5*Assumptions!{c}6")
     s(M, f"{c}7", f"=-{c}6*Assumptions!$C$7")
     s(M, f"{c}8", f"={c}6+{c}7")
@@ -49,6 +53,20 @@ for i, c in enumerate(COLS):
     s(M, f"{c}13", f"={c}4-Assumptions!$C$4+1")
     s(M, f"{c}14", f"=1/(1+Assumptions!$C$12)^{c}13")
     s(M, f"{c}15", f"={c}12*{c}14")
+
+# Optional revenue build-up by product line (scale variant): base revenue split
+# evenly over LINES lines, each grown by the same assumption path.
+if LINES:
+    ops.append({"op": "add_sheet", "sheet_id": L, "name": "Lines"})
+    s(L, "A1", "Product line"); s(L, "B1", "FY2026")
+    for i, c in enumerate(COLS): s(L, f"{c}1", 2027 + i)
+    for k in range(LINES):
+        r = k + 2
+        s(L, f"A{r}", f"Line {k + 1}")
+        s(L, f"B{r}", f"=Assumptions!$C$15/{LINES}")
+        for i, c in enumerate(COLS):
+            prev = "B" if i == 0 else COLS[i - 1]
+            s(L, f"{c}{r}", f"={prev}{r}*(1+Assumptions!{c}$5)")
 
 # Valuation
 vrows = [

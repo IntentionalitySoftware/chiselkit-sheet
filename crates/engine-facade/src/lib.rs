@@ -438,7 +438,7 @@ impl FacadeRuntime {
                     "type": "object",
                     "properties": {
                         "kpi": { "type": "string" },
-                        "value": { "type": ["number", "string", "boolean", "null", "array", "object"] },
+                        "value": { "anyOf": [{ "type": "number" }, { "type": "array" }, { "type": "object" }] },
                         "drivers": { "type": "array" },
                         "via": { "type": "array" },
                         "constants": { "type": "array" }
@@ -484,6 +484,11 @@ impl FacadeRuntime {
 
     pub fn journal_json(&self) -> String {
         serde_json::to_string(&self.journal).unwrap()
+    }
+
+    /// RowDeltas committed after the first `n`, for append-only persistence.
+    pub fn journal_since(&self, n: usize) -> String {
+        serde_json::to_string(&self.journal[n.min(self.journal.len())..]).unwrap()
     }
 
     pub fn fingerprint(&self) -> String {

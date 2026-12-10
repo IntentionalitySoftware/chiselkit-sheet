@@ -48,6 +48,11 @@ impl Facade {
     pub fn journal(&self) -> String {
         self.runtime.journal_json()
     }
+
+    #[wasm_bindgen(js_name = journalSince)]
+    pub fn journal_since(&self, n: usize) -> String {
+        self.runtime.journal_since(n)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

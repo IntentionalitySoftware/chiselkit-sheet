@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "chiselkit-facade-mcp-agent",
+  "main": "src/agent.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "FACADE_AGENT", "class_name": "FacadeAgent" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FacadeAgent"] }]
+}
