@@ -531,6 +531,8 @@ impl<'a> Model<'a> {
         // throughout, so they are found once.
         let mut spills_before = dynamic_spills;
         let mut log = RestartLog::new();
+        #[cfg(feature = "static-cycles")]
+        log.circular.extend(self.static_cycle_members(&formulas));
         while let Some(restart) = self.run_pass(&log.circular, &formulas) {
             let marked = log.record(&restart, &mut self.evaluation.anchor_order);
             spills_before.retain(|(position, cell)| {

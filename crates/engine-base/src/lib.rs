@@ -54,6 +54,8 @@ mod cast;
 mod conditional_formatting;
 mod constants;
 mod cut_paste;
+#[cfg(feature = "static-cycles")]
+mod cycles;
 mod evaluation;
 mod functions;
 mod implicit_intersection;

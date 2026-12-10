@@ -1,0 +1,20 @@
+[package]
+name = "cycles-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+static-cycles = ["engine_base/static-cycles"]
+
+[dependencies]
+engine-core = { path = "../../crates/engine-core" }
+engine_base = { package = "engine-base", path = "../../crates/engine-base" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
