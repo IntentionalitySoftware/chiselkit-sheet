@@ -1093,10 +1093,10 @@ mod batch_tests {
             ops.push(set(1, 5 + i as i32, 1, f));
         }
         apply(&mut wb, ops);
-        for i in 0..formulas.len() {
+        for (i, formula) in formulas.iter().enumerate() {
             let target = (1, 5 + i as i32, 1);
             let reads = reads_of(&wb, target, target);
-            assert_eq!(reads, vec![a1, b1], "{}", formulas[i]);
+            assert_eq!(reads, vec![a1, b1], "{formula}");
         }
         apply(&mut wb, vec![set(1, 1, 1, "0")]);
         for i in [0, 1, 4, 5, 6, 7, 8, 9] {
@@ -1123,16 +1123,31 @@ mod batch_tests {
                 set(1, 1, 6, r#"=INDIRECT("B"&SUM(A1))"#),
             ],
         );
-        assert_eq!(reads_of(&wb, (1, 1, 4), (1, 1, 4)), vec![(1, 1, 1), (1, 1, 2)]);
-        assert_eq!(reads_of(&wb, (1, 1, 5), (1, 1, 5)), vec![(1, 1, 1), (1, 2, 2)]);
-        assert_eq!(reads_of(&wb, (1, 1, 6), (1, 1, 6)), vec![(1, 1, 1), (1, 1, 2)]);
+        assert_eq!(
+            reads_of(&wb, (1, 1, 4), (1, 1, 4)),
+            vec![(1, 1, 1), (1, 1, 2)]
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 1, 5), (1, 1, 5)),
+            vec![(1, 1, 1), (1, 2, 2)]
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 1, 6), (1, 1, 6)),
+            vec![(1, 1, 1), (1, 1, 2)]
+        );
         assert_eq!(
             flags_json(&wb),
             r#"[{"kind":"OrphanNumericRow","cells":[[1,2,1]]},{"kind":"OrphanNumericRow","cells":[[1,3,2]]}]"#
         );
         apply(&mut wb, vec![set(1, 1, 1, "2")]);
-        assert_eq!(reads_of(&wb, (1, 1, 5), (1, 1, 5)), vec![(1, 1, 1), (1, 3, 2)]);
-        assert_eq!(reads_of(&wb, (1, 1, 6), (1, 1, 6)), vec![(1, 1, 1), (1, 2, 2)]);
+        assert_eq!(
+            reads_of(&wb, (1, 1, 5), (1, 1, 5)),
+            vec![(1, 1, 1), (1, 3, 2)]
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 1, 6), (1, 1, 6)),
+            vec![(1, 1, 1), (1, 2, 2)]
+        );
     }
 
     #[test]
