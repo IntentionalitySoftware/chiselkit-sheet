@@ -6,11 +6,15 @@ import json
 import os
 import random
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from dynamic import scenarios as dynamic
 from graphs import scenarios as graphs
+from redteam.references import scenarios as references
+from redteam.spills import scenarios as spills
+from redteam.transactions import scenarios as transactions
 from store import audit, reference_write, selftest
 
 
@@ -204,14 +208,22 @@ def candidate_phase(case, directory):
     deltas = []
     for i, (b, oracle, actual) in enumerate(zip(batches, records(directory / "oracle"), records(live), strict=True)):
         state = oracle["state"]
-        equal(actual["state"], state, f"batch {i} state")
+        if actual["state"] != state:
+            have, want = indexed(actual["state"]), indexed(state)
+            for p in sorted(have.keys() | want.keys()):
+                if have.get(p) != want.get(p):
+                    raise AssertionError(f"batch {i+1} cell {p}: got {have.get(p)!r}, "
+                                         f"expected {want.get(p)!r}")
+            equal(actual["state"], state, f"batch {i+1} state")
         if b.get("reject"):
             equal((actual["diff"], actual["delta"]), (None, None), "rejection")
         else:
             tx = len(deltas) + 1
-            check_diff(actual["diff"], previous, state, b, tx)
             if "oracle_sines" in b and actual["sin_calls"] > b["cone"] + 2:
-                raise AssertionError(f"tx {tx}: observed {actual['sin_calls']} actual sin calls; cone {b['cone']} + 2")
+                stats = json.loads(actual["diff"])["stats"]
+                raise AssertionError(f"tx {tx}: observed {actual['sin_calls']} actual sin calls; "
+                                     f"cone {b['cone']} + 2; stats={stats}")
+            check_diff(actual["diff"], previous, state, b, tx)
             equal(actual["delta"], dict(tx_id=tx, **authored(b)), "pure row delta")
             deltas.append(actual["delta"])
         previous = state
@@ -283,7 +295,8 @@ def main():
     selftest()
     build("oracle")
     with TemporaryDirectory() as tmp:
-        suite = list(itertools.chain([atomicity(), wire_vector()], dynamic(), graphs(cases, seed), [trig_probe(seed)]))
+        suite = list(itertools.chain([atomicity(), wire_vector()], dynamic(), graphs(cases, seed),
+                                     [trig_probe(seed)], transactions(), references(), spills()))
         for i, case in enumerate(suite):
             directory = Path(tmp) / str(i)
             directory.mkdir()
@@ -303,11 +316,16 @@ def main():
         for forbidden in ("rusqlite v", "libsqlite3-sys v", "/oracle/ironcalc-upstream"):
             if forbidden in tree:
                 raise AssertionError(f"WASM dependency boundary: {forbidden}")
+        failures = []
         for i, case in enumerate(suite):
             try:
                 candidate_phase(case, Path(tmp) / str(i))
-            except Exception as err:
-                raise RuntimeError(f"candidate: {case['name']} (M2_SEED={seed})") from err
+            except (AssertionError, subprocess.CalledProcessError) as err:
+                message = f"{case['name']}: {err}"
+                print(f"M2 FAIL: {message}", file=sys.stderr, flush=True)
+                failures.append(message)
+        if failures:
+            raise AssertionError(f"M2 candidate: {len(failures)} failed histories (M2_SEED={seed})")
         print(f"M2 OK: {len(suite)} histories, exact diffs, recalc bounds and durable fresh-process replay")
 
 
