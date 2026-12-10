@@ -10,7 +10,7 @@ mod integrity;
 mod journal;
 mod lineage;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use engine_base::{
@@ -21,7 +21,7 @@ use serde::Serialize;
 
 pub use journal::{formula_hash, CellChange, Edit, MutationDiff, RowDelta};
 
-use lineage::{FxMap, Graph};
+use lineage::{FxMap, Graph, Values};
 
 const WORKBOOK_NAME: &str = "Book1";
 const LOCALE: &str = "en";
@@ -44,9 +44,33 @@ pub struct LineageNode {
     /// The verbatim authored input of a stored formula; `None` otherwise.
     pub formula: Option<Arc<str>>,
     /// Direct resolved reads, ascending by address, without duplicates.
-    pub reads: Arc<[Addr]>,
+    pub reads: Reads,
     /// The latest committed batch that set this non-formula, non-spill address.
     pub last_tx: Option<u64>,
+}
+
+/// The direct reads of a proof node, in shared immutable storage. A node
+/// without reads holds no storage at all.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Reads(Option<Arc<[Addr]>>);
+
+impl From<Vec<Addr>> for Reads {
+    fn from(reads: Vec<Addr>) -> Self {
+        Reads((!reads.is_empty()).then(|| Arc::from(reads)))
+    }
+}
+
+impl AsRef<[Addr]> for Reads {
+    fn as_ref(&self) -> &[Addr] {
+        self.0.as_deref().unwrap_or(&[])
+    }
+}
+
+impl std::ops::Deref for Reads {
+    type Target = [Addr];
+    fn deref(&self) -> &[Addr] {
+        self.as_ref()
+    }
 }
 
 /// The reflexive transitive closure of `target` over current direct reads,
@@ -78,7 +102,7 @@ impl Serialize for LineageNode {
         node.serialize_field("cell", &self.cell)?;
         node.serialize_field("value", &self.value)?;
         node.serialize_field("formula", &self.formula.as_deref())?;
-        node.serialize_field("reads", &*self.reads)?;
+        node.serialize_field("reads", self.reads.as_ref())?;
         node.serialize_field("last_tx", &self.last_tx)?;
         node.end()
     }
@@ -119,7 +143,7 @@ pub struct Workbook {
     /// Stable sheet IDs, by tab index. Sheets are only ever appended.
     ids: Vec<u32>,
     /// The last nonempty input of every authored cell, verbatim.
-    inputs: BTreeMap<Key, String>,
+    inputs: BTreeMap<Key, Arc<str>>,
     tx_id: u64,
     /// The latest committed batch that set each address.
     last_tx: FxMap<Key, u64>,
@@ -187,7 +211,10 @@ impl Workbook {
     /// Creates an empty workbook with the sheet catalog `sheets` (first
     /// `(1, "Sheet1")`) and workbook-scoped defined names `(name, expression)`.
     /// This is setup, not a batch: the first `apply_batch` is still tx 1.
-    pub fn with_schema(sheets: &[(u32, String)], names: &[(String, String)]) -> Result<Self, String> {
+    pub fn with_schema(
+        sheets: &[(u32, String)],
+        names: &[(String, String)],
+    ) -> Result<Self, String> {
         let mut book = Self::new()?;
         match sheets.first() {
             Some((1, name)) if name == "Sheet1" => {}
@@ -221,7 +248,7 @@ impl Workbook {
             return Err(format!("cell ({row}, {col}) is outside the sheet"));
         }
         let graph = self.graph()?;
-        Ok(match graph.vertex(target) {
+        Ok(match graph.vertex((sheet, row, col)) {
             Some(v) => graph.trace(target, v),
             None => LineageProof {
                 target,
@@ -229,7 +256,7 @@ impl Workbook {
                     cell: target,
                     value: CellValue::Blank,
                     formula: None,
-                    reads: Arc::from(Vec::new()),
+                    reads: Reads::default(),
                     last_tx: self.last_tx.get(&(sheet, row, col)).copied(),
                 }],
             },
@@ -261,7 +288,7 @@ impl Workbook {
         Ok(self.lineage.get_or_init(|| graph).clone())
     }
 
-    fn build_graph(&self, values: &HashMap<Key, CellValue>) -> Graph {
+    fn build_graph(&self, values: &Values) -> Graph {
         Graph::build(lineage::Inputs {
             model: &self.model,
             ids: &self.ids,
@@ -351,7 +378,7 @@ impl Workbook {
         if !(1..=LAST_ROW).contains(&row) || !(1..=LAST_COLUMN).contains(&col) {
             return Err(format!("cell ({row}, {col}) is outside the sheet"));
         }
-        Ok(self.inputs.get(&(sheet, row, col)).cloned())
+        Ok(self.inputs.get(&(sheet, row, col)).map(|s| s.to_string()))
     }
 
     /// Applies `ops` in order as one transaction and recalculates the whole
@@ -448,7 +475,7 @@ impl Workbook {
         if input.is_empty() {
             self.inputs.remove(&key);
         } else {
-            self.inputs.insert(key, input.to_string());
+            self.inputs.insert(key, Arc::from(input));
         }
     }
 
@@ -507,8 +534,8 @@ impl Workbook {
     }
 
     /// The typed value of every nonblank cell.
-    fn values(&self) -> Result<HashMap<Key, CellValue>, String> {
-        let mut values = HashMap::new();
+    fn values(&self) -> Result<Values, String> {
+        let mut values = Values::default();
         for key in self.occupied() {
             let value = self.cell_value(key.0, key.1, key.2)?;
             if value != CellValue::Blank {
@@ -521,12 +548,7 @@ impl Workbook {
     /// The written cells, each from its value before the batch to its value
     /// after, and every other cell whose typed value moved, each sorted by
     /// stable sheet ID, row and column.
-    fn diff(
-        &self,
-        mut before: HashMap<Key, CellValue>,
-        mut after: HashMap<Key, CellValue>,
-        written: &BTreeSet<Key>,
-    ) -> MutationDiff {
+    fn diff(&self, mut before: Values, mut after: Values, written: &BTreeSet<Key>) -> MutationDiff {
         let change = |key: Key, before: Option<CellValue>, after: Option<CellValue>| CellChange {
             sheet_id: self.ids[key.0 as usize],
             row: key.1,
@@ -818,5 +840,189 @@ mod batch_tests {
             diff.changed_inputs[0].after,
             CellValue::Error("#CIRC!".into())
         );
+    }
+
+    fn proof_json(wb: &Workbook, target: Addr) -> String {
+        serde_json::to_string(&wb.trace_cell(target).unwrap()).unwrap()
+    }
+
+    fn reads_of(wb: &Workbook, target: Addr, cell: Addr) -> Vec<Addr> {
+        let proof = wb.trace_cell(target).unwrap();
+        let node = proof.nodes.iter().find(|n| n.cell == cell).unwrap();
+        node.reads.as_ref().to_vec()
+    }
+
+    fn flags_json(wb: &Workbook) -> String {
+        serde_json::to_string(&wb.verify_integrity().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn proof_matches_the_contract_example() {
+        let mut wb = Workbook::new().unwrap();
+        apply(&mut wb, vec![set(1, 1, 1, "2"), set(1, 1, 2, "=A1+A1")]);
+        assert_eq!(
+            proof_json(&wb, (1, 1, 2)),
+            r#"{"target":[1,1,2],"nodes":[{"cell":[1,1,1],"value":["number","4000000000000000"],"formula":null,"reads":[],"last_tx":1},{"cell":[1,1,2],"value":["number","4010000000000000"],"formula":"=A1+A1","reads":[[1,1,1]],"last_tx":null}]}"#
+        );
+        apply(&mut wb, vec![set(1, 1, 2, "+A1")]);
+        let proof = wb.trace_cell((1, 1, 2)).unwrap();
+        assert_eq!(proof.nodes[1].formula.as_deref(), Some("+A1"));
+        for invalid in [(0, 1, 1), (1, 0, 1), (1, 1_048_577, 1), (1, 1, 16_385)] {
+            assert!(wb.trace_cell(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn reads_follow_selected_arms_and_dynamic_targets() {
+        let mut wb = Workbook::with_schema(
+            &[(1, "Sheet1".into()), (47, "Rate Table".into())],
+            &[("Rate".into(), "'Rate Table'!$A$2".into())],
+        )
+        .unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(47, 2, 1, "5"),
+                set(1, 1, 1, "TRUE"),
+                set(1, 1, 2, "=IF(A1,Rate,C1)"),
+                set(1, 2, 1, "=\"'Rate Table'!A\"&2"),
+                set(1, 2, 2, "=INDIRECT(A2)"),
+                set(1, 3, 1, "1"),
+                set(1, 3, 2, "=SUM(OFFSET(D1,A3,0,2,1))"),
+                set(1, 4, 2, "=IF(1/0,C1,C2)"),
+                set(1, 5, 2, "=INDIRECT(\"Missing!A1\")"),
+            ],
+        );
+        assert_eq!(reads_of(&wb, (1, 1, 2), (1, 1, 2)), [(1, 1, 1), (47, 2, 1)]);
+        assert_eq!(reads_of(&wb, (1, 2, 2), (1, 2, 2)), [(1, 2, 1), (47, 2, 1)]);
+        assert_eq!(
+            reads_of(&wb, (1, 3, 2), (1, 3, 2)),
+            [(1, 2, 4), (1, 3, 1), (1, 3, 4)]
+        );
+        assert_eq!(reads_of(&wb, (1, 4, 2), (1, 4, 2)), []);
+        assert_eq!(reads_of(&wb, (1, 5, 2), (1, 5, 2)), []);
+        apply(&mut wb, vec![set(1, 1, 1, "FALSE")]);
+        assert_eq!(reads_of(&wb, (1, 1, 2), (1, 1, 2)), [(1, 1, 1), (1, 1, 3)]);
+        let proof = wb.trace_cell((1, 1, 2)).unwrap();
+        let blank = proof.nodes.iter().find(|n| n.cell == (1, 1, 3)).unwrap();
+        assert_eq!(
+            (blank.value.clone(), blank.last_tx),
+            (CellValue::Blank, None)
+        );
+    }
+
+    #[test]
+    fn diamonds_share_nodes_and_cycles_stop() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "1"),
+                set(1, 1, 2, "=A1"),
+                set(1, 1, 3, "=A1"),
+                set(1, 1, 4, "=B1+C1"),
+                set(1, 2, 1, "=B2"),
+                set(1, 2, 2, "=A2"),
+            ],
+        );
+        let cells: Vec<Addr> = wb
+            .trace_cell((1, 1, 4))
+            .unwrap()
+            .nodes
+            .iter()
+            .map(|n| n.cell)
+            .collect();
+        assert_eq!(cells, [(1, 1, 1), (1, 1, 2), (1, 1, 3), (1, 1, 4)]);
+        assert_eq!(wb.trace_cell((1, 2, 1)).unwrap().nodes.len(), 2);
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"CircularReference","cells":[[1,2,1],[1,2,2]]}]"#
+        );
+    }
+
+    #[test]
+    fn spill_children_read_their_anchor() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "3"),
+                set(1, 1, 2, "=SEQUENCE(A1)"),
+                set(1, 1, 4, "=B3+1"),
+            ],
+        );
+        let proof = wb.trace_cell((1, 1, 4)).unwrap();
+        let child = proof.nodes.iter().find(|n| n.cell == (1, 3, 2)).unwrap();
+        assert_eq!((child.formula.clone(), child.last_tx), (None, None));
+        assert_eq!(child.reads.as_ref(), [(1, 1, 2)]);
+        apply(&mut wb, vec![set(1, 1, 1, "1")]);
+        assert_eq!(reads_of(&wb, (1, 1, 4), (1, 3, 2)), []);
+    }
+
+    #[test]
+    fn structural_cycles_ignore_circ_values() {
+        let mut wb = Workbook::new().unwrap();
+        apply(&mut wb, vec![set(1, 1, 1, "=#CIRC!"), set(1, 1, 2, "=A1")]);
+        assert_eq!(flags_json(&wb), "[]");
+        apply(&mut wb, vec![set(1, 3, 3, "=OFFSET(C3,0,0)")]);
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"CircularReference","cells":[[1,3,3]]}]"#
+        );
+    }
+
+    #[test]
+    fn overrides_come_from_history_or_copied_neighbours() {
+        let mut wb = Workbook::new().unwrap();
+        let mut ops: Vec<Edit> = (2..=5).map(|r| set(1, r, 1, &r.to_string())).collect();
+        ops.extend((2..=5).map(|r| set(1, r, 2, &format!("=A{r}*2"))));
+        ops.push(set(1, 9, 6, "-A9"));
+        apply(&mut wb, ops);
+        assert_eq!(flags_json(&wb), "[]");
+        apply(
+            &mut wb,
+            vec![set(1, 3, 2, "6"), set(1, 5, 2, "10"), set(1, 9, 6, "-5")],
+        );
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"FormulaOverrideDetected","cells":[[1,3,2]]},{"kind":"FormulaOverrideDetected","cells":[[1,5,2]]},{"kind":"FormulaOverrideDetected","cells":[[1,9,6]]}]"#
+        );
+        apply(&mut wb, vec![set(1, 5, 2, ""), set(1, 9, 6, "=A9")]);
+        apply(&mut wb, vec![set(1, 5, 2, "10"), set(1, 9, 6, "7")]);
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"FormulaOverrideDetected","cells":[[1,3,2]]},{"kind":"FormulaOverrideDetected","cells":[[1,9,6]]}]"#
+        );
+        let mut mixed = Workbook::new().unwrap();
+        apply(
+            &mut mixed,
+            vec![
+                set(1, 4, 2, "=A4*2"),
+                set(1, 5, 2, "10"),
+                set(1, 6, 2, "=A4*2"),
+            ],
+        );
+        assert_eq!(flags_json(&mixed), "[]");
+    }
+
+    #[test]
+    fn orphan_numbers_beside_a_sum_unless_read() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 2, 1, "1"),
+                set(1, 3, 1, "2"),
+                set(1, 1, 3, "=SUM(A2:A3)"),
+                set(1, 4, 1, "9"),
+                set(1, 1, 1, "'7"),
+            ],
+        );
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"OrphanNumericRow","cells":[[1,4,1]]}]"#
+        );
+        apply(&mut wb, vec![set(1, 9, 9, "=A4")]);
+        assert_eq!(flags_json(&wb), "[]");
     }
 }

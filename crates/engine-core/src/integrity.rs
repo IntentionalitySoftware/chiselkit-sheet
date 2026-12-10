@@ -1,27 +1,31 @@
 //! Workbook-wide integrity flags over the committed lineage graph.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use engine_base::expressions::lexer::{Lexer, LexerMode};
 use engine_base::expressions::parser::Node;
 use engine_base::expressions::token::{OpSum, TokenType};
 use engine_base::Model;
 
-use crate::lineage::{same_function, Graph, Role};
+use crate::lineage::{same_function, Graph, Role, Values};
 use crate::{Addr, CellValue, IntegrityFlag, IntegrityKind, Key, LAST_ROW};
 
 pub(crate) struct State<'a> {
     pub model: &'a Model<'static>,
     pub ids: &'a [u32],
-    pub inputs: &'a BTreeMap<Key, String>,
-    pub values: &'a HashMap<Key, CellValue>,
+    pub inputs: &'a BTreeMap<Key, Arc<str>>,
+    pub values: &'a Values,
     pub graph: &'a Graph,
     /// Literals whose committed preimage was a stored formula.
     pub overrides: &'a BTreeSet<Key>,
 }
 
 /// The stored parse of a formula cell.
-pub(crate) fn formula_node<'m>(model: &'m Model<'static>, (sheet, row, col): Key) -> Option<&'m Node> {
+pub(crate) fn formula_node<'m>(
+    model: &'m Model<'static>,
+    (sheet, row, col): Key,
+) -> Option<&'m Node> {
     let ws = model.workbook.worksheets.get(sheet as usize)?;
     let f = ws.cell(row, col)?.get_formula()?;
     model
@@ -32,7 +36,11 @@ pub(crate) fn formula_node<'m>(model: &'m Model<'static>, (sheet, row, col): Key
 }
 
 /// A nonempty authored input that IronCalc did not store as a formula.
-pub(crate) fn is_literal(model: &Model<'static>, inputs: &BTreeMap<Key, String>, key: Key) -> bool {
+pub(crate) fn is_literal(
+    model: &Model<'static>,
+    inputs: &BTreeMap<Key, Arc<str>>,
+    key: Key,
+) -> bool {
     inputs.contains_key(&key) && formula_node(model, key).is_none()
 }
 
@@ -105,12 +113,13 @@ impl State<'_> {
                 let numbers: Vec<Key> = (rect.c1..=rect.c2)
                     .map(|col| (rect.sheet, row, col))
                     .filter(|key| {
-                        self.literal(*key) && matches!(self.values.get(key), Some(CellValue::Number(_)))
+                        self.literal(*key)
+                            && matches!(self.values.get(key), Some(CellValue::Number(_)))
                     })
                     .collect();
                 let read = numbers.iter().any(|key| {
                     self.graph
-                        .vertex(self.addr(*key))
+                        .vertex(*key)
                         .is_some_and(|v| self.graph.inbound[v])
                 });
                 if !numbers.is_empty() && !read {
@@ -200,7 +209,9 @@ fn template_eq(a: &Node, b: &Node) -> bool {
         (None, None) => true,
         _ => false,
     };
-    let all = |x: &[Node], y: &[Node]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| template_eq(x, y));
+    let all = |x: &[Node], y: &[Node]| {
+        x.len() == y.len() && x.iter().zip(y).all(|(x, y)| template_eq(x, y))
+    };
     match (a, b) {
         (
             ReferenceKind {
@@ -245,8 +256,12 @@ fn template_eq(a: &Node, b: &Node) -> bool {
                 column2: h2,
                 ..
             },
-        ) => sheet_eq(s1, s2) && (a1, b1, c1, d1, e1, f1, g1, h1) == (a2, b2, c2, d2, e2, f2, g2, h2),
-        (FunctionKind { args: x, .. }, FunctionKind { args: y, .. }) => same_function(a, b) && all(x, y),
+        ) => {
+            sheet_eq(s1, s2) && (a1, b1, c1, d1, e1, f1, g1, h1) == (a2, b2, c2, d2, e2, f2, g2, h2)
+        }
+        (FunctionKind { args: x, .. }, FunctionKind { args: y, .. }) => {
+            same_function(a, b) && all(x, y)
+        }
         (
             DefinedNameKind {
                 name: n1,
@@ -263,27 +278,97 @@ fn template_eq(a: &Node, b: &Node) -> bool {
         ) => {
             n1.to_lowercase() == n2.to_lowercase()
                 && p1 == p2
-                && sheet_eq(&q1.as_ref().map(|q| q.1.clone()), &q2.as_ref().map(|q| q.1.clone()))
-        }
-        (OpSumKind { kind: k1, left: l1, right: r1 }, OpSumKind { kind: k2, left: l2, right: r2 }) => {
-            k1 == k2 && template_eq(l1, l2) && template_eq(r1, r2)
+                && sheet_eq(
+                    &q1.as_ref().map(|q| q.1.clone()),
+                    &q2.as_ref().map(|q| q.1.clone()),
+                )
         }
         (
-            OpProductKind { kind: k1, left: l1, right: r1 },
-            OpProductKind { kind: k2, left: l2, right: r2 },
+            OpSumKind {
+                kind: k1,
+                left: l1,
+                right: r1,
+            },
+            OpSumKind {
+                kind: k2,
+                left: l2,
+                right: r2,
+            },
         ) => k1 == k2 && template_eq(l1, l2) && template_eq(r1, r2),
-        (CompareKind { kind: k1, left: l1, right: r1 }, CompareKind { kind: k2, left: l2, right: r2 }) => {
-            k1 == k2 && template_eq(l1, l2) && template_eq(r1, r2)
-        }
-        (OpPowerKind { left: l1, right: r1 }, OpPowerKind { left: l2, right: r2 })
-        | (OpConcatenateKind { left: l1, right: r1 }, OpConcatenateKind { left: l2, right: r2 })
-        | (OpRangeKind { left: l1, right: r1 }, OpRangeKind { left: l2, right: r2 })
-        | (OpIntersectKind { left: l1, right: r1 }, OpIntersectKind { left: l2, right: r2 }) => {
-            template_eq(l1, l2) && template_eq(r1, r2)
-        }
-        (UnaryKind { kind: k1, right: r1 }, UnaryKind { kind: k2, right: r2 }) => {
-            k1 == k2 && template_eq(r1, r2)
-        }
+        (
+            OpProductKind {
+                kind: k1,
+                left: l1,
+                right: r1,
+            },
+            OpProductKind {
+                kind: k2,
+                left: l2,
+                right: r2,
+            },
+        ) => k1 == k2 && template_eq(l1, l2) && template_eq(r1, r2),
+        (
+            CompareKind {
+                kind: k1,
+                left: l1,
+                right: r1,
+            },
+            CompareKind {
+                kind: k2,
+                left: l2,
+                right: r2,
+            },
+        ) => k1 == k2 && template_eq(l1, l2) && template_eq(r1, r2),
+        (
+            OpPowerKind {
+                left: l1,
+                right: r1,
+            },
+            OpPowerKind {
+                left: l2,
+                right: r2,
+            },
+        )
+        | (
+            OpConcatenateKind {
+                left: l1,
+                right: r1,
+            },
+            OpConcatenateKind {
+                left: l2,
+                right: r2,
+            },
+        )
+        | (
+            OpRangeKind {
+                left: l1,
+                right: r1,
+            },
+            OpRangeKind {
+                left: l2,
+                right: r2,
+            },
+        )
+        | (
+            OpIntersectKind {
+                left: l1,
+                right: r1,
+            },
+            OpIntersectKind {
+                left: l2,
+                right: r2,
+            },
+        ) => template_eq(l1, l2) && template_eq(r1, r2),
+        (
+            UnaryKind {
+                kind: k1,
+                right: r1,
+            },
+            UnaryKind {
+                kind: k2,
+                right: r2,
+            },
+        ) => k1 == k2 && template_eq(r1, r2),
         (OpUnionKind(x), OpUnionKind(y)) => all(x, y),
         (
             ImplicitIntersection {
@@ -302,7 +387,7 @@ fn template_eq(a: &Node, b: &Node) -> bool {
 
 /// Positions of unary plus signs, which IronCalc's parser drops, among the
 /// formula's tokens other than parentheses.
-fn unary_plus(raw: Option<&String>) -> Vec<usize> {
+fn unary_plus(raw: Option<&Arc<str>>) -> Vec<usize> {
     let Some(raw) = raw else {
         return Vec::new();
     };

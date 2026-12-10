@@ -20,7 +20,7 @@ use engine_base::number_format::{number_to_text, to_excel_precision};
 use engine_base::types::Cell;
 use engine_base::Model;
 
-use crate::{Addr, CellValue, Key, LineageNode, LineageProof, LAST_COLUMN, LAST_ROW};
+use crate::{Addr, CellValue, Key, LineageNode, LineageProof, Reads, LAST_COLUMN, LAST_ROW};
 
 /// FxHash: the graph is keyed by small integer triples.
 #[derive(Default, Clone, Copy)]
@@ -265,15 +265,20 @@ pub(crate) fn same_function(a: &Node, b: &Node) -> bool {
 /// Resolves the direct reads of formulas against committed values.
 pub(crate) struct Resolver<'m> {
     model: &'m Model<'static>,
-    values: &'m HashMap<Key, CellValue>,
+    values: &'m Values,
     parser: Parser<'static>,
     functions: Functions,
     names: HashMap<(String, Option<u32>), NameDef>,
 }
 
 impl<'m> Resolver<'m> {
-    pub(crate) fn new(model: &'m Model<'static>, values: &'m HashMap<Key, CellValue>) -> Self {
-        let worksheets: Vec<String> = model.workbook.worksheets.iter().map(|w| w.get_name()).collect();
+    pub(crate) fn new(model: &'m Model<'static>, values: &'m Values) -> Self {
+        let worksheets: Vec<String> = model
+            .workbook
+            .worksheets
+            .iter()
+            .map(|w| w.get_name())
+            .collect();
         let defined = model
             .workbook
             .defined_names
@@ -378,7 +383,13 @@ impl<'m> Resolver<'m> {
 
     /// The direct reads of a stored formula at `key` and the rectangles
     /// that are direct reference arguments of an active `SUM`.
-    pub(crate) fn formula(&mut self, node: &Node, key: Key, reads: &mut Vec<Key>, sums: &mut Vec<Rect>) {
+    pub(crate) fn formula(
+        &mut self,
+        node: &Node,
+        key: Key,
+        reads: &mut Vec<Key>,
+        sums: &mut Vec<Rect>,
+    ) {
         let ctx = Ctx {
             sheet: key.0,
             row: key.1,
@@ -402,7 +413,11 @@ impl<'m> Resolver<'m> {
                 ..
             } => {
                 let r = if *absolute_row { *row } else { row + ctx.row };
-                let c = if *absolute_column { *column } else { column + ctx.col };
+                let c = if *absolute_column {
+                    *column
+                } else {
+                    column + ctx.col
+                };
                 Ref::Area(Rect::new(*sheet_index, r, c, r, c))
             }
             Node::RangeKind {
@@ -417,10 +432,26 @@ impl<'m> Resolver<'m> {
                 column2,
                 ..
             } => {
-                let ra = if *absolute_row1 { *row1 } else { row1 + ctx.row };
-                let ca = if *absolute_column1 { *column1 } else { column1 + ctx.col };
-                let rb = if *absolute_row2 { *row2 } else { row2 + ctx.row };
-                let cb = if *absolute_column2 { *column2 } else { column2 + ctx.col };
+                let ra = if *absolute_row1 {
+                    *row1
+                } else {
+                    row1 + ctx.row
+                };
+                let ca = if *absolute_column1 {
+                    *column1
+                } else {
+                    column1 + ctx.col
+                };
+                let rb = if *absolute_row2 {
+                    *row2
+                } else {
+                    row2 + ctx.row
+                };
+                let cb = if *absolute_column2 {
+                    *column2
+                } else {
+                    column2 + ctx.col
+                };
                 Ref::Area(Rect::new(*sheet_index, ra, ca, rb, cb))
             }
             Node::WrongReferenceKind { .. } | Node::WrongRangeKind { .. } => Ref::Area(None),
@@ -528,7 +559,13 @@ impl<'m> Resolver<'m> {
             dims.push(self.scalar(arg, ctx, reads).number().ok()?);
         }
         let shift = |n: f64| n.trunc() as i32;
-        let extent = |n: f64| if n < 1.0 { n.ceil() as i32 - 1 } else { n.floor() as i32 - 1 };
+        let extent = |n: f64| {
+            if n < 1.0 {
+                n.ceil() as i32 - 1
+            } else {
+                n.floor() as i32 - 1
+            }
+        };
         let row = base.r1 + shift(dims[0]);
         let col = base.c1 + shift(dims[1]);
         let height = dims.get(2).map_or(base.r2 - base.r1, |n| extent(*n));
@@ -582,13 +619,15 @@ impl<'m> Resolver<'m> {
                     let a = self.scalar(left, ctx, reads);
                     let b = self.scalar(right, ctx, reads);
                     match (a.number(), b.number()) {
-                        (Ok(_), Ok(b)) if b == 0.0 => Sv::Err("#DIV/0!".into()),
+                        (Ok(_), Ok(0.0)) => Sv::Err("#DIV/0!".into()),
                         (Ok(a), Ok(b)) => finite(a / b),
                         (Err(e), _) | (_, Err(e)) => e,
                     }
                 }
             },
-            Node::OpPowerKind { left, right } => self.arithmetic(left, right, ctx, reads, f64::powf),
+            Node::OpPowerKind { left, right } => {
+                self.arithmetic(left, right, ctx, reads, f64::powf)
+            }
             Node::CompareKind { kind, left, right } => {
                 let a = self.scalar(left, ctx, reads);
                 let b = self.scalar(right, ctx, reads);
@@ -667,7 +706,14 @@ impl<'m> Resolver<'m> {
         }
     }
 
-    fn collect(&mut self, node: &Node, ctx: Ctx, reads: &mut Vec<Key>, sums: &mut Vec<Rect>, sum_arg: bool) {
+    fn collect(
+        &mut self,
+        node: &Node,
+        ctx: Ctx,
+        reads: &mut Vec<Key>,
+        sums: &mut Vec<Rect>,
+        sum_arg: bool,
+    ) {
         match self.area(node, ctx, reads) {
             Ref::Area(Some(r)) => {
                 r.push_members(reads);
@@ -817,7 +863,7 @@ pub(crate) enum Role {
 
 /// The committed direct-read graph, with every proof node materialized.
 pub(crate) struct Graph {
-    index: FxMap<Addr, u32>,
+    index: FxMap<Key, u32>,
     /// One node per vertex, sorted by address.
     pub nodes: Vec<LineageNode>,
     pub keys: Vec<Key>,
@@ -830,11 +876,35 @@ pub(crate) struct Graph {
     pub sums: Vec<Rect>,
 }
 
+/// Assigns each address a dense vertex number on first sight.
+#[derive(Default)]
+struct Interner {
+    slots: FxMap<Key, u32>,
+    keys: Vec<Key>,
+    roles: Vec<Role>,
+    reads: Vec<Vec<u32>>,
+}
+
+impl Interner {
+    fn intern(&mut self, key: Key) -> u32 {
+        let next = self.keys.len() as u32;
+        let v = *self.slots.entry(key).or_insert(next);
+        if v == next {
+            self.keys.push(key);
+            self.roles.push(Role::Leaf);
+            self.reads.push(Vec::new());
+        }
+        v
+    }
+}
+
+pub(crate) type Values = FxMap<Key, CellValue>;
+
 pub(crate) struct Inputs<'a> {
     pub model: &'a Model<'static>,
     pub ids: &'a [u32],
-    pub inputs: &'a BTreeMap<Key, String>,
-    pub values: &'a HashMap<Key, CellValue>,
+    pub inputs: &'a BTreeMap<Key, Arc<str>>,
+    pub values: &'a Values,
     pub last_tx: &'a FxMap<Key, u64>,
 }
 
@@ -849,13 +919,14 @@ impl Graph {
         } = src;
         let addr = |k: Key| (ids[k.0 as usize], k.1, k.2);
         let mut resolver = Resolver::new(model, values);
-        let mut sources: Vec<(Key, Role, Vec<Key>)> = Vec::new();
+        let mut vertices = Interner::default();
         let mut sums = Vec::new();
+        let mut scratch = Vec::new();
         for (sheet, ws) in model.workbook.worksheets.iter().enumerate() {
             let sheet = sheet as u32;
             for (row, col, cell) in ws.sheet_data.cells() {
                 let key = (sheet, row, col);
-                let mut reads = Vec::new();
+                scratch.clear();
                 let role = match &*cell {
                     Cell::CellFormula { f, .. } | Cell::ArrayFormula { f, .. } => {
                         if let Some((node, _)) = model
@@ -863,68 +934,78 @@ impl Graph {
                             .get(sheet as usize)
                             .and_then(|p| p.get(*f as usize))
                         {
-                            resolver.formula(node, key, &mut reads, &mut sums);
+                            resolver.formula(node, key, &mut scratch, &mut sums);
                         }
                         Role::Formula
                     }
                     Cell::SpillCell { a, .. } => {
-                        reads.push((sheet, a.0, a.1));
+                        scratch.push((sheet, a.0, a.1));
                         Role::Spill
                     }
                     _ => Role::Leaf,
                 };
-                sources.push((key, role, reads));
+                let v = vertices.intern(key) as usize;
+                vertices.roles[v] = role;
+                if !scratch.is_empty() {
+                    let reads = scratch.iter().map(|k| vertices.intern(*k)).collect();
+                    vertices.reads[v] = reads;
+                }
             }
         }
-        let mut vertices: Vec<(Addr, Key)> = sources.iter().map(|(k, _, _)| (addr(*k), *k)).collect();
-        for (_, _, reads) in &sources {
-            vertices.extend(reads.iter().map(|k| (addr(*k), *k)));
+        let Interner {
+            mut slots,
+            keys: unordered,
+            roles: unordered_roles,
+            reads: unordered_reads,
+        } = vertices;
+        let n = unordered.len();
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        order.sort_unstable_by_key(|v| addr(unordered[*v as usize]));
+        let mut rank = vec![0u32; n];
+        for (r, v) in order.iter().enumerate() {
+            rank[*v as usize] = r as u32;
         }
-        vertices.sort_unstable();
-        vertices.dedup();
-        let n = vertices.len();
-        let mut index: FxMap<Addr, u32> = FxMap::default();
-        index.reserve(n);
-        for (i, (a, _)) in vertices.iter().enumerate() {
-            index.insert(*a, i as u32);
+        for v in slots.values_mut() {
+            *v = rank[*v as usize];
         }
-        let mut roles = vec![Role::Leaf; n];
-        let mut direct: Vec<Arc<[Addr]>> = vec![Arc::from(Vec::new()); n];
-        for (key, role, reads) in sources {
-            let i = index[&addr(key)] as usize;
-            roles[i] = role;
-            if !reads.is_empty() {
-                let mut list: Vec<Addr> = reads.into_iter().map(addr).collect();
-                list.sort_unstable();
-                list.dedup();
-                direct[i] = Arc::from(list);
-            }
-        }
+        let keys: Vec<Key> = order.iter().map(|v| unordered[*v as usize]).collect();
+        let roles: Vec<Role> = order.iter().map(|v| unordered_roles[*v as usize]).collect();
         let mut offsets = Vec::with_capacity(n + 1);
-        let mut edges = Vec::new();
+        let mut edges: Vec<u32> = Vec::new();
         let mut inbound = vec![false; n];
+        let mut nodes = Vec::with_capacity(n);
         offsets.push(0u32);
-        for list in &direct {
-            for a in list.iter() {
-                let j = index[a];
-                inbound[j as usize] = true;
-                edges.push(j);
+        for (r, v) in order.iter().enumerate() {
+            let from = edges.len();
+            edges.extend(
+                unordered_reads[*v as usize]
+                    .iter()
+                    .map(|w| rank[*w as usize]),
+            );
+            edges[from..].sort_unstable();
+            let mut list = edges.split_off(from);
+            list.dedup();
+            for w in &list {
+                inbound[*w as usize] = true;
             }
+            let reads = Reads::from(
+                list.iter()
+                    .map(|w| addr(keys[*w as usize]))
+                    .collect::<Vec<_>>(),
+            );
+            edges.extend(list);
             offsets.push(edges.len() as u32);
-        }
-        let nodes = vertices
-            .iter()
-            .zip(direct)
-            .zip(&roles)
-            .map(|(((a, k), reads), role)| LineageNode {
-                cell: *a,
-                value: values.get(k).cloned().unwrap_or(CellValue::Blank),
+            let key = keys[r];
+            let role = roles[r];
+            nodes.push(LineageNode {
+                cell: addr(key),
+                value: values.get(&key).cloned().unwrap_or(CellValue::Blank),
                 formula: match role {
-                    Role::Formula => Some(match inputs.get(k) {
-                        Some(text) => Arc::from(text.as_str()),
+                    Role::Formula => Some(match inputs.get(&key) {
+                        Some(text) => text.clone(),
                         None => Arc::from(
                             model
-                                .get_cell_formula(k.0, k.1, k.2)
+                                .get_cell_formula(key.0, key.1, key.2)
                                 .ok()
                                 .flatten()
                                 .unwrap_or_default()
@@ -935,17 +1016,17 @@ impl Graph {
                 },
                 reads,
                 last_tx: match role {
-                    Role::Leaf => last_tx.get(k).copied(),
+                    Role::Leaf => last_tx.get(&key).copied(),
                     _ => None,
                 },
-            })
-            .collect();
+            });
+        }
         sums.sort_unstable();
         sums.dedup();
         Graph {
-            index,
+            index: slots,
             nodes,
-            keys: vertices.into_iter().map(|(_, k)| k).collect(),
+            keys,
             roles,
             offsets,
             edges,
@@ -954,8 +1035,8 @@ impl Graph {
         }
     }
 
-    pub(crate) fn vertex(&self, a: Addr) -> Option<usize> {
-        self.index.get(&a).map(|i| *i as usize)
+    pub(crate) fn vertex(&self, key: Key) -> Option<usize> {
+        self.index.get(&key).map(|i| *i as usize)
     }
 
     pub(crate) fn successors(&self, v: usize) -> &[u32] {
