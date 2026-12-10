@@ -1,0 +1,12 @@
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { runSuite } from './runner.mjs';
+const [wasmPath, suiteDir, outPath] = process.argv.slice(2);
+const mod = new WebAssembly.Module(readFileSync(wasmPath));
+console.log('imports', JSON.stringify(WebAssembly.Module.imports(mod)));
+console.log('exports', JSON.stringify(WebAssembly.Module.exports(mod).map(x=>x.name)));
+const cases = readdirSync(suiteDir).sort().map(f => [f.replace('.json',''), readFileSync(`${suiteDir}/${f}`, 'utf8')]);
+const out = runSuite(mod, cases);
+const text = Object.keys(out).sort().map(k => `${k}\t${out[k]}`).join('\n') + '\n';
+writeFileSync(outPath, text);
+console.log((typeof Bun !== 'undefined' ? 'bun ' + Bun.version : 'node ' + process.version), createHash('sha256').update(text).digest('hex'));

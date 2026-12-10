@@ -133,6 +133,17 @@ impl Workbook {
         Ok(())
     }
 
+    /// Bounds the evaluation recursion in bytes of stack (IronCalc's default
+    /// is 256 KiB); `usize::MAX` leaves only the formula-count limit.
+    pub fn set_max_evaluation_stack(&mut self, bytes: usize) {
+        self.model.set_max_evaluation_stack(bytes);
+    }
+
+    /// Bounds the evaluation recursion in formulas (IronCalc's default is 64).
+    pub fn set_max_evaluation_depth(&mut self, depth: usize) {
+        self.model.set_max_evaluation_depth(depth);
+    }
+
     /// Recalculates every formula in the workbook.
     pub fn evaluate(&mut self) -> Result<(), String> {
         self.model.evaluate();
