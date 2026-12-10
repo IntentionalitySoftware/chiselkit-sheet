@@ -80,6 +80,11 @@ pub fn corpus() -> Vec<Case> {
         ("guard-error", vec![(1, 1, "=IF(D1,A1,3)"), (1, 4, "=NA()")]),
         ("guard-choose", vec![(1, 1, "=CHOOSE(D1,5,A1)"), (1, 4, "1"), (1, 2, "=CHOOSE(D1+1,5,B1)")]),
         ("guard-range-cond", vec![(1, 1, "=SUM(IF(D1:D2,A1,1))"), (1, 4, "FALSE"), (2, 4, "FALSE")]),
+        ("ref-only-2", vec![(1, 1, "=CELL(\"address\",A1)"), (2, 1, "=TYPE(A1:C30)"), (4, 7, "=SUM(B2:E5 C:C 3:4)"), (5, 2, "=SUM(A1:C1 B:B)"), (2, 3, "=ROWS(C1:C3 C1:C3)"), (3, 3, "=CELL(\"contents\",C3)")]),
+        ("iferror-fallback-self", vec![(1, 1, "=IFERROR(B1,A1)"), (1, 2, "4"), (2, 1, "=IFERROR(B2,A2)"), (2, 2, "=NA()"), (3, 1, "=IFNA(B3,A3)"), (3, 2, "=1/0")]),
+        ("index-lookup-self", vec![(1, 1, "5"), (3, 1, "=INDEX(A1:A3,1)"), (5, 1, "=INDEX(A:A,1)*2"), (1, 4, "k"), (1, 5, "7"), (5, 5, "=VLOOKUP(\"k\",D1:E9,2,FALSE)")]),
+        ("spill-self-read", vec![(1, 3, "=SEQUENCE(C4)"), (2, 4, "=C2:C4"), (4, 3, "=D4*2")]),
+        ("spill-hash", vec![(1, 1, "=SEQUENCE(3)"), (1, 2, "=SUM(A1#)"), (5, 1, "=B1+1")]),
         ("guard-cross-sheet", vec![(1, 1, "=IF(Sheet1!D1,A2,0)+1"), (2, 1, "=A1*2"), (1, 4, "FALSE"), (3, 1, "=A2+A1")]),
     ];
     for (name, cells) in fixed {
@@ -101,6 +106,18 @@ pub fn corpus() -> Vec<Case> {
         cells.push((c + 1, 1, format!("=A{c}")));
         cells.push((c + 2, 1, format!("=ISERROR(A{c})")));
         cases.push(one(format!("abs-chain-{l}"), cells));
+    }
+    // The same, closed only through INDIRECT: invisible to the static graph.
+    for l in (0..=120).step_by(3) {
+        let mut cells = Vec::new();
+        for r in 1..=l {
+            cells.push((r, 1, format!("=ABS(IFERROR(A{},0))", r + 1)));
+        }
+        let c = l + 1;
+        cells.push((c, 1, format!("=INDIRECT(\"A{}\")+INDIRECT(\"A{}\")", c + 1, c + 2)));
+        cells.push((c + 1, 1, format!("=A{c}")));
+        cells.push((c + 2, 1, format!("=ISERROR(A{c})")));
+        cases.push(one(format!("indirect-chain-{l}"), cells));
     }
     // Nested functions around the cycle entry.
     for n in (0..=200).step_by(4) {
@@ -200,4 +217,30 @@ pub fn run_all() -> String {
         }
     }
     lines.join("\n")
+}
+
+/// Runs a case straight on the upstream model, with the recursion limits
+/// given (`None`: the defaults), and prints formatted values.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_case_model(case: &Case, limits: Option<(usize, usize)>) -> Result<String, String> {
+    let mut model = engine_base::Model::new_empty("probe", "en", "UTC", "en")?;
+    for name in case.sheets.iter().skip(1) {
+        model.add_sheet(name)?;
+    }
+    if let Some((depth, stack)) = limits {
+        model.set_max_evaluation_depth(depth);
+        model.set_max_evaluation_stack(stack);
+    }
+    for (s, r, c, input) in &case.cells {
+        model.set_user_input(*s, *r, *c, input.clone())?;
+    }
+    model.evaluate();
+    let mut out = case.name.to_string();
+    let mut cells: Vec<_> = case.cells.iter().map(|(s, r, c, _)| (*s, *r, *c)).collect();
+    cells.sort();
+    cells.dedup();
+    for (s, r, c) in cells {
+        out.push_str(&format!(" {}={}", a1(&case.sheets, 99, s, r, c), model.get_formatted_cell_value(s, r, c)?));
+    }
+    Ok(out)
 }

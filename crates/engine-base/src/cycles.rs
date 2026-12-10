@@ -28,6 +28,7 @@ use crate::calc_result::CalcResult;
 use crate::cast::NumberOrArray;
 use crate::evaluation::{CellKey, KeyBuild};
 use crate::expressions::parser::Node;
+use crate::expressions::token::Error;
 use crate::expressions::types::CellReferenceIndex;
 use crate::functions::Function;
 use crate::model::Model;
@@ -50,9 +51,11 @@ type SheetIndex = BTreeMap<i32, BTreeMap<i32, u32>>;
 enum GuardKind {
     If,
     Choose,
+    /// IFERROR (any error) or IFNA (#N/A only): the fallback is branch 0.
+    IfError { na_only: bool },
 }
 
-/// An IF or CHOOSE that is not a literal.
+/// An IF, CHOOSE, IFERROR or IFNA whose selector is not a literal.
 struct Guard {
     kind: GuardKind,
     /// The formula it is in.
@@ -231,6 +234,15 @@ impl Model<'_> {
                 Ok(NumberOrArray::Array(_)) => Selected::All,
                 Err(_) => Selected::None,
             },
+            GuardKind::IfError { na_only } => {
+                match self.evaluate_node_in_context(&guard.selector, cell) {
+                    CalcResult::Range { .. } | CalcResult::Array(_) => Selected::All,
+                    CalcResult::Error { error, .. } if !na_only || error == Error::NA => {
+                        Selected::One(0)
+                    }
+                    _ => Selected::None,
+                }
+            }
         }
     }
 
@@ -246,11 +258,14 @@ impl Model<'_> {
                 continue;
             }
             for (row, column, cell) in worksheet.sheet_data.cells() {
+                // Spill cells are left out: where an array spills is only
+                // known once it has run, and the cells of the last evaluation
+                // are history. The evaluator's restart log decides an array
+                // that reads its own spill area.
                 let node = match &*cell {
                     Cell::CellFormula { .. } | Cell::ArrayFormula { .. } => {
                         node_of.get(&(sheet, row, column)).copied()
                     }
-                    Cell::SpillCell { a, .. } => node_of.get(&(sheet, a.0, a.1)).copied(),
                     _ => None,
                 };
                 if let Some(node) = node {
@@ -265,6 +280,9 @@ impl Model<'_> {
         }
         let targets_of = |areas: &[(Area, u32)], out: &mut Vec<(u32, u32)>| {
             for &((sheet, row1, column1, row2, column2), path) in areas {
+                if row1 > row2 || column1 > column2 {
+                    continue;
+                }
                 let Some(columns) = index.get(&sheet) else {
                     continue;
                 };
@@ -359,6 +377,10 @@ impl Model<'_> {
                     let guard_kind = match kind {
                         Function::If if args.len() == 2 || args.len() == 3 => Some(GuardKind::If),
                         Function::Choose if args.len() >= 2 => Some(GuardKind::Choose),
+                        Function::Iferror if args.len() == 2 => {
+                            Some(GuardKind::IfError { na_only: false })
+                        }
+                        Function::Ifna if args.len() == 2 => Some(GuardKind::IfError { na_only: true }),
                         _ => None,
                     };
                     if let Some(guard_kind) = guard_kind {
@@ -371,10 +393,17 @@ impl Model<'_> {
                                 let n = *n as usize;
                                 Some(if n >= 1 { n as u32 - 1 } else { u32::MAX })
                             }
+                            (
+                                Node::NumberKind(_) | Node::BooleanKind(_) | Node::StringKind(_),
+                                GuardKind::IfError { .. },
+                            ) => Some(u32::MAX),
                             _ => None,
                         };
                         let branches = &args[1..];
                         if let Some(selected) = literal {
+                            if guard_kind != GuardKind::If && guard_kind != GuardKind::Choose {
+                                work.push((&args[0], path));
+                            }
                             if let Some(branch) = branches.get(selected as usize) {
                                 work.push((branch, path));
                             }
@@ -400,7 +429,13 @@ impl Model<'_> {
                         }
                         continue;
                     }
-                    let skip_references = matches!(
+                    // CELL looks at the value only for "contents" (and when
+                    // the info type is not a literal).
+                    let cell_info_only = matches!(kind, Function::Cell)
+                        && matches!(args.first(), Some(Node::StringKind(info))
+                            if !info.eq_ignore_ascii_case("contents"));
+                    let skip_references = cell_info_only
+                        || matches!(
                         kind,
                         Function::Row
                             | Function::Column
@@ -416,8 +451,17 @@ impl Model<'_> {
                     for (position, arg) in args.iter().enumerate() {
                         let reference_only = skip_references
                             || (matches!(kind, Function::Offset) && position == 0);
-                        if reference_only && is_plain_reference(arg) {
+                        if reference_only && static_area(arg, cell).is_some() {
                             continue;
+                        }
+                        // TYPE of a range of more than one cell is 64 without
+                        // looking at it.
+                        if matches!(kind, Function::Type) {
+                            if let Some((_, r1, c1, r2, c2)) = static_area(arg, cell) {
+                                if (r1, c1) != (r2, c2) {
+                                    continue;
+                                }
+                            }
                         }
                         work.push((arg, path));
                     }
@@ -452,6 +496,13 @@ impl Model<'_> {
                             out.extend(inner.into_iter().map(|(a, _)| (a, path)));
                         }
                         _ => {}
+                    }
+                }
+                Node::OpIntersectKind { left, right }
+                    if static_area(left, cell).is_some() && static_area(right, cell).is_some() =>
+                {
+                    if let Some(area) = static_area(node, cell) {
+                        out.push((area, path));
                     }
                 }
                 Node::OpRangeKind { left, right }
@@ -520,11 +571,53 @@ impl Graph {
     }
 }
 
-fn is_plain_reference(node: &Node) -> bool {
-    matches!(
-        node,
-        Node::ReferenceKind { .. } | Node::RangeKind { .. } | Node::DefinedNameKind { .. }
-    )
+/// The area a reference names when it can be told from the formula alone:
+/// a cell, a range or an intersection of those. An empty intersection is
+/// still a reference (#NULL!), with no area: it reads nothing.
+fn static_area(node: &Node, cell: CellReferenceIndex) -> Option<Area> {
+    match node {
+        Node::ReferenceKind {
+            sheet_index,
+            absolute_row,
+            absolute_column,
+            row,
+            column,
+            ..
+        } => {
+            let row = if *absolute_row { *row } else { *row + cell.row };
+            let column = if *absolute_column { *column } else { *column + cell.column };
+            Some((*sheet_index, row, column, row, column))
+        }
+        Node::RangeKind {
+            sheet_index,
+            absolute_row1,
+            absolute_column1,
+            row1,
+            column1,
+            absolute_row2,
+            absolute_column2,
+            row2,
+            column2,
+            ..
+        } => {
+            let r1 = if *absolute_row1 { *row1 } else { *row1 + cell.row };
+            let c1 = if *absolute_column1 { *column1 } else { *column1 + cell.column };
+            let r2 = if *absolute_row2 { *row2 } else { *row2 + cell.row };
+            let c2 = if *absolute_column2 { *column2 } else { *column2 + cell.column };
+            Some((*sheet_index, r1.min(r2), c1.min(c2), r1.max(r2), c1.max(c2)))
+        }
+        Node::OpIntersectKind { left, right } => {
+            let (s1, a1, b1, a2, b2) = static_area(left, cell)?;
+            let (s2, c1, d1, c2, d2) = static_area(right, cell)?;
+            let area = (s1, a1.max(c1), b1.max(d1), a2.min(c2), b2.min(d2));
+            if s1 != s2 || area.1 > area.3 || area.2 > area.4 {
+                // Nothing in common: read as an area outside the sheet.
+                return Some((s1, 0, 0, -1, -1));
+            }
+            Some(area)
+        }
+        _ => None,
+    }
 }
 
 /// Calls nothing volatile, nothing that makes a reference at run time, and
