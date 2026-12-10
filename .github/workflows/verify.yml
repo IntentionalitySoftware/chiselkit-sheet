@@ -1,0 +1,30 @@
+name: Milestone gate
+on:
+  push:
+    branches: ['m*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-v1-${{ runner.os }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock', 'scripts/oracle.sha256') }}
+      - run: scripts/verify.sh
+        env:
+          PROPTEST_CASES: '512'

@@ -1,0 +1,11 @@
+[package]
+name = "m1-engine-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dev-dependencies]
+diff-harness = { path = ".." }
+engine-core = { path = "../../engine-core" }
