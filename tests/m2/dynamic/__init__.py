@@ -57,11 +57,9 @@ def _w(cell, value):
     return [*cell, wire]
 
 
-def _batch(ops, outcomes, *, clock=_CLOCK, seed=0, fallback=None, cone=None):
+def _batch(ops, outcomes, *, clock=_CLOCK, seed=0, cone=None):
     batch = dict(ops=ops, clock_ms=clock, seed=seed,
                  witness=[_w(cell, value) for cell, value in outcomes])
-    if fallback:
-        batch["fallbacks"] = [fallback]
     if cone is not None:
         batch["cone"] = cone
     return batch
@@ -77,28 +75,25 @@ def _spill():
     d1, d2, d3, d4 = [(1, r, 4) for r in range(1, 5)]
     c2, c3, c4 = [(1, r, 3) for r in range(2, 5)]
     total, below = (2, 1, 1), (2, 1, 2)
-    shape = "spill_shape_change"
     batches = [
         _batch([_add("Data"), _set(height, "1"), _set(start, "10"),
                 _set(anchor, "=SEQUENCE(A1,2,B1,3)"),
                 _set(total, "=SUM(Sheet1!C1:D4)"), _set(below, "=Sheet1!D3+1")],
-               [(anchor, 10), (d1, 13), (d2, None), (total, 23), (below, 1)],
-               fallback=shape),
+               [(anchor, 10), (d1, 13), (d2, None), (total, 23), (below, 1)]),
         _batch([_set(height, "3")],
                [(anchor, 10), (c2, 16), (d2, 19), (c3, 22), (d3, 25),
-                (total, 105), (below, 26)], fallback=shape),
+                (total, 105), (below, 26)]),
         _batch([_set(start, "20")],
                [(c2, 26), (d3, 35), (total, 165), (below, 36)], cone=3),
         _batch([_set(height, "1")],
                [(c2, None), (d2, None), (c3, None), (d3, None),
-                (anchor, 20), (d1, 23), (total, 43), (below, 1)], fallback=shape),
+                (anchor, 20), (d1, 23), (total, 43), (below, 1)]),
         _batch([_set(d4, "99")], [(total, 142), (anchor, 20)], cone=1),
         _batch([_set(height, "4")],
                [(anchor, "#SPILL!"), (d1, None), (c4, None), (d4, 99),
-                (total, "#SPILL!")], fallback=shape),
+                (total, "#SPILL!")]),
         _batch([_set(d4, "")],
-               [(anchor, 20), (c4, 38), (d4, 41), (total, 244), (below, 36)],
-               fallback=shape),
+               [(anchor, 20), (c4, 38), (d4, 41), (total, 244), (below, 36)]),
     ]
     return dict(name="spill-rectangle-live-and-vacated", batches=batches, cells=_grid(2, 5, 5))
 
@@ -158,7 +153,7 @@ def _volatile():
                              (b, rand_value(seed, *b, 0)), (pair, offset),
                              (cross, other), (link, offset - other), (probe, 1),
                              (branch, rand_value(seed, *branch, 0 if i == 2 else 1))],
-                       clock=clock, seed=seed, fallback="volatile")
+                       clock=clock, seed=seed)
         oracle_ops = []
         for op in ops:
             cell = (op["sheet_id"], op.get("row"), op.get("col"))

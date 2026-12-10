@@ -22,11 +22,8 @@ def sheets():
     return [dict(op="add_sheet", sheet_id=s, name=n) for s, n in SHEETS.items() if s != 1]
 
 
-def batch(*ops, install=False):
-    out = dict(clock_ms=17, seed=23, ops=list(ops))
-    if install:
-        out["fallbacks"] = ["spill_shape_change"]
-    return out
+def batch(*ops):
+    return dict(clock_ms=17, seed=23, ops=list(ops))
 
 
 def generated(seed, index):
@@ -56,7 +53,7 @@ def generated(seed, index):
     rng.shuffle(edits)
     for i, s in enumerate(ids):
         edits.append(put((ids[(i+1) % 3], 7, 7), f"={ref((s, 9, 1))}+100"))
-    batches = [batch(*sheets(), *edits, install=True)]
+    batches = [batch(*sheets(), *edits)]
     for i in range(1, 16):
         writes = []
         if i % 4 == 1:
@@ -69,8 +66,7 @@ def generated(seed, index):
             writes.append(put(p, expr()))
         batches.append(batch(*writes))
     # Only the graph above row 6 is rewritten. The three 2x1 anchors read it,
-    # but no path from the graph reads their spills. Verify each still spills
-    # a number before disallowing shape-change fallbacks on later batches.
+    # but no path from the graph reads their spills. Verify each still spills a number.
     return dict(name=f"multisheet-cycle-walk-{seed}-{index}", cells=[], batches=batches,
                 numeric_children=[(s, 9, 1) for s in ids])
 
@@ -86,7 +82,7 @@ def scenarios(cases, seed):
     entered = [(pivot, "#CIRC!"), (anchor, 1), (child, 2), (reader, 102)]
     exited = [(pivot, 0), (anchor, 7), (child, 8), (reader, 108)]
     yield dict(name="indirect-reentry-through-cross-sheet-spill-reader", cells=[], batches=[
-        _batch(install, entered, fallback="spill_shape_change"),
+        _batch(install, entered),
         _batch([put(selector, "G1")], exited),
         _batch([put(selector, "Gold!C5")], entered),
     ])

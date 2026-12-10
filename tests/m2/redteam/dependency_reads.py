@@ -8,13 +8,11 @@ def scenarios():
     anchor, peer, child = (1, 1, 1), (2, 1, 3), (2, 2, 3)
     batches = [_batch([_add("Data"), _set(anchor, "=SEQUENCE(2,1,Data!C2+A2)"),
                        _set(peer, "=SEQUENCE(2,1,Sheet1!A2)")],
-                      [(anchor, "#CIRC!"), (peer, 0), (child, 1)],
-                      fallback="spill_shape_change")]
+                      [(anchor, "#CIRC!"), (peer, 0), (child, 1)])]
     for turn in range(1, 8):
         # No writes. Full upstream passes alternate ownership of Data!C2.
         batches.append(_batch([], [(peer, "#CIRC!" if turn % 2 else 0),
-                                   (child, None if turn % 2 else 1)],
-                              fallback="spill_shape_change"))
+                                   (child, None if turn % 2 else 1)]))
     yield dict(name="cross-sheet-spill-cycle-on-empty-batches", cells=[], batches=batches)
     out = (1, 1, 1)
     yield dict(name="info-numfile-observes-append", cells=[], batches=[
@@ -41,8 +39,7 @@ def scenarios():
     ])
 
     raw, seed = "=LET(x,RAND(),x)", 31
-    authored = _batch([_set(out, raw)], [(out, rand_value(seed, *out, 0))],
-                      seed=seed, fallback="volatile")
+    authored = _batch([_set(out, raw)], [(out, rand_value(seed, *out, 0))], seed=seed)
     authored["oracle_ops"] = [_set(out, _surrogate(raw, out, seed))]
     yield dict(name="authored-rand-site-in-let", cells=[], batches=[authored])
 

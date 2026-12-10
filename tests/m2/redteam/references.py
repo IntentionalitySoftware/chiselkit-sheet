@@ -47,8 +47,7 @@ def lambda_sites():
     for i, (seed, branch) in enumerate([(31, 1), (31, 0), (109, 0)]):
         writes = [_set((1, 1, 2), str(branch))]
         b = _batch(writes + ([_set(p, raw)] if i == 0 else []),
-                   [(p, rand_value(seed, *p, 1 - branch))], seed=seed,
-                   fallback="volatile")
+                   [(p, rand_value(seed, *p, 1 - branch))], seed=seed)
         b["oracle_ops"] = writes + [_set(p, _surrogate(raw, p, seed))]
         batches.append(b)
     return dict(name="authored-rand-sites-in-lambda", cells=[], batches=batches)
@@ -70,8 +69,7 @@ def unchanged_spill_restart():
                _set(anchor, "=SEQUENCE(1,2,IF(FALSE,A1,D1))")]
     sentinels = [_set(addr(r, 6), f"=SIN(E{r})") for r in range(1, 6)]
     return dict(name="same-footprint-restart", cells=[], batches=[
-        _batch(install + sentinels, [(reader, 5), (anchor, 4), (child, 5)],
-               fallback="spill_shape_change"),
+        _batch(install + sentinels, [(reader, 5), (anchor, 4), (child, 5)]),
         dict(_batch([_set(source, "8")], [(reader, 9), (anchor, 8), (child, 9)],
                     cone=2), oracle_sines=5),
     ])

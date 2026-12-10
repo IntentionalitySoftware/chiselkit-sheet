@@ -11,10 +11,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from dynamic import scenarios as dynamic
+from eligibility_graph.controls import selftest as check_graph_policy
+from eligibility_spill.controls import selftest as check_spill_policy
+from eligibility_spill.controls import scenarios as spill_controls
 from graphs import scenarios as graphs
-from redteam.cold_chain import scenarios as cold_work
+from policy import allowance
+from redteam.cold_chain import cold_chain, scenarios as cold_work
 from redteam.cycle_histories import scenarios as cycle_histories
 from redteam.dependency_reads import scenarios as dependency_reads
+from redteam.regressions import scenarios as regressions
 from redteam.references import scenarios as references
 from redteam.spills import scenarios as spills
 from redteam.transactions import scenarios as transactions
@@ -119,7 +124,9 @@ def oracle_phase(case, directory):
     run("oracle", case["cells"],
         (request({**b, **r}, True) for b, r in zip(valid, recovered, strict=True)), replay)
     previous = EMPTY
+    previous_owners = []
     tx = 0
+    policies = []
     replays = records(replay)
     for i, (batch, result) in enumerate(zip(batches, records(out), strict=True), 1):
         state = result["state"]
@@ -130,17 +137,28 @@ def oracle_phase(case, directory):
                                  f"expected at least {batch['oracle_sines_min']}")
         if batch.get("reject"):
             equal(state, previous, f"oracle rejection {i}")
+            equal(result["owners"], previous_owners, f"rejected spill owners {i}")
+            policies.append(None)
         else:
             tx += 1
-            equal(next(replays)["state"], state, f"oracle replay {i}")
-            if "cone" in batch and not batch.get("cycle"):
+            policy = allowance(case, i - 1, dict(previous, owners=previous_owners))
+            policies.append(policy)
+            recovered = next(replays)
+            equal(recovered["state"], state, f"oracle replay {i}")
+            equal(recovered["owners"], result["owners"], f"replayed spill owners {i}")
+            if not policy["reasons"] or ("cone" in batch and not batch.get("cycle")):
                 direct, moved = diff_lists(previous, state, batch)
                 lower = sum(c["formula_hash"] is not None and c["before"] != c["after"]
                             for c in direct + moved)
-                if lower > batch["cone"]:
-                    raise AssertionError(f"oracle fixture {i}: {lower} moved formulas exceed cone {batch['cone']}")
+                bound = batch["cone"] if policy["reasons"] else policy["cone"]
+                if lower > bound:
+                    raise AssertionError(f"oracle fixture {i}: {lower} moved formulas exceed cone {bound}")
             if case["name"] == "wire-vector" and tx == 2:
-                wire_selftest(previous, state, batch)
+                wire_selftest(previous, state, batch, policy)
+            if "expected_reasons" in batch:
+                equal(policy["reasons"], batch["expected_reasons"], f"policy control {i}")
+            if case["name"] == "fallback-policy-controls" and tx == 1:
+                fallback_selftest(previous, state, batch, policy, tx)
         cells = indexed(state)
         for p in case.get("numeric_children", []):
             raw, value = cells.get(p, (None, BLANK))
@@ -148,23 +166,36 @@ def oracle_phase(case, directory):
         for s, r, c, value in batch.get("witness", []):
             equal(cells.get((s, r, c), (None, BLANK))[1], value, f"oracle witness {i} {s},{r},{c}")
         previous = state
+        previous_owners = result["owners"]
     equal(next(replays, None), None, "extra oracle replay")
+    (directory / "policy").write_text(wire(policies), encoding="utf-8")
     replay.unlink()
 
 
-def check_diff(raw, before, after, batch, tx):
+def check_diff(raw, before, after, batch, tx, policy, sin_calls=None):
     direct, moved = diff_lists(before, after, batch)
     stats = json.loads(raw)["stats"]
     n, full, reason = (stats[k] for k in ("cells_evaluated", "full_recalc_fallback", "reason"))
     if type(n) is not int or n < 0 or type(full) is not bool:
         raise AssertionError(f"invalid recalc stats {stats}")
-    if (full and reason not in batch.get("fallbacks", [])) or (not full and reason is not None):
-        raise AssertionError(f"unexpected full recalc/reason {stats}")
-    if "cone" in batch:
-        lower = 0 if batch.get("cycle") else sum(
-            c["formula_hash"] is not None and c["before"] != c["after"] for c in direct + moved)
-        if not lower <= n <= batch["cone"] + 2:
-            raise AssertionError(f"tx {tx}: evaluated {n}, changed formulas {lower}, cone {batch['cone']} + 2")
+    reasons, required, cone = (policy[k] for k in ("reasons", "required", "cone"))
+    if (full and reason not in reasons) or (not full and reason is not None):
+        raise AssertionError(f"tx {tx}: unexpected fallback {full}/{reason}, allowed {reasons}")
+    if required and not (full and reason == required):
+        raise AssertionError(f"tx {tx}: converted work witness requires flagged {required}, got {stats}")
+    if sin_calls is not None:
+        if not full and sin_calls > cone + 2:
+            raise AssertionError(f"tx {tx}: observed {sin_calls} actual sin calls; cone {cone} + 2; stats={stats}")
+        if full and sin_calls < batch.get("oracle_sines", batch.get("oracle_sines_min", 0)):
+            raise AssertionError(f"tx {tx}: claimed full pass missed physical sentinels: {sin_calls} calls")
+        if sin_calls > n:
+            raise AssertionError(f"tx {tx}: stats report {n} executions but observed {sin_calls} sin calls")
+    lower = 0
+    if "cycle" not in reasons or ("cone" in batch and not batch.get("cycle")):
+        lower = sum(c["formula_hash"] is not None and c["before"] != c["after"] for c in direct + moved)
+    if n < lower or (not full and n > cone + 2):
+        raise AssertionError(f"tx {tx}: evaluated {n}, changed-formula minimum {lower}, cone {cone} + 2, "
+                             f"full={full}, allowed={reasons}")
     expected = dict(tx_id=tx, changed_inputs=direct, recomputed_dependents=moved, stats=dict(
         cells_evaluated=n, full_recalc_fallback=full, reason=reason))
     equal(json.loads(raw), expected, f"tx {tx} diff")
@@ -181,7 +212,7 @@ def wire_vector():
     ])
 
 
-def wire_selftest(before, after, batch):
+def wire_selftest(before, after, batch, policy):
     # Independently specified golden; only B1 and D1 move. E1 was edited to itself.
     def change(col, a, b, h=None):
         return dict(sheet_id=1, row=1, col=col, before=a, after=b, formula_hash=h)
@@ -192,29 +223,69 @@ def wire_selftest(before, after, batch):
              change(4, ["text", "é"], ["text", "b"], "d94a45f8457999b5")]
     stats = dict(cells_evaluated=3, full_recalc_fallback=False, reason=None)
     valid = dict(tx_id=2, changed_inputs=direct, recomputed_dependents=moved, stats=stats)
-    check_diff(wire(valid), before, after, batch, 2)
+    equal(policy, dict(reasons=[], required=None, cone=3), "plain wire-vector policy")
+    check_diff(wire(valid), before, after, batch, 2, policy)
     for malformed in (
         wire({**valid, "changed_inputs": direct[:-1]}),
         wire({**valid, "recomputed_dependents": moved + moved[:1]}),
         wire({**valid, "changed_inputs": direct[::-1]}),
         wire({**valid, "recomputed_dependents": [dict(moved[0], after=["number", "4010000000000001"]), moved[1]]}),
         wire({**valid, "stats": dict(stats, cells_evaluated=10000)}),
-        wire({**valid, "stats": dict(stats, full_recalc_fallback=True, reason="volatile")}),
+        wire({**valid, "stats": dict(stats, full_recalc_fallback=True, reason="cycle")}),
         json.dumps(valid),
     ):
         try:
-            check_diff(malformed, before, after, batch, 2)
+            check_diff(malformed, before, after, batch, 2, policy)
         except AssertionError:
             continue
         raise AssertionError("diff comparator accepted its negative control")
+
+
+def policy_controls():
+    def put(r, c, raw):
+        return dict(op="set", sheet_id=1, row=r, col=c, input=raw)
+
+    def batch(ops, cone, reasons):
+        return dict(ops=ops, clock_ms=0, seed=23, cone=cone, expected_reasons=reasons)
+
+    return dict(name="fallback-policy-controls", cells=[], batches=[
+        batch([put(1, 1, "=IF(FALSE,A1,1)"), put(1, 2, "=7")], 2, ["cycle"]),
+        batch([put(1, 2, "=8")], 1, []),
+        batch([put(1, 3, "=SEQUENCE(2)")], 1, ["spill_shape_change"]),
+        batch([put(1, 2, "=9")], 1, []),
+        batch([put(1, 3, "=SEQUENCE(2,1,25)")], 1, []),
+    ])
+
+
+def acyclic_cold_control():
+    case = cold_chain(65)
+    case["name"] = "cold-chain-65-acyclic-control"
+    batch = case["batches"][0]
+    batch["ops"][-1]["input"] = "=SIN($B$1)+0"
+    batch["expected_reasons"] = []
+    return case
+
+
+def fallback_selftest(before, after, batch, policy, tx):
+    direct, moved = diff_lists(before, after, batch)
+    stats = dict(cells_evaluated=2, full_recalc_fallback=True, reason="cycle")
+    valid = dict(tx_id=tx, changed_inputs=direct, recomputed_dependents=moved, stats=stats)
+    check_diff(wire(valid), before, after, batch, tx, policy)
+    for bad in (
+        {**valid, "stats": dict(stats, reason="spill_shape_change")},
+        {**valid, "changed_inputs": [dict(direct[0], after=BLANK), *direct[1:]]},
+    ):
+        try:
+            check_diff(wire(bad), before, after, batch, tx, policy)
+        except AssertionError:
+            continue
+        raise AssertionError("comparator accepted mislabeled fallback or wrong fallback value")
 
 
 def candidate_phase(case, directory):
     batches, probes = case["batches"], case["cells"]
     live = directory / "live"
     run("candidate", probes, map(request, batches), live)
-    previous = EMPTY
-    deltas = []
     for i, (b, oracle, actual) in enumerate(zip(batches, records(directory / "oracle"), records(live), strict=True)):
         state = oracle["state"]
         if actual["state"] != state:
@@ -224,15 +295,18 @@ def candidate_phase(case, directory):
                     raise AssertionError(f"batch {i+1} cell {p}: got {have.get(p)!r}, "
                                          f"expected {want.get(p)!r}")
             equal(actual["state"], state, f"batch {i+1} state")
+    previous = EMPTY
+    deltas = []
+    policies = json.loads((directory / "policy").read_text(encoding="utf-8"))
+    for i, (b, oracle, actual, policy) in enumerate(zip(
+            batches, records(directory / "oracle"), records(live), policies, strict=True)):
+        state = oracle["state"]
         if b.get("reject"):
             equal((actual["diff"], actual["delta"]), (None, None), "rejection")
         else:
             tx = len(deltas) + 1
-            if ("oracle_sines" in b or "oracle_sines_min" in b) and actual["sin_calls"] > b["cone"] + 2:
-                stats = json.loads(actual["diff"])["stats"]
-                raise AssertionError(f"tx {tx}: observed {actual['sin_calls']} actual sin calls; "
-                                     f"cone {b['cone']} + 2; stats={stats}")
-            check_diff(actual["diff"], previous, state, b, tx)
+            observed = actual["sin_calls"] if "oracle_sines" in b or "oracle_sines_min" in b else None
+            check_diff(actual["diff"], previous, state, b, tx, policy, observed)
             equal(actual["delta"], dict(tx_id=tx, **authored(b)), "pure row delta")
             deltas.append(actual["delta"])
         previous = state
@@ -295,6 +369,7 @@ def atomicity():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--oracle-only", action="store_true")
+    parser.add_argument("--history", help="run one named history (local reproduction only)")
     args = parser.parse_args()
     cases = int(os.environ.get("M2_CASES", 12))
     seed = int(os.environ.get("M2_SEED", random.SystemRandom().getrandbits(62)))
@@ -302,12 +377,19 @@ def main():
         raise ValueError("M2_CASES must be positive")
     print(f"==> M2 referee: M2_CASES={cases} M2_SEED={seed}", flush=True)
     selftest()
+    check_graph_policy()
+    check_spill_policy()
     build("oracle")
     with TemporaryDirectory() as tmp:
-        suite = list(itertools.chain([atomicity(), wire_vector()], dynamic(), graphs(cases, seed),
+        suite = list(itertools.chain([atomicity(), wire_vector(), policy_controls(), acyclic_cold_control()],
+                                     dynamic(), graphs(cases, seed),
                                      [trig_probe(seed)], transactions(), references(), spills(),
-                                     dependency_reads(), cold_work(),
-                                     cycle_histories(max(4, cases), seed)))
+                                     dependency_reads(), cold_work(), spill_controls(),
+                                     cycle_histories(max(4, cases), seed), regressions()))
+        if args.history:
+            suite = [case for case in suite if case["name"] == args.history]
+            if not suite:
+                parser.error(f"no history named {args.history!r} in this suite")
         for i, case in enumerate(suite):
             directory = Path(tmp) / str(i)
             directory.mkdir()
@@ -316,7 +398,8 @@ def main():
             except Exception as err:
                 raise RuntimeError(f"oracle: {case['name']} (M2_SEED={seed})") from err
         print(f"M2 oracle OK: {len(suite)} workbook histories; full snapshots, witnesses and SQLite replay", flush=True)
-        print("M2 physical control: 10000 libm calls per full oracle pass; plain edit cones 1, 2, 0", flush=True)
+        if any(case["name"] == "physical-recalc-probe" for case in suite):
+            print("M2 physical control: 10000 libm calls per full oracle pass; plain edit cones 1, 2, 0", flush=True)
         if args.oracle_only:
             return
         print("==> Building M2 batch API adapter", flush=True)

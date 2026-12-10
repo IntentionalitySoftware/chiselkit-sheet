@@ -1,7 +1,12 @@
 #[path = "../../wire.rs"]
 mod wire;
 
-use ironcalc_base::{cell::CellValue, mock_time, types::CellType, Model};
+use ironcalc_base::{
+    cell::CellValue,
+    mock_time,
+    types::{Cell, CellType},
+    Model,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -128,9 +133,17 @@ fn main() {
             .collect();
         cells.extend(raw.keys().copied());
         cells.extend(probes.iter().copied());
+        let mut owners = Vec::new();
         let state = wire::snapshot(sheets, cells, |p, i| {
+            let worksheet = model.workbook.worksheet(i).unwrap();
+            if let Some(Cell::SpillCell { a: (r, c), .. }) = worksheet.cell(p.1, p.2).as_deref() {
+                owners.push((p.0, p.1, p.2, *r, *c));
+            }
             (raw.get(&p).cloned(), read(&model, i, p.1, p.2))
         });
-        println!("{}", json!({"state":state, "sin_calls":wire::take_sines()}));
+        println!(
+            "{}",
+            json!({"state":state, "owners":owners, "sin_calls":wire::take_sines()})
+        );
     }
 }
