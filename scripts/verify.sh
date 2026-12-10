@@ -29,4 +29,11 @@ python3 scripts/check-parity-deps.py
 cargo test --manifest-path crates/diff-harness/engine-check/Cargo.toml
 
 echo '==> Checking M2 transactions, incrementality and SQLite replay'
-python3 -B tests/m2/gate.py
+debug=0
+python3 -B tests/m2/gate.py || debug=$?
+
+echo '==> Comparing release cycle placement to the release oracle'
+release=0
+python3 -B scripts/m2-stack-audit.py --profile release || release=$?
+printf 'M2 gate exit codes: transactions=%d release-parity=%d\n' "$debug" "$release"
+((debug == 0 && release == 0))
