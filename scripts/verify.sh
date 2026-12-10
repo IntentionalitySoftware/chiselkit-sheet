@@ -27,3 +27,6 @@ cargo test -p diff-harness
 echo '==> Comparing engine-core with the oracle'
 python3 scripts/check-parity-deps.py
 cargo test --manifest-path crates/diff-harness/engine-check/Cargo.toml
+
+echo '==> Checking M2 transactions, incrementality and SQLite replay'
+python3 -B tests/m2/gate.py

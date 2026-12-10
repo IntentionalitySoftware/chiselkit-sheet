@@ -1,0 +1,13 @@
+[package]
+name = "m2-candidate"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "../probe-build.rs"
+
+[workspace]
+
+[dependencies]
+engine-core = { path = "../../../engine-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
