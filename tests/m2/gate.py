@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from atomic_literals import scenarios as atomic_literals
 from dynamic import scenarios as dynamic
 from final_eval import scenarios as final_eval
 from final_spill import scenarios as final_spill
@@ -23,7 +24,9 @@ from redteam.regressions import LAZY_SEEDS, scenarios as regressions
 from redteam.references import scenarios as references
 from redteam.spills import scenarios as spills
 from redteam.transactions import scenarios as transactions
+from spill_redteam import scenarios as spill_redteam
 from store import audit, reference_write, selftest
+from wire_redteam import scenarios as wire_edges
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,7 +92,7 @@ def request(batch):
 
 
 def formula_hash(raw):
-    if not raw or not raw.startswith("="):
+    if not raw or not raw.startswith("=") or raw == "=":
         return None
     h = 0xcbf29ce484222325
     for byte in raw.encode("utf-8"):
@@ -261,6 +264,18 @@ def candidate_phase(case, directory):
             tx += 1
             check_diff(actual["diff"], previous, state, batch, tx)
         previous = state
+    if case.get("second_book"):
+        # The live transcript above matched an isolated oracle. A second book on
+        # the same thread must start empty and produce that same transcript.
+        requests = list(map(request, batches))
+        output = directory / "two-books"
+        run("candidate", probes, [*requests, None, *requests], output)
+        equal(list(records(output)), list(records(live)) * 2, "independent workbook")
+
+
+def independent_workbooks():
+    return dict(name="new-book-after-extreme-clock", second_book=True, cells=[],
+                batches=[dict(clock_ms=2**63 - 1, seed=0, ops=[])])
 
 
 def atomicity():
@@ -302,11 +317,12 @@ def main():
     build("oracle")
     build("seeded-oracle")
     with TemporaryDirectory() as tmp:
-        suite = list(itertools.chain([atomicity(), wire_vector(), cycle_and_spill_control(), acyclic_cold_control()],
+        suite = list(itertools.chain([atomicity(), wire_vector(), independent_workbooks(),
+                                      cycle_and_spill_control(), acyclic_cold_control()],
                                      dynamic(), graphs(cases, seed),
                                      [] if seed in LAZY_SEEDS else [lazy_walk(seed)],
-                                     transactions(), references(), spills(),
-                                     dependency_reads(), installed_readers(), final_eval(), final_spill(),
+                                     transactions(), atomic_literals(), wire_edges(), references(), spills(),
+                                     dependency_reads(), installed_readers(), final_eval(), final_spill(), spill_redteam(),
                                      cold_work(), spill_controls(),
                                      cycle_histories(max(4, cases), seed), regressions()))
         if args.history:

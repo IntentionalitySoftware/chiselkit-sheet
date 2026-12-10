@@ -15,6 +15,10 @@ fn main() {
     let mut book = Workbook::new().unwrap();
     let (probes, records) = wire::stream();
     for record in records {
+        if record.is_null() {
+            book = Workbook::new().expect("create an independent workbook on the same thread");
+            continue;
+        }
         let req: wire::Request = serde_json::from_value(record).unwrap();
         let ops: Vec<Edit> = serde_json::from_value(req.ops).unwrap();
         let result: Result<(MutationDiff, RowDelta), String> =
