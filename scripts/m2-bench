@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+bench=crates/diff-harness/m2/bench
+target="${CARGO_TARGET_DIR:-$PWD/target/m2-bench}"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+python3 -B - "$tmp" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, 'tests/m2')
+from graphs import scenarios
+
+for case in scenarios(0, 42):
+    path = Path(sys.argv[1]) / (case['name'] + '.json')
+    path.write_text(json.dumps(case['batches'][0]['ops']), encoding='utf-8')
+PY
+books=("$tmp/dag-large-diamonds.json" "$tmp/dag-large-ladder.json")
+cargo_args=(--manifest-path "$bench/Cargo.toml" --target-dir "$target" --release)
+printf 'revision=%s\n' "$(git rev-parse HEAD)"
+rustc -V
+node -v
+wasm-bindgen -V
+cargo build "${cargo_args[@]}" --bin m2-bench
+"$target/release/m2-bench" "${books[@]}"
+cargo build "${cargo_args[@]}" --lib --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir "$tmp/pkg" \
+    "$target/wasm32-unknown-unknown/release/m2_bench.wasm"
+printf '{"type":"module"}\n' > "$tmp/pkg/package.json"
+node "$bench/node.mjs" "$tmp/pkg/m2_bench.js" "${books[@]}"
