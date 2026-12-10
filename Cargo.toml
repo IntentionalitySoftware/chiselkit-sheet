@@ -14,3 +14,7 @@ strip = true
 [profile.wasm-names]
 inherits = "wasm-size"
 strip = false
+
+[profile.native-frames]
+inherits = "release"
+strip = false

@@ -37,3 +37,19 @@ pub extern "C" fn eval_a1(ptr: *const u8, len: usize) -> i32 {
 pub extern "C" fn out_ptr() -> *const u8 {
     &raw const OUT as *const u8
 }
+
+/// Imports an xlsx file (`len` bytes at `ptr`), evaluates it and exports it
+/// again; returns the exported byte length (or -1).
+#[cfg(feature = "xlsx")]
+#[no_mangle]
+pub extern "C" fn xlsx_roundtrip(ptr: *const u8, len: usize) -> i32 {
+    use ironcalc::base::Model;
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let Ok(wb) = ironcalc::import::load_from_xlsx_bytes(bytes, "wb", "en", "UTC") else { return -1 };
+    let Ok(mut model) = Model::from_workbook(wb, "en") else { return -1 };
+    model.evaluate();
+    match ironcalc::export::save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new())) {
+        Ok(c) => c.into_inner().len() as i32,
+        Err(_) => -1,
+    }
+}

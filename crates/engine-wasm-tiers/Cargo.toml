@@ -10,10 +10,12 @@ crate-type = ["cdylib"]
 [features]
 default = ["tier3_full"]
 nogate = []
+xlsx = ["dep:engine-xlsx"]
 tier0_calc = ["engine-core/tier0_calc"]
 tier1_table = ["engine-core/tier1_table"]
 tier2_finance = ["engine-core/tier2_finance"]
 tier3_full = ["engine-core/tier3_full"]
 
 [dependencies]
+engine-xlsx = { path = "../engine-xlsx", optional = true }
 engine-core = { path = "../engine-core", default-features = false }
