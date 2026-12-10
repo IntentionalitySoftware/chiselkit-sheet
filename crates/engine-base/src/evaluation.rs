@@ -774,6 +774,18 @@ impl<'a> Model<'a> {
                 None => Found::Constant(self.get_cell_value(cell, cell_reference)),
             },
         };
+        #[cfg(feature = "chiselkit")]
+        match &found {
+            Found::Formula(_) => {
+                crate::chisel::note_read(&mut self.evaluation, key(cell_reference), false)
+            }
+            Found::Spill(a) => crate::chisel::note_read(
+                &mut self.evaluation,
+                (cell_reference.sheet, a.0, a.1),
+                true,
+            ),
+            _ => {}
+        }
         match found {
             Found::Nothing => {
                 self.record_seen(cell_reference, Seen::Empty);
@@ -862,6 +874,12 @@ impl<'a> Model<'a> {
         let key = key(cell_reference);
         match self.evaluation.cells.get(&key) {
             Some(CellState::Evaluating) => {
+                #[cfg(feature = "chiselkit")]
+                if self.evaluation.chisel.speculating {
+                    self.evaluation.chisel.speculation_failed();
+                    self.evaluation.restart = Some(Restart::StaleCells(cell_reference, Vec::new()));
+                    return CalcResult::EmptyCell;
+                }
                 self.mark_cycle(cell_reference);
                 return circular_reference(cell_reference);
             }
@@ -870,6 +888,7 @@ impl<'a> Model<'a> {
         }
         #[cfg(feature = "chiselkit")]
         if self.evaluation.chisel.outside_frontier(&key) {
+            self.chisel_read_outside(cell_reference);
             return self.stored_value(cell_reference);
         }
         self.evaluation.cells.insert(key, CellState::Evaluating);
@@ -960,9 +979,7 @@ impl<'a> Model<'a> {
             circular_reference(cell_reference)
         } else {
             #[cfg(feature = "chiselkit")]
-            {
-                self.evaluation.chisel.formulas_run += 1;
-            }
+            self.evaluation.chisel.begin_run(key);
             self.compute_formula(cell_reference, cell.f)
         };
         self.evaluation.depth -= 1;

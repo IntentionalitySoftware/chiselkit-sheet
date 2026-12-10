@@ -19,6 +19,8 @@ impl<'a> Model<'a> {
         call_args: &[Node],
         cell: CellReferenceIndex,
     ) -> CalcResult {
+        #[cfg(feature = "chiselkit")]
+        let chisel_id = crate::chisel::lambda_id(&lambda_result);
         let (parameters, body) = match lambda_result {
             CalcResult::Lambda(id) => match self.lambdas.get(&id) {
                 Some(l) => l.clone(),
@@ -59,6 +61,8 @@ impl<'a> Model<'a> {
             self.variable_stack.insert(*raw_id, val);
         }
 
+        #[cfg(feature = "chiselkit")]
+        let _body = crate::chisel::enter_lambda(self, chisel_id, &patched_body);
         let result = self.evaluate_node_in_context(&patched_body, cell);
 
         for raw_id in bound_ids {
@@ -76,6 +80,8 @@ impl<'a> Model<'a> {
         values: Vec<CalcResult>,
         cell: CellReferenceIndex,
     ) -> CalcResult {
+        #[cfg(feature = "chiselkit")]
+        let chisel_id = crate::chisel::lambda_id(&lambda_result);
         let (parameters, body) = match lambda_result {
             CalcResult::Lambda(id) => match self.lambdas.get(&id) {
                 Some(l) => l.clone(),
@@ -113,6 +119,8 @@ impl<'a> Model<'a> {
             self.variable_stack.insert(*raw_id, val);
         }
 
+        #[cfg(feature = "chiselkit")]
+        let _body = crate::chisel::enter_lambda(self, chisel_id, &patched_body);
         let result = self.evaluate_node_in_context(&patched_body, cell);
 
         for raw_id in bound_ids {

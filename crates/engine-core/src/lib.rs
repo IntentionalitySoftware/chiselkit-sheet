@@ -12,8 +12,9 @@ mod journal;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use engine_base::chisel::PassPlan;
 use engine_base::{cell::CellValue as RawValue, mock_time, types::CellType, Model};
-use graph::{Footprint, Graph, Key};
+use graph::{Footprint, Graph, Key, Plan, Spill};
 
 pub use journal::{formula_hash, CellChange, Edit, MutationDiff, RecalcStats, RowDelta};
 
@@ -113,8 +114,11 @@ impl Workbook {
             .last()
             .map_or(0, |w| w.sheet_id);
         self.ids.push(id);
-        self.refresh_sheet_dependents();
-        self.refresh_footprints(None);
+        let all: Vec<Key> = self.graph.formulas().copied().collect();
+        self.refresh_sheet_dependents(all);
+        self.absorb_reads();
+        self.refresh_footprints();
+        self.refresh_circular();
         Ok(())
     }
 
@@ -134,7 +138,9 @@ impl Workbook {
     pub fn evaluate(&mut self) -> Result<(), String> {
         self.model.chisel_set_seed(None);
         self.model.evaluate();
-        self.refresh_footprints(None);
+        self.absorb_reads();
+        self.refresh_footprints();
+        self.refresh_circular();
         self.clock = None;
         self.seed = None;
         Ok(())
@@ -206,21 +212,21 @@ impl Workbook {
         for op in &ops {
             match op {
                 Edit::AddSheet { sheet_id, name } => {
-                    // IronCalc evaluates the workbook when a sheet is added.
-                    // Only a dynamic array can carry anything of that over to
-                    // the final evaluation (which spill came first), so the
-                    // edits so far are evaluated first if they reach one.
-                    if !recalc.edited.is_empty() || !recalc.resheeted.is_empty() {
-                        let cone = self
-                            .graph
-                            .cone(&recalc.edited, &self.forced(&recalc, clock_ms, seed));
-                        if cone.order.iter().any(|k| self.graph.anchors.contains(k)) {
-                            self.step(&mut recalc, clock_ms, seed);
-                        }
-                    }
-                    self.model.chisel_append_sheet(name, *sheet_id)?;
+                    // IronCalc evaluates the workbook once the sheet is
+                    // added. Only a dynamic array carries anything of that
+                    // evaluation over to the final one (which spill came
+                    // first, and the anchor order), so what is pending is
+                    // evaluated now if it reaches an anchor.
+                    let reparsed = self.model.chisel_append_sheet(name, *sheet_id)?;
                     self.ids.push(*sheet_id);
-                    recalc.resheeted.extend(self.refresh_sheet_dependents());
+                    recalc
+                        .resheeted
+                        .extend(self.refresh_sheet_dependents(reparsed));
+                    let forced = self.forced(&recalc, clock_ms, seed);
+                    let plan = self.graph.plan(&recalc.edited, &forced);
+                    if !plan.anchors.is_empty() {
+                        self.run_step(&mut recalc, plan, clock_ms, seed);
+                    }
                 }
                 Edit::Set {
                     sheet_id,
@@ -305,16 +311,20 @@ impl Workbook {
         } else {
             self.inputs.insert(key, input.to_string());
         }
+        self.model.chisel_forget_reads(sheet, row, column);
         let deps = self.model.chisel_formula_deps(sheet, row, column);
         self.graph.set(key, deps);
         Ok(())
     }
 
-    /// Formulas that read the list of sheets are parsed again when a sheet
-    /// is added; their precedents are read again too.
-    /// Returns those formulas.
-    fn refresh_sheet_dependents(&mut self) -> Vec<Key> {
-        let keys: Vec<Key> = self.graph.sheets.iter().copied().collect();
+    /// Formulas are parsed again when a sheet is added: those that read the
+    /// list of sheets, and those in `reparsed` whose parsed formula changed,
+    /// have their precedents read again. Returns those formulas.
+    fn refresh_sheet_dependents(&mut self, reparsed: Vec<Key>) -> Vec<Key> {
+        let mut keys: Vec<Key> = self.graph.sheets.iter().copied().collect();
+        keys.extend(reparsed);
+        keys.sort_unstable();
+        keys.dedup();
         for key in &keys {
             let deps = self.model.chisel_formula_deps(key.0, key.1, key.2);
             self.graph.set(*key, deps);
@@ -322,11 +332,11 @@ impl Workbook {
         keys
     }
 
-    /// Formulas that change without an edit: those that read cells no
-    /// formula names, and those that read the clock, the seed or the sheet
-    /// list when it changed.
+    /// Formulas that change without an edit: those that read the clock, the
+    /// seed or the sheet list when it changed, and circular anchors that the
+    /// next evaluation would find blocked.
     fn forced(&self, recalc: &Recalc, clock_ms: i64, seed: u64) -> BTreeSet<Key> {
-        let mut forced: BTreeSet<Key> = self.graph.dynamic.clone();
+        let mut forced: BTreeSet<Key> = self.graph.unsettled.clone();
         if self.clock != Some(clock_ms) {
             forced.extend(self.graph.clock.iter().copied());
         }
@@ -359,51 +369,65 @@ impl Workbook {
             .unwrap_or(CellValue::Blank)
     }
 
-    /// Evaluates what changed since the last step: the cone of the edits in
-    /// a partial pass, or the whole workbook if a dynamic array changes shape.
+    /// Evaluates what changed since the last step.
     fn step(&mut self, recalc: &mut Recalc, clock_ms: i64, seed: u64) {
         let forced = self.forced(recalc, clock_ms, seed);
-        let cone = self.graph.cone(&recalc.edited, &forced);
-        let mut scope = cone.order.clone();
-        scope.extend(recalc.edited.iter().copied());
+        let plan = self.graph.plan(&recalc.edited, &forced);
+        self.run_step(recalc, plan, clock_ms, seed);
+    }
+
+    /// Evaluates `plan` in a partial pass or, if a dynamic array changes
+    /// shape or the pass needs the rest of the workbook, the whole workbook.
+    fn run_step(&mut self, recalc: &mut Recalc, plan: Plan, clock_ms: i64, seed: u64) {
+        // Anchors overwritten by something else: their footprint led the
+        // plan to what read their area; it is gone now.
+        for key in &recalc.edited {
+            if !self.graph.anchors.contains(key) && self.graph.footprint(key).is_some() {
+                self.graph.set_footprint(*key, None);
+            }
+        }
         recalc.edited.clear();
         recalc.resheeted.clear();
-        for key in &cone.order {
+        self.graph.clear_left_cycles();
+        for key in &plan.members {
             self.capture(*key, &mut recalc.before);
         }
-        recalc.touched.extend(cone.order.iter().copied());
-        let anchors: Vec<Key> = self.graph.anchors.iter().copied().collect();
-        self.model.chisel_sync_anchor_order(&anchors);
-        let cone_anchors: Vec<Key> = cone
-            .order
-            .iter()
-            .filter(|k| self.graph.anchors.contains(*k))
-            .copied()
-            .collect();
-        let snapshot = self.model.chisel_snapshot_spills(&cone_anchors);
-        self.model.chisel_take_wanted();
-        let completed = self.model.chisel_evaluate_cells(&cone.order);
-        let wanted: Tried = self.model.chisel_take_wanted().into_iter().collect();
-        let reshaped = cone_anchors
-            .iter()
-            .any(|a| shape(self.graph.footprint(a)) != shape(self.footprint_now(*a, &wanted)));
-        if completed && !reshaped {
-            self.refresh_footprints(Some((&scope, &wanted)));
-        } else {
-            self.model.chisel_restore_spills(&snapshot);
-            let all: Vec<Key> = self.graph.formulas().copied().collect();
-            for key in all {
-                self.capture(key, &mut recalc.before);
-            }
-            recalc.touched.extend(self.graph.formulas().copied());
-            self.model.chisel_take_wanted();
-            self.model.evaluate();
-            self.refresh_footprints(None);
-            recalc.fallback = true;
+        recalc.touched.extend(plan.members.iter().copied());
+        if self.graph.take_anchors_changed() {
+            let anchors: Vec<Key> = self.graph.anchors.iter().copied().collect();
+            self.model.chisel_sync_anchor_order(&anchors);
         }
-        for (anchor, footprint) in self.graph.footprints() {
-            if recalc.fallback || cone_anchors.contains(anchor) {
-                for cell in footprint.spilled(*anchor) {
+        let snapshot = self.model.chisel_snapshot(&plan.members);
+        self.model.chisel_take_wanted();
+        let pass = PassPlan {
+            circular: if plan.anchors.is_empty() {
+                Vec::new()
+            } else {
+                self.graph.circular_areas()
+            },
+            anchors: plan.anchors,
+            ordered: plan.ordered,
+            natural: plan.natural,
+        };
+        let completed = self.model.chisel_partial_pass(&pass);
+        let wanted: Tried = self.model.chisel_take_wanted().into_iter().collect();
+        let footprints: Vec<(Key, Option<Footprint>)> = pass
+            .anchors
+            .iter()
+            .map(|a| (*a, self.footprint_now(*a, &wanted)))
+            .collect();
+        let reshaped = footprints
+            .iter()
+            .any(|(a, f)| self.graph.footprint(a) != *f);
+        if completed && !reshaped {
+            self.absorb_reads();
+            for key in &plan.members {
+                let circular = self.value(*key) == CellValue::Error("#CIRC!".into());
+                self.graph.set_circular_value(*key, circular);
+            }
+            for (anchor, footprint) in footprints {
+                self.graph.set_footprint(anchor, footprint);
+                for cell in footprint.map(|f| f.spilled(anchor)).unwrap_or_default() {
                     // Cells newly spilled over were empty before the batch:
                     // only an empty cell, or one this batch cleared (and
                     // captured), can take a spilled value.
@@ -411,6 +435,26 @@ impl Workbook {
                     recalc.touched.insert(cell);
                 }
             }
+            self.settle(&pass.anchors);
+        } else {
+            self.model.chisel_restore(&snapshot);
+            self.model.chisel_take_reads();
+            let all: Vec<Key> = self.graph.formulas().copied().collect();
+            for key in &all {
+                self.capture(*key, &mut recalc.before);
+            }
+            recalc.touched.extend(all);
+            self.model.evaluate();
+            self.absorb_reads();
+            self.refresh_footprints();
+            self.refresh_circular();
+            for (anchor, footprint) in self.graph.footprints() {
+                for cell in footprint.spilled(*anchor) {
+                    recalc.before.entry(cell).or_insert(CellValue::Blank);
+                    recalc.touched.insert(cell);
+                }
+            }
+            recalc.fallback = true;
         }
         // Former anchors overwritten by this batch: their old cells moved.
         recalc.touched.extend(recalc.before.keys().copied());
@@ -418,47 +462,72 @@ impl Workbook {
         self.seed = Some(seed);
     }
 
-    /// What the anchor at `anchor` covers as the model stands.
+    /// Records which formulas evaluated to `#CIRC!`.
+    fn refresh_circular(&mut self) {
+        let all: Vec<Key> = self.graph.formulas().copied().collect();
+        for key in all {
+            let circular = self.value(key) == CellValue::Error("#CIRC!".into());
+            self.graph.set_circular_value(key, circular);
+        }
+    }
+
+    /// Puts what the formulas read when they last ran into the graph.
+    fn absorb_reads(&mut self) {
+        let reads = self.model.chisel_take_reads();
+        let mut resolved = reads.resolved;
+        for (key, formulas) in reads.formulas {
+            let areas = resolved.remove(&key).unwrap_or_default();
+            self.graph.set_reads(key, formulas, areas);
+        }
+    }
+
+    /// What the anchor at `anchor` covers as the model stands, given the
+    /// areas anchors tried to spill over in the last evaluation.
     fn footprint_now(&self, anchor: Key, tried: &Tried) -> Option<Footprint> {
         let area = self.model.chisel_spill_area(anchor.0, anchor.1, anchor.2)?;
+        if area != (1, 1) {
+            return Some(Footprint {
+                area,
+                spill: Spill::Spilled,
+            });
+        }
         // An array that could not spill (blocked, or circular because its
         // inputs read its own area) depends on every cell of the area it
-        // wanted and writes none of them.
-        if let Some(wanted) = tried.get(&anchor) {
-            if let CellValue::Error(code) = self.value(anchor) {
-                if code == "#SPILL!" || code == "#CIRC!" {
-                    return Some(Footprint {
-                        area: *wanted,
-                        blocked: true,
-                    });
-                }
-            }
+        // wanted and writes none of them. An array that did spill can still
+        // hold an error in its first cell.
+        let wanted = tried.get(&anchor).copied().or_else(|| {
+            self.graph
+                .footprint(&anchor)
+                .filter(|f| f.spill != Spill::Spilled)
+                .map(|f| f.area)
+        })?;
+        if wanted == (1, 1) {
+            return None;
         }
-        (area != (1, 1)).then_some(Footprint {
-            area,
-            blocked: false,
+        let spill = match self.value(anchor) {
+            CellValue::Error(code) if code == "#SPILL!" => Spill::Blocked,
+            CellValue::Error(code) if code == "#CIRC!" => Spill::Circular,
+            _ => return None,
+        };
+        Some(Footprint {
+            area: wanted,
+            spill,
         })
     }
 
-    /// Reads back the footprints of the anchors in `scope` after an
-    /// evaluation, given the areas they tried to spill over, or of every
-    /// anchor when `None`.
-    fn refresh_footprints(&mut self, scope: Option<(&[Key], &Tried)>) {
-        let taken;
-        let (keys, tried): (Vec<Key>, &Tried) = match scope {
-            Some((keys, tried)) => (keys.to_vec(), tried),
-            None => {
-                taken = self.model.chisel_take_wanted().into_iter().collect();
-                let mut keys: Vec<Key> = self.graph.anchors.iter().copied().collect();
-                keys.extend(self.graph.footprints().map(|(k, _)| *k));
-                (keys, &taken)
-            }
-        };
+    /// Reads back the footprints of every anchor after a whole-workbook
+    /// evaluation.
+    fn refresh_footprints(&mut self) {
+        let tried: Tried = self.model.chisel_take_wanted().into_iter().collect();
+        let mut keys: Vec<Key> = self.graph.anchors.iter().copied().collect();
+        keys.extend(self.graph.footprints().map(|(k, _)| *k));
+        keys.sort_unstable();
+        keys.dedup();
         let updates: Vec<(Key, Option<Footprint>)> = keys
             .into_iter()
             .map(|k| {
                 let footprint = if self.graph.anchors.contains(&k) {
-                    self.footprint_now(k, tried)
+                    self.footprint_now(k, &tried)
                 } else {
                     None
                 };
@@ -467,6 +536,29 @@ impl Workbook {
             .collect();
         for (key, footprint) in updates {
             self.graph.set_footprint(key, footprint);
+        }
+        let circular: Vec<Key> = self.graph.circular().copied().collect();
+        self.graph.unsettled.clear();
+        self.settle(&circular);
+    }
+
+    /// A circular anchor marked before another array spilled into its area
+    /// is not where `evaluate()` leaves it: the next evaluation finds it
+    /// blocked. Such anchors are run by the next batch.
+    fn settle(&mut self, anchors: &[Key]) {
+        for anchor in anchors {
+            let unsettled = match self.graph.footprint(anchor) {
+                Some(f) if f.spill == Spill::Circular => f
+                    .area_cells(*anchor)
+                    .into_iter()
+                    .any(|(sheet, row, column)| self.model.chisel_occupied(sheet, row, column)),
+                _ => false,
+            };
+            if unsettled {
+                self.graph.unsettled.insert(*anchor);
+            } else {
+                self.graph.unsettled.remove(anchor);
+            }
         }
     }
 
@@ -517,12 +609,6 @@ impl Workbook {
             },
         }
     }
-}
-
-/// What of a footprint decides which cells hold values: whether the anchor
-/// is blocked and, if it is not, the area it spills over.
-fn shape(footprint: Option<Footprint>) -> Option<(bool, (i32, i32))> {
-    footprint.map(|f| (f.blocked, if f.blocked { (0, 0) } else { f.area }))
 }
 
 #[cfg(test)]
@@ -587,5 +673,174 @@ mod tests {
         assert_eq!(value(&wb, 0, 2, 1), CellValue::Number(7.0));
         assert_eq!(value(&wb, 0, 2, 3), CellValue::Number(2.0));
         assert_eq!(value(&wb, 0, 3, 3), CellValue::Blank);
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    fn set(row: i32, col: i32, input: &str) -> Edit {
+        Edit::Set {
+            sheet_id: 1,
+            row,
+            col,
+            input: input.to_string(),
+        }
+    }
+
+    fn apply(wb: &mut Workbook, ops: Vec<Edit>) -> RecalcStats {
+        wb.apply_batch(ops, 0, 0).unwrap().0.stats
+    }
+
+    fn value(wb: &Workbook, row: i32, col: i32) -> CellValue {
+        wb.cell_value(0, row, col).unwrap()
+    }
+
+    fn circ() -> CellValue {
+        CellValue::Error("#CIRC!".into())
+    }
+
+    #[test]
+    fn cycle_is_entered_where_evaluate_enters_it() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, "=D1"),
+                set(1, 2, "4"),
+                set(1, 3, "=ISERROR(B1)"),
+                set(1, 4, "=B1+C1"),
+            ],
+        );
+        let stats = apply(&mut wb, vec![set(1, 2, "=D1")]);
+        assert_eq!(value(&wb, 1, 1), circ());
+        assert_eq!(value(&wb, 1, 2), circ());
+        assert_eq!(value(&wb, 1, 3), CellValue::Boolean(true));
+        assert_eq!(value(&wb, 1, 4), circ());
+        assert_eq!(stats.cells_evaluated, 4);
+    }
+
+    #[test]
+    fn inactive_back_edge_runs_each_formula_once() {
+        let mut wb = Workbook::new().unwrap();
+        let mut chain: Vec<Edit> = (1..65)
+            .map(|r| set(r, 1, &format!("=A{}+1", r + 1)))
+            .collect();
+        chain.push(set(65, 1, "=IF(FALSE,A1,0)+B1"));
+        apply(&mut wb, chain);
+        let stats = apply(&mut wb, vec![set(1, 2, "1")]);
+        assert_eq!(value(&wb, 1, 1), CellValue::Number(65.0));
+        assert_eq!(stats.cells_evaluated, 65);
+    }
+
+    #[test]
+    fn retargeted_indirect_forgets_its_old_target() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, "B1"),
+                set(1, 2, "2"),
+                set(1, 3, "3"),
+                set(1, 4, "=INDIRECT(A1)"),
+                set(1, 5, "=D1+1"),
+            ],
+        );
+        assert_eq!(apply(&mut wb, vec![set(1, 1, "C1")]).cells_evaluated, 2);
+        assert_eq!(apply(&mut wb, vec![set(1, 2, "9")]).cells_evaluated, 0);
+        assert_eq!(apply(&mut wb, vec![set(1, 3, "8")]).cells_evaluated, 2);
+        assert_eq!(value(&wb, 1, 5), CellValue::Number(9.0));
+    }
+
+    #[test]
+    fn unrelated_edit_runs_no_offset_or_range_reader() {
+        let mut wb = Workbook::new().unwrap();
+        let mut ops = Vec::new();
+        for r in 1..4 {
+            ops.push(set(r, 1, "1"));
+            ops.push(set(r, 2, &r.to_string()));
+            ops.push(set(r, 3, &(10 * r).to_string()));
+            ops.push(set(
+                r,
+                4,
+                &format!("=SUM(OFFSET(B{r},0,A{r}))+SUM(B{r}:(C{r}))"),
+            ));
+        }
+        apply(&mut wb, ops);
+        assert_eq!(apply(&mut wb, vec![set(4, 5, "7")]).cells_evaluated, 0);
+        assert_eq!(apply(&mut wb, vec![set(2, 3, "5")]).cells_evaluated, 1);
+        assert_eq!(value(&wb, 2, 4), CellValue::Number(12.0));
+    }
+
+    #[test]
+    fn rand_in_a_lambda_keeps_its_authored_site() {
+        let mut wb = Workbook::new().unwrap();
+        wb.apply_batch(
+            vec![
+                set(1, 2, "1"),
+                set(1, 1, "=LAMBDA(x,IF(x,RAND(),RAND()))(B1)"),
+            ],
+            0,
+            31,
+        )
+        .unwrap();
+        let expected = engine_base::chisel::keyed_random(31, &[1, 1, 1, 0]);
+        assert_eq!(value(&wb, 1, 1), CellValue::Number(expected));
+        wb.apply_batch(vec![set(1, 2, "0")], 0, 31).unwrap();
+        let expected = engine_base::chisel::keyed_random(31, &[1, 1, 1, 1]);
+        assert_eq!(value(&wb, 1, 1), CellValue::Number(expected));
+    }
+
+    #[test]
+    fn circular_anchor_settles_once_its_area_is_taken() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 2, "=SEQUENCE(2,1,B2+5)"),
+                set(2, 1, "=SEQUENCE(1,2,90)"),
+            ],
+        );
+        assert_eq!(value(&wb, 1, 2), circ());
+        assert_eq!(value(&wb, 2, 2), CellValue::Number(91.0));
+        apply(&mut wb, vec![set(5, 5, "8")]);
+        assert_eq!(value(&wb, 1, 2), CellValue::Error("#SPILL!".into()));
+    }
+
+    #[test]
+    fn blocked_rewrite_learns_the_anchor_order() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 2, "=SEQUENCE(1,2)"),
+                set(1, 3, "=SEQUENCE(1+F4)"),
+                set(2, 1, "=IF(C2=0,SEQUENCE(1,3),0)"),
+            ],
+        );
+        apply(&mut wb, vec![set(1, 2, "=SEQUENCE(1,2,C2)")]);
+        let stats = apply(&mut wb, vec![set(4, 6, "1")]);
+        assert!(stats.full_recalc_fallback);
+        assert_eq!(value(&wb, 1, 2), CellValue::Error("#SPILL!".into()));
+        assert_eq!(value(&wb, 2, 1), circ());
+        assert_eq!(value(&wb, 2, 3), CellValue::Number(2.0));
+    }
+
+    #[test]
+    fn stable_circular_footprint_needs_no_full_pass() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 4, "1"),
+                set(1, 1, "=SEQUENCE(2,1,IF(D1>0,10,A2+D1))"),
+            ],
+        );
+        apply(&mut wb, vec![set(1, 4, "0")]);
+        let stats = apply(&mut wb, vec![set(1, 4, "-1")]);
+        assert!(!stats.full_recalc_fallback);
+        assert_eq!(stats.cells_evaluated, 1);
+        assert_eq!(value(&wb, 1, 1), circ());
     }
 }

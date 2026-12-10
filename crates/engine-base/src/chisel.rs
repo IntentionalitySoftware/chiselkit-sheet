@@ -4,20 +4,22 @@
 //! upstream does not offer, without changing how anything evaluates when the
 //! feature is off:
 //!
-//! * the static precedents of a formula cell, read from its parsed formula;
-//! * a *partial pass*: the ordinary pass machinery of `evaluation.rs`, run
-//!   over a given list of cells (the frontier) while every other formula is
-//!   taken as already evaluated in this pass;
+//! * the static precedents of a formula cell, read from its parsed formula,
+//!   and the references it resolved and the formulas it read when it last ran;
+//! * a *partial pass*: `evaluate()` restricted to a set of cells (the
+//!   frontier), every other formula being taken as evaluated, with the same
+//!   order of roots, the same restarts and the same marking of cycles;
 //! * a count of the formulas actually run, taken where a formula runs;
 //! * the area a dynamic array tried to spill over, also when it could not;
 //! * appending a sheet without evaluating the workbook;
-//! * host-keyed randomness for `RAND`, `RANDBETWEEN` and `RANDARRAY`.
+//! * host-keyed randomness for `RAND`, `RANDBETWEEN` and `RANDARRAY`, keyed by
+//!   the call site as authored, also inside a `LAMBDA` body.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::calc_result::CalcResult;
-use crate::evaluation::{CellKey, CellState, FormulaCell, KeyBuild};
+use crate::evaluation::{CellKey, CellState, Evaluation, FormulaCell, KeyBuild, Restart};
 use crate::expressions::parser::Node;
 use crate::expressions::types::CellReferenceIndex;
 use crate::functions::Function;
@@ -42,6 +44,44 @@ pub(crate) struct Hooks {
     pub(crate) seed: Option<u64>,
     /// When set, appending a sheet does not evaluate the workbook.
     pub(crate) defer_evaluation: bool,
+    /// For every formula that ran, the formula cells and anchors its last run
+    /// read, in order, each with whether it was a spill cell of the anchor.
+    reads: HashMap<CellKey, Vec<(CellKey, bool)>, KeyBuild>,
+    /// For every formula run since the last `chisel_take_reads`, the areas
+    /// its last run resolved with INDIRECT, OFFSET or a `:` between
+    /// expressions.
+    resolved: HashMap<CellKey, Vec<Area>, KeyBuild>,
+    /// The formulas run since the last `chisel_take_reads`.
+    ran: Vec<CellKey>,
+    /// Formulas outside the frontier whose run `evaluate()` would have made
+    /// by now in this pass (see `chisel_read_outside`).
+    walked: HashSet<CellKey, KeyBuild>,
+    /// While the anchors of a partial pass run: the place in the anchor order
+    /// of the anchor whose turn it is. Anchors outside the frontier placed
+    /// before it have run in the pass `evaluate()` would make; the others
+    /// have not. `None` once every anchor has had its turn.
+    turn: Option<usize>,
+    /// The place of every anchor in the anchor order, during the anchors'
+    /// turns of a partial pass.
+    rank: HashMap<CellKey, usize, KeyBuild>,
+    /// Anchors outside the frontier that had their turn early in this pass,
+    /// because a formula read them.
+    visited: HashSet<CellKey, KeyBuild>,
+    /// Anchors outside the frontier that were circular after the last
+    /// evaluation, with the area they wanted.
+    circular_outside: HashMap<CellKey, (i32, i32), KeyBuild>,
+    /// Of those, the ones found circular again in this pass.
+    marked_outside: Vec<CellKey>,
+    /// Set when the pass found something it cannot reproduce without the
+    /// other formulas: the caller evaluates the whole workbook instead.
+    abort: bool,
+    /// While the formulas after the anchors run in dependency order: a read
+    /// that closes a cycle abandons that order (see `chisel_partial_pass`).
+    pub(crate) speculating: bool,
+    speculation_failed: bool,
+    /// For each lambda made in this pass, the call site of each random
+    /// function in its body, as `(family, site)`, left to right.
+    lambda_sites: HashMap<usize, Vec<(u8, u64)>>,
 }
 
 impl Hooks {
@@ -50,10 +90,70 @@ impl Hooks {
         matches!(&self.frontier, Some(frontier) if !frontier.contains(key))
     }
 
-    /// The state of a cell outside the frontier of a partial pass: evaluated.
+    /// The state of an anchor outside the frontier of a partial pass: it has
+    /// run if `evaluate()` would have run it by now.
     #[inline]
     pub(crate) fn assumed_state(&self, key: &CellKey) -> Option<CellState> {
-        self.outside_frontier(key).then_some(CellState::Evaluated)
+        if !self.outside_frontier(key) {
+            return None;
+        }
+        let ran = match self.turn {
+            None => true,
+            Some(turn) => {
+                self.visited.contains(key) || self.rank.get(key).is_none_or(|rank| *rank < turn)
+            }
+        };
+        ran.then_some(CellState::Evaluated)
+    }
+
+    /// Counts a run of the formula at `key` and forgets what it read before.
+    #[inline]
+    pub(crate) fn begin_run(&mut self, key: CellKey) {
+        self.formulas_run += 1;
+        self.reads.insert(key, Vec::new());
+        self.resolved.insert(key, Vec::new());
+        self.ran.push(key);
+    }
+
+    /// A read closed a cycle while formulas ran in dependency order: that
+    /// order is abandoned (see `chisel_partial_pass`).
+    pub(crate) fn speculation_failed(&mut self) {
+        self.speculation_failed = true;
+    }
+}
+
+/// Puts on record that the formula running now read the formula or anchor
+/// at `target`, or, if `spill`, a spill cell of the anchor at `target`.
+#[inline]
+pub(crate) fn note_read(evaluation: &mut Evaluation, target: CellKey, spill: bool) {
+    if let Some(reader) = evaluation.stack.last() {
+        let reader = (reader.sheet, reader.row, reader.column);
+        if let Some(list) = evaluation.chisel.reads.get_mut(&reader) {
+            if list.last() != Some(&(target, spill)) {
+                list.push((target, spill));
+            }
+        }
+    }
+}
+
+/// Puts on record that the formula running now resolved a reference to the
+/// area from `left` to `right`.
+pub(crate) fn note_range(
+    evaluation: &mut Evaluation,
+    left: CellReferenceIndex,
+    right: CellReferenceIndex,
+) {
+    if let Some(reader) = evaluation.stack.last() {
+        let reader = (reader.sheet, reader.row, reader.column);
+        if let Some(list) = evaluation.chisel.resolved.get_mut(&reader) {
+            list.push((
+                left.sheet,
+                left.row.min(right.row),
+                left.column.min(right.column),
+                left.row.max(right.row),
+                left.column.max(right.column),
+            ));
+        }
     }
 }
 
@@ -78,19 +178,44 @@ pub struct FormulaDeps {
     /// Calls RAND, RANDBETWEEN or RANDARRAY.
     pub random: bool,
     /// Reads cells that cannot be known from the formula alone (INDIRECT,
-    /// OFFSET, a range built by `:` from expressions, names, tables).
+    /// OFFSET, a range built by `:` from expressions). What it resolved is
+    /// recorded when it runs (`chisel_take_reads`).
     pub dynamic: bool,
     /// Depends on the list of sheets: a reference to a sheet that does not
-    /// exist, SHEET or SHEETS.
+    /// exist, INDIRECT, SHEET or SHEETS.
     pub sheets: bool,
     /// The cell is the anchor of a dynamic array.
     pub anchor: bool,
 }
 
-/// The anchors and spill cells a partial pass may change, as they were.
+/// What the formulas run since the last call read (`chisel_take_reads`).
+#[derive(Default)]
+pub struct Reads {
+    /// The formula cells and anchors each formula's last run read.
+    pub formulas: HashMap<Position, Vec<Position>>,
+    /// The areas each formula's last run resolved dynamically.
+    pub resolved: HashMap<Position, Vec<Area>>,
+}
+
+/// The cells of a partial pass, as they were before it.
 pub struct SpillSnapshot {
     anchor_order: Vec<CellReferenceIndex>,
     cells: Vec<(CellReferenceIndex, Vec<Saved>)>,
+}
+
+/// The cells a partial pass evaluates, and how.
+#[derive(Default)]
+pub struct PassPlan {
+    /// The dynamic anchors to evaluate. They run first, in the anchor order.
+    pub anchors: Vec<Position>,
+    /// Other formulas, in dependency order; none of them is expected to be on
+    /// a cycle.
+    pub ordered: Vec<Position>,
+    /// Other formulas, on a cycle or downstream of one, in natural order.
+    pub natural: Vec<Position>,
+    /// Anchors outside the plan that were circular after the last evaluation,
+    /// with the area they wanted. Consulted only when `anchors` is not empty.
+    pub circular: Vec<(Position, (i32, i32))>,
 }
 
 fn place(value: i32, absolute: bool, base: i32) -> i32 {
@@ -156,7 +281,7 @@ fn walk(node: &Node, at: (i32, i32), deps: &mut FormulaDeps) {
             match kind {
                 Function::Now | Function::Today => deps.clock = true,
                 Function::Rand | Function::Randbetween | Function::Randarray => deps.random = true,
-                Function::Sheet | Function::Sheets => deps.sheets = true,
+                Function::Sheet | Function::Sheets | Function::Indirect => deps.sheets = true,
                 _ => {}
             }
             if kind.returns_reference() {
@@ -169,16 +294,14 @@ fn walk(node: &Node, at: (i32, i32), deps: &mut FormulaDeps) {
             walk(lambda, at, deps);
             args.iter().for_each(|a| walk(a, at, deps));
         }
-        NamedFunctionKind { id, args, .. } => {
-            if id.is_none() {
-                deps.dynamic = true;
-            }
-            args.iter().for_each(|a| walk(a, at, deps));
-        }
-        DefinedNameKind { .. } | TableNameKind(_) => deps.dynamic = true,
+        NamedFunctionKind { args, .. } => args.iter().for_each(|a| walk(a, at, deps)),
         ImplicitIntersection { child, .. } | SpillRangeOperator { child } => walk(child, at, deps),
         UnaryKind { right, .. } => walk(right, at, deps),
-        BooleanKind(_)
+        // M2 offers no way to define a name or a table, so these evaluate to
+        // an error whatever the cells hold.
+        DefinedNameKind { .. }
+        | TableNameKind(_)
+        | BooleanKind(_)
         | NumberKind(_)
         | StringKind(_)
         | ArrayKind(_)
@@ -189,15 +312,25 @@ fn walk(node: &Node, at: (i32, i32), deps: &mut FormulaDeps) {
     }
 }
 
-/// The `Function` nodes of `kind` in `node`, left to right as written.
-fn call_sites<'n>(node: &'n Node, kind: &Function, found: &mut Vec<&'n Function>) {
+/// The family of a random function: 0 RAND, 1 RANDBETWEEN, 2 RANDARRAY.
+fn family(kind: &Function) -> Option<u8> {
+    match kind {
+        Function::Rand => Some(0),
+        Function::Randbetween => Some(1),
+        Function::Randarray => Some(2),
+        _ => None,
+    }
+}
+
+/// The random function nodes in `node`, left to right as written.
+fn random_sites<'n>(node: &'n Node, found: &mut Vec<&'n Function>) {
     use Node::*;
     match node {
-        FunctionKind { kind: k, args } => {
-            if k == kind {
-                found.push(k);
+        FunctionKind { kind, args } => {
+            if family(kind).is_some() {
+                found.push(kind);
             }
-            args.iter().for_each(|a| call_sites(a, kind, found));
+            args.iter().for_each(|a| random_sites(a, found));
         }
         OpRangeKind { left, right }
         | OpIntersectKind { left, right }
@@ -206,22 +339,35 @@ fn call_sites<'n>(node: &'n Node, kind: &Function, found: &mut Vec<&'n Function>
         | OpProductKind { left, right, .. }
         | OpPowerKind { left, right }
         | CompareKind { left, right, .. } => {
-            call_sites(left, kind, found);
-            call_sites(right, kind, found);
+            random_sites(left, found);
+            random_sites(right, found);
         }
-        OpUnionKind(areas) => areas.iter().for_each(|a| call_sites(a, kind, found)),
-        LambdaDefKind { body, .. } => call_sites(body, kind, found),
+        OpUnionKind(areas) => areas.iter().for_each(|a| random_sites(a, found)),
+        LambdaDefKind { body, .. } => random_sites(body, found),
         LambdaCallKind { lambda, args } => {
-            call_sites(lambda, kind, found);
-            args.iter().for_each(|a| call_sites(a, kind, found));
+            random_sites(lambda, found);
+            args.iter().for_each(|a| random_sites(a, found));
         }
-        NamedFunctionKind { args, .. } => args.iter().for_each(|a| call_sites(a, kind, found)),
+        NamedFunctionKind { args, .. } => args.iter().for_each(|a| random_sites(a, found)),
         ImplicitIntersection { child, .. } | SpillRangeOperator { child } => {
-            call_sites(child, kind, found)
+            random_sites(child, found)
         }
-        UnaryKind { right, .. } => call_sites(right, kind, found),
+        UnaryKind { right, .. } => random_sites(right, found),
         _ => {}
     }
+}
+
+/// The site of the random function node `kind` among `sites`, the random
+/// function nodes of an authored formula: its family and its ordinal among
+/// the calls of the same family.
+fn authored_site(sites: &[&Function], kind: &Function) -> Option<(u8, u64)> {
+    let index = sites.iter().position(|site| std::ptr::eq(*site, kind))?;
+    let of = family(kind)?;
+    let ordinal = sites[..index]
+        .iter()
+        .filter(|site| family(site) == Some(of))
+        .count();
+    Some((of, ordinal as u64))
 }
 
 const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -248,9 +394,19 @@ struct Site {
     draws: u64,
 }
 
+/// A lambda body being run: the addresses of its random function nodes, left
+/// to right, and the authored site of each.
+struct Body {
+    nodes: Vec<usize>,
+    sites: Vec<(u8, u64)>,
+}
+
 thread_local! {
     /// The random call sites running, innermost last.
     static SITES: RefCell<Vec<Site>> = const { RefCell::new(Vec::new()) };
+    /// The lambda bodies running, innermost last. A lambda runs a copy of its
+    /// body, so a call site in it is found by its place in the copy.
+    static BODIES: RefCell<Vec<Body>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The next number of the innermost keyed call site, if one is running. The
@@ -269,22 +425,28 @@ pub(crate) fn host_random() -> Option<f64> {
     })
 }
 
-/// Runs a random function with a keyed site when the model has a host seed.
-/// `None` for every other function, or without a seed.
+/// Runs INDIRECT and OFFSET, putting on record what they resolved to, and a
+/// random function with a keyed site when the model has a host seed. `None`
+/// for every other function, or for a random one without a seed.
 pub(crate) fn host_function(
     model: &mut Model,
     kind: &Function,
     args: &[Node],
     cell: CellReferenceIndex,
 ) -> Option<CalcResult> {
-    let family: u64 = match kind {
-        Function::Rand => 0,
-        Function::Randbetween => 1,
-        Function::Randarray => 2,
-        _ => return None,
-    };
+    if kind.returns_reference() {
+        let result = match kind {
+            Function::Indirect => model.fn_indirect(args, cell),
+            _ => model.fn_offset(args, cell),
+        };
+        if let CalcResult::Range { left, right } = &result {
+            note_range(&mut model.evaluation, *left, *right);
+        }
+        return Some(result);
+    }
+    let family = family(kind)?;
     let seed = model.evaluation.chisel.seed?;
-    let site = model.call_site(kind, cell);
+    let (_, site) = model.call_site(kind, cell);
     let sheet_id = model
         .workbook
         .worksheets
@@ -294,7 +456,7 @@ pub(crate) fn host_function(
         .iter()
         .fold(seed, |x, word| mix(x, *word));
     if family != 0 {
-        state = mix(state, family << 32);
+        state = mix(state, (family as u64) << 32);
     }
     SITES.with(|sites| sites.borrow_mut().push(Site { state, draws: 0 }));
     let result = match family {
@@ -306,31 +468,197 @@ pub(crate) fn host_function(
     Some(result)
 }
 
+/// Remembers the authored call sites of the random functions in the body of
+/// the lambda `id`, made now from `body` in the formula of `cell`.
+pub(crate) fn lambda_defined(model: &mut Model, id: usize, body: &Node, cell: CellReferenceIndex) {
+    let mut nodes = Vec::new();
+    random_sites(body, &mut nodes);
+    if nodes.is_empty() {
+        model.evaluation.chisel.lambda_sites.remove(&id);
+        return;
+    }
+    let sites = nodes.iter().map(|k| model.call_site(k, cell)).collect();
+    model.evaluation.chisel.lambda_sites.insert(id, sites);
+}
+
+/// A lambda body running; dropping it ends the body.
+pub(crate) struct BodyScope;
+
+impl Drop for BodyScope {
+    fn drop(&mut self) {
+        BODIES.with(|bodies| bodies.borrow_mut().pop());
+    }
+}
+
+/// Starts running `body`, the copy of the body of lambda `id` about to run.
+pub(crate) fn enter_lambda(model: &Model, id: Option<usize>, body: &Node) -> Option<BodyScope> {
+    let sites = model.evaluation.chisel.lambda_sites.get(&id?)?.clone();
+    let mut found = Vec::new();
+    random_sites(body, &mut found);
+    let nodes = found
+        .iter()
+        .map(|k| *k as *const Function as usize)
+        .collect();
+    BODIES.with(|bodies| bodies.borrow_mut().push(Body { nodes, sites }));
+    Some(BodyScope)
+}
+
+/// The id of a lambda value, as `call_lambda` receives it.
+pub(crate) fn lambda_id(value: &CalcResult) -> Option<usize> {
+    match value {
+        CalcResult::Lambda(id) => Some(*id),
+        _ => None,
+    }
+}
+
 fn key(cell: CellReferenceIndex) -> CellKey {
     (cell.sheet, cell.row, cell.column)
 }
 
+fn reference((sheet, row, column): CellKey) -> CellReferenceIndex {
+    CellReferenceIndex { sheet, row, column }
+}
+
+/// The driver's memory of one partial evaluation, as `RestartLog` in
+/// `evaluation.rs` keeps it for `evaluate()`: the facts learned about the
+/// anchor order and the anchors marked circular.
+struct Log {
+    circular: Vec<CellKey>,
+    facts: Vec<(CellReferenceIndex, CellReferenceIndex)>,
+    restarts: u32,
+}
+
+impl Log {
+    fn record(
+        &mut self,
+        restart: &Restart,
+        order: &mut Vec<CellReferenceIndex>,
+    ) -> Vec<CellReferenceIndex> {
+        self.restarts += 1;
+        let (anchor, readers) = match restart {
+            Restart::StaleRead { anchor, reader } => (*anchor, vec![*reader]),
+            Restart::Conflict { anchor, readers } => (*anchor, readers.clone()),
+            Restart::SelfContradiction(anchor) => (*anchor, vec![]),
+            Restart::StaleCells(..) => return Vec::new(),
+        };
+        let mut newly_circular = Vec::new();
+        if let Restart::SelfContradiction(_) = restart {
+            self.mark(anchor, &mut newly_circular);
+        }
+        for reader in readers {
+            if self.circular.contains(&key(anchor)) {
+                break;
+            }
+            if self.circular.contains(&key(reader)) {
+                continue;
+            }
+            self.learn(anchor, reader, order, &mut newly_circular);
+        }
+        newly_circular
+    }
+
+    fn learn(
+        &mut self,
+        anchor: CellReferenceIndex,
+        reader: CellReferenceIndex,
+        order: &mut Vec<CellReferenceIndex>,
+        newly_circular: &mut Vec<CellReferenceIndex>,
+    ) {
+        if reader == anchor {
+            return;
+        }
+        let before_anchor = self.reachable(anchor, |a, r| (r, a));
+        if before_anchor.contains(&reader) {
+            let after_reader = self.reachable(reader, |a, r| (a, r));
+            for cell in before_anchor {
+                if after_reader.contains(&cell) {
+                    self.mark(cell, newly_circular);
+                }
+            }
+            return;
+        }
+        self.facts.push((anchor, reader));
+        let Some(reader_position) = order.iter().position(|c| *c == reader) else {
+            return;
+        };
+        let moved: Vec<CellReferenceIndex> = order[reader_position + 1..]
+            .iter()
+            .copied()
+            .filter(|cell| before_anchor.contains(cell))
+            .collect();
+        order.retain(|cell| !moved.contains(cell));
+        order.splice(reader_position..reader_position, moved);
+    }
+
+    fn mark(&mut self, cell: CellReferenceIndex, newly_circular: &mut Vec<CellReferenceIndex>) {
+        if self.circular.contains(&key(cell)) {
+            return;
+        }
+        self.circular.push(key(cell));
+        newly_circular.push(cell);
+        self.facts.retain(|(a, r)| *a != cell && *r != cell);
+    }
+
+    fn reachable(
+        &self,
+        start: CellReferenceIndex,
+        edge: fn(
+            CellReferenceIndex,
+            CellReferenceIndex,
+        ) -> (CellReferenceIndex, CellReferenceIndex),
+    ) -> Vec<CellReferenceIndex> {
+        let mut seen = vec![start];
+        let mut todo = vec![start];
+        while let Some(cell) = todo.pop() {
+            for (a, r) in &self.facts {
+                let (from, to) = edge(*a, *r);
+                if from == cell && !seen.contains(&to) {
+                    seen.push(to);
+                    todo.push(to);
+                }
+            }
+        }
+        seen
+    }
+}
+
+/// How one partial pass ended.
+enum PassEnd {
+    Completed,
+    Restart(Restart),
+    Abort,
+}
+
 impl Model<'_> {
-    /// The zero-based left-to-right ordinal of the call `kind` among the calls
-    /// of the same function in the formula of `cell`; `u64::MAX` when the call
-    /// is not in that formula (a name or a lambda defined elsewhere).
-    fn call_site(&self, kind: &Function, cell: CellReferenceIndex) -> u64 {
+    /// The call site of the random function node `kind` running in the
+    /// formula of `cell`: its family and its zero-based ordinal among the
+    /// calls of that family as the formula is written, `u64::MAX` when it is
+    /// not part of the formula (a name defined elsewhere).
+    fn call_site(&self, kind: &Function, cell: CellReferenceIndex) -> (u8, u64) {
+        let address = kind as *const Function as usize;
+        let in_body = BODIES.with(|bodies| {
+            bodies.borrow().iter().rev().find_map(|body| {
+                let index = body.nodes.iter().position(|n| *n == address)?;
+                body.sites.get(index).copied()
+            })
+        });
+        if let Some(site) = in_body {
+            return site;
+        }
+        let fallback = (family(kind).unwrap_or(0), u64::MAX);
         let Some(formula) = self.fetch_cell(cell).as_deref().and_then(FormulaCell::of) else {
-            return u64::MAX;
+            return fallback;
         };
         let Some((node, _)) = self
             .parsed_formulas
             .get(cell.sheet as usize)
             .and_then(|f| f.get(formula.f as usize))
         else {
-            return u64::MAX;
+            return fallback;
         };
         let mut sites = Vec::new();
-        call_sites(node, kind, &mut sites);
-        sites
-            .iter()
-            .position(|site| std::ptr::eq(*site, kind))
-            .map_or(u64::MAX, |p| p as u64)
+        random_sites(node, &mut sites);
+        authored_site(&sites, kind).unwrap_or(fallback)
     }
 
     /// Formulas run since the model was created (see `Hooks::formulas_run`).
@@ -351,13 +679,71 @@ impl Model<'_> {
         wanted
     }
 
+    /// What the formulas run since the last call read.
+    pub fn chisel_take_reads(&mut self) -> Reads {
+        let hooks = &mut self.evaluation.chisel;
+        let mut reads = Reads::default();
+        for key in hooks.ran.drain(..) {
+            if reads.formulas.contains_key(&key) {
+                continue;
+            }
+            let read = hooks.reads.get(&key).map_or_else(Vec::new, |list| {
+                list.iter().map(|(target, _)| *target).collect()
+            });
+            reads.formulas.insert(key, read);
+            if let Some(areas) = hooks.resolved.remove(&key) {
+                reads.resolved.insert(key, areas);
+            }
+        }
+        hooks.resolved.clear();
+        reads
+    }
+
+    /// Forgets what the formula at a cell read: it was written.
+    pub fn chisel_forget_reads(&mut self, sheet: u32, row: i32, column: i32) {
+        self.evaluation.chisel.reads.remove(&(sheet, row, column));
+    }
+
     /// Appends a sheet like `insert_sheet` at the end, without evaluating.
-    pub fn chisel_append_sheet(&mut self, name: &str, sheet_id: u32) -> Result<(), String> {
+    /// Appending a sheet parses every formula again, and a formula can parse
+    /// differently than when it was written (a `:` between two references,
+    /// a reference to the new sheet): returns the formula cells whose parsed
+    /// formula changed.
+    pub fn chisel_append_sheet(
+        &mut self,
+        name: &str,
+        sheet_id: u32,
+    ) -> Result<Vec<Position>, String> {
         let end = self.workbook.worksheets.len() as u32;
+        let before: Vec<Vec<std::sync::Arc<Node>>> = self
+            .parsed_formulas
+            .iter()
+            .map(|sheet| sheet.iter().map(|(node, _)| node.clone()).collect())
+            .collect();
         self.evaluation.chisel.defer_evaluation = true;
         let result = self.insert_sheet(name, end, Some(sheet_id));
         self.evaluation.chisel.defer_evaluation = false;
-        result
+        result?;
+        let mut changed = Vec::new();
+        for (sheet, (old, new)) in before.iter().zip(&self.parsed_formulas).enumerate() {
+            let formulas: HashSet<i32> = old
+                .iter()
+                .zip(new)
+                .enumerate()
+                .filter(|(_, (a, (b, _)))| a != &b)
+                .map(|(i, _)| i as i32)
+                .collect();
+            if formulas.is_empty() {
+                continue;
+            }
+            let worksheet = &self.workbook.worksheets[sheet];
+            for (row, column, cell) in worksheet.sheet_data.cells() {
+                if FormulaCell::of(&cell).is_some_and(|f| formulas.contains(&f.f)) {
+                    changed.push((sheet as u32, row, column));
+                }
+            }
+        }
+        Ok(changed)
     }
 
     /// What the formula at a cell reads, `None` if the cell holds no formula.
@@ -392,6 +778,15 @@ impl Model<'_> {
         }
     }
 
+    /// Whether anything is at a position: a value, a formula or a spill cell.
+    pub fn chisel_occupied(&self, sheet: u32, row: i32, column: i32) -> bool {
+        !matches!(
+            self.fetch_cell(CellReferenceIndex { sheet, row, column })
+                .as_deref(),
+            None | Some(Cell::EmptyCell { .. })
+        )
+    }
+
     /// Brings the anchor order in line with the dynamic anchors there are,
     /// given in natural order, the way `evaluate()` does when it starts.
     pub fn chisel_sync_anchor_order(&mut self, anchors: &[(u32, i32, i32)]) {
@@ -403,30 +798,31 @@ impl Model<'_> {
             anchors
                 .iter()
                 .filter(|a| !known.contains(*a))
-                .map(|&(sheet, row, column)| CellReferenceIndex { sheet, row, column }),
+                .map(|a| reference(*a)),
         );
     }
 
-    /// The anchor order and, for each of `anchors`, its cell and its own
-    /// spill cells as they are now.
-    pub fn chisel_snapshot_spills(&self, anchors: &[(u32, i32, i32)]) -> SpillSnapshot {
-        let cells = anchors
-            .iter()
-            .map(|&(sheet, row, column)| {
-                let anchor = CellReferenceIndex { sheet, row, column };
-                (anchor, self.own_cells(anchor))
-            })
-            .collect();
+    /// The anchor order and, for each of `cells`, the cell and, for an
+    /// anchor, its own spill cells, as they are now.
+    pub fn chisel_snapshot(&self, cells: &[(u32, i32, i32)]) -> SpillSnapshot {
         SpillSnapshot {
             anchor_order: self.evaluation.anchor_order.clone(),
-            cells,
+            cells: cells
+                .iter()
+                .map(|c| (reference(*c), self.own_cells(reference(*c))))
+                .collect(),
         }
     }
 
-    /// Puts back what `chisel_snapshot_spills` saw, removing the spill cells
-    /// the anchors have written since.
-    pub fn chisel_restore_spills(&mut self, snapshot: &SpillSnapshot) {
-        for (anchor, saved) in &snapshot.cells {
+    /// Puts back what `chisel_snapshot` saw, removing the spill cells the
+    /// cells have written since.
+    pub fn chisel_restore(&mut self, snapshot: &SpillSnapshot) {
+        self.restore_cells(&snapshot.cells);
+        self.evaluation.anchor_order = snapshot.anchor_order.clone();
+    }
+
+    fn restore_cells(&mut self, cells: &[(CellReferenceIndex, Vec<Saved>)]) {
+        for (anchor, saved) in cells {
             let now = self.own_cells(*anchor);
             if let Ok(worksheet) = self.workbook.worksheet_mut(anchor.sheet) {
                 for (row, column, _) in now {
@@ -439,10 +835,10 @@ impl Model<'_> {
                 }
             }
         }
-        self.evaluation.anchor_order = snapshot.anchor_order.clone();
     }
 
-    /// The anchor cell and the spill cells of `anchor` within its area.
+    /// The cell at `anchor` and, if it is a dynamic anchor, its spill cells
+    /// within its area.
     fn own_cells(&self, anchor: CellReferenceIndex) -> Vec<Saved> {
         let Some(area) = self.chisel_spill_area(anchor.sheet, anchor.row, anchor.column) else {
             return self
@@ -469,12 +865,230 @@ impl Model<'_> {
         cells
     }
 
-    /// A partial pass: evaluates the formula cells of `order`, in that
-    /// order, with the pass machinery of `evaluate()`, every other formula
-    /// being taken as evaluated. Returns `false` if the pass had to be
-    /// abandoned (a dynamic array contradicted a read): the caller must then
-    /// restore the spills and evaluate the whole workbook.
-    pub fn chisel_evaluate_cells(&mut self, order: &[(u32, i32, i32)]) -> bool {
+    /// Called when a formula outside the frontier of a partial pass is read
+    /// while the anchors have their turns, or at the turn of a circular anchor
+    /// outside the frontier. `evaluate()` would run that formula now, and
+    /// with it what it reads, as it read it last time since nothing it reads
+    /// changed. That run can read a spill cell of an anchor that has not had
+    /// its turn, which restarts the pass with that anchor first; it can read
+    /// an anchor, which then has its turn early; and a circular anchor having
+    /// its turn tries to spill again (`replay_circular`). The formulas are
+    /// not run: what they read is followed in the order it was read.
+    pub(crate) fn chisel_read_outside(&mut self, cell: CellReferenceIndex) {
+        if self.evaluation.chisel.turn.is_none() {
+            return;
+        }
+        if !self.evaluation.chisel.walked.insert(key(cell)) {
+            return;
+        }
+        // `(formula, next read)`, the formula being followed last.
+        let mut stack: Vec<(CellKey, usize)> = vec![(key(cell), 0)];
+        while let Some((formula, next)) = stack.pop() {
+            let read = self
+                .evaluation
+                .chisel
+                .reads
+                .get(&formula)
+                .and_then(|list| list.get(next))
+                .copied();
+            let Some((target, spill)) = read else {
+                // Done with what it reads: an anchor now tries to spill.
+                if self.evaluation.chisel.rank.contains_key(&formula) {
+                    self.evaluation.chisel.visited.insert(formula);
+                    let circular = self
+                        .evaluation
+                        .chisel
+                        .circular_outside
+                        .get(&formula)
+                        .copied();
+                    if let Some(area) = circular {
+                        self.replay_circular(reference(formula), area);
+                        if self.evaluation.restart.is_some() {
+                            return;
+                        }
+                    }
+                }
+                continue;
+            };
+            stack.push((formula, next + 1));
+            let hooks = &self.evaluation.chisel;
+            if !hooks.outside_frontier(&target) {
+                continue;
+            }
+            if spill {
+                if hooks.assumed_state(&target).is_none() {
+                    let reader = self.evaluation.root.unwrap_or(cell);
+                    self.evaluation.restart = Some(Restart::StaleRead {
+                        anchor: reference(target),
+                        reader,
+                    });
+                    return;
+                }
+            } else if self.evaluation.chisel.walked.insert(target) {
+                stack.push((target, 0));
+            }
+        }
+    }
+
+    /// The turn of an anchor outside the frontier that was circular, with
+    /// unchanged inputs: in `evaluate()` it would run, find its area free and
+    /// try to spill over cells its own inputs read. A formula that read one
+    /// of those cells as empty earlier in this pass restarts it, with the
+    /// anchor first; if none did, it is circular again. If something is in
+    /// its area now, its result changes: the pass cannot go on without it.
+    fn replay_circular(&mut self, anchor: CellReferenceIndex, (width, height): (i32, i32)) {
+        let positions: Vec<CellKey> = (anchor.row..anchor.row + height)
+            .flat_map(|r| (anchor.column..anchor.column + width).map(move |c| (anchor.sheet, r, c)))
+            .filter(|&(_, r, c)| (r, c) != (anchor.row, anchor.column))
+            .collect();
+        if positions
+            .iter()
+            .any(|&(sheet, row, column)| self.chisel_occupied(sheet, row, column))
+        {
+            self.evaluation.chisel.abort = true;
+            self.evaluation.restart = Some(Restart::StaleCells(anchor, Vec::new()));
+            return;
+        }
+        let state = &self.evaluation;
+        let mut readers: Vec<CellReferenceIndex> = Vec::new();
+        for p in &positions {
+            let roots = state
+                .seen
+                .get(p)
+                .and_then(|record| record.empty)
+                .into_iter()
+                .chain(
+                    state
+                        .seen_ranges
+                        .iter()
+                        .filter(|range| {
+                            range.sheet == p.0
+                                && (range.row1..=range.row2).contains(&p.1)
+                                && (range.column1..=range.column2).contains(&p.2)
+                        })
+                        .map(|range| range.root),
+                );
+            for root in roots {
+                if root != anchor && !readers.contains(&root) {
+                    readers.push(root);
+                }
+            }
+        }
+        if readers.is_empty() {
+            self.evaluation.circular.insert(key(anchor));
+            self.evaluation.chisel.marked_outside.push(key(anchor));
+        } else {
+            self.evaluation.restart = Some(Restart::Conflict { anchor, readers });
+        }
+    }
+
+    /// A partial pass: what `evaluate()` does to the cells of `plan`, every
+    /// other formula being taken as already evaluated in the pass. Anchors run
+    /// first, in the anchor order, then the other formulas; a pass that must
+    /// be abandoned starts again, learning the anchor order as `evaluate()`
+    /// does. Returns `false` if the pass met something only the whole
+    /// workbook can settle: the caller must then restore the snapshot it took
+    /// and call `evaluate()`.
+    ///
+    /// The formulas after the anchors cannot restart the pass, and their
+    /// results do not depend on their order unless they form a cycle, where
+    /// the cell the recursion enters first decides what is marked. So those
+    /// expected to be off any cycle run in dependency order, which keeps the
+    /// recursion shallow, and the rest in natural order, as `evaluate()` runs
+    /// them. If a read closes a cycle during the dependency order, the formulas
+    /// still in progress are abandoned and everything not yet evaluated runs in
+    /// natural order: what completed before read no cycle and is the same in
+    /// any order.
+    pub fn chisel_partial_pass(&mut self, plan: &PassPlan) -> bool {
+        let frontier: HashSet<CellKey, KeyBuild> = plan
+            .anchors
+            .iter()
+            .chain(&plan.ordered)
+            .chain(&plan.natural)
+            .copied()
+            .collect();
+        let anchors: HashSet<CellKey> = plan.anchors.iter().copied().collect();
+        let mut spills_before: Vec<(CellReferenceIndex, Vec<Saved>)> = plan
+            .anchors
+            .iter()
+            .map(|a| (reference(*a), self.own_cells(reference(*a))))
+            .collect();
+        {
+            let hooks = &mut self.evaluation.chisel;
+            hooks.frontier = Some(frontier);
+            hooks.abort = false;
+            hooks.circular_outside = if plan.anchors.is_empty() {
+                HashMap::default()
+            } else {
+                plan.circular
+                    .iter()
+                    .filter(|(a, _)| !anchors.contains(a))
+                    .copied()
+                    .collect()
+            };
+        }
+        let mut log = Log {
+            circular: Vec::new(),
+            facts: Vec::new(),
+            restarts: 0,
+        };
+        let limit = 8 * (plan.anchors.len() + plan.circular.len() + 2).pow(2);
+        let completed = loop {
+            let end = self.partial_pass_once(plan, &anchors, &log.circular);
+            let marked_outside = std::mem::take(&mut self.evaluation.chisel.marked_outside);
+            for anchor in marked_outside {
+                log.mark(reference(anchor), &mut Vec::new());
+            }
+            match end {
+                PassEnd::Completed => break true,
+                PassEnd::Abort => break false,
+                PassEnd::Restart(restart) => {
+                    if log.restarts as usize >= limit {
+                        break false;
+                    }
+                    let marked = log.record(&restart, &mut self.evaluation.anchor_order);
+                    for (anchor, cells) in &mut spills_before {
+                        cells.retain(|(row, column, cell)| {
+                            let position = (anchor.sheet, *row, *column);
+                            let dropped = match &restart {
+                                Restart::StaleCells(_, dropped) => dropped.contains(&position),
+                                _ => false,
+                            };
+                            let of_marked =
+                                matches!(cell, Cell::SpillCell { .. }) && marked.contains(anchor);
+                            !dropped && !of_marked
+                        });
+                    }
+                    self.restore_cells(&spills_before);
+                }
+            }
+        };
+        let state = &mut self.evaluation;
+        state.in_pass = false;
+        state.root = None;
+        state.cells.clear();
+        state.stack.clear();
+        state.depth = 0;
+        state.unwinding = false;
+        state.restart = None;
+        let hooks = &mut state.chisel;
+        hooks.frontier = None;
+        hooks.turn = None;
+        hooks.rank.clear();
+        hooks.visited.clear();
+        hooks.walked.clear();
+        hooks.circular_outside.clear();
+        hooks.speculating = false;
+        hooks.speculation_failed = false;
+        completed && !hooks.abort
+    }
+
+    fn partial_pass_once(
+        &mut self,
+        plan: &PassPlan,
+        anchors: &HashSet<CellKey>,
+        circular: &[CellKey],
+    ) -> PassEnd {
         let state = &mut self.evaluation;
         state.cells.clear();
         state.stack.clear();
@@ -483,29 +1097,95 @@ impl Model<'_> {
         state.restart = None;
         state.depth = 0;
         state.unwinding = false;
-        state.circular.clear();
+        state.circular = circular.iter().copied().collect();
         state.in_pass = true;
         state.record_reads = !state.anchor_order.is_empty();
-        state.chisel.frontier = Some(order.iter().copied().collect());
+        state.chisel.visited.clear();
+        state.chisel.walked.clear();
+        state.chisel.speculating = false;
+        state.chisel.speculation_failed = false;
         self.clear_variable_stack();
         self.clear_lambdas();
-        let mut completed = true;
-        for &(sheet, row, column) in order {
-            let cell = CellReferenceIndex { sheet, row, column };
-            self.evaluation.root = Some(cell);
-            self.evaluate_cell(cell);
-            if self.evaluation.restart.take().is_some() {
-                completed = false;
+
+        if !plan.anchors.is_empty() {
+            let rank: HashMap<CellKey, usize, KeyBuild> = self
+                .evaluation
+                .anchor_order
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (key(*a), i))
+                .collect();
+            let mut turns: Vec<(usize, CellKey)> = plan
+                .anchors
+                .iter()
+                .chain(self.evaluation.chisel.circular_outside.keys())
+                .map(|a| (rank.get(a).copied().unwrap_or(usize::MAX), *a))
+                .collect();
+            turns.sort_unstable();
+            self.evaluation.chisel.rank = rank;
+            for (turn, anchor) in turns {
+                self.evaluation.chisel.turn = Some(turn);
+                if anchors.contains(&anchor) {
+                    self.evaluation.root = Some(reference(anchor));
+                    self.evaluate_cell(reference(anchor));
+                } else {
+                    self.evaluation.root = Some(reference(anchor));
+                    self.chisel_read_outside(reference(anchor));
+                }
+                if let Some(end) = self.pass_interrupted() {
+                    return end;
+                }
+            }
+            self.evaluation.chisel.turn = None;
+            self.evaluation.chisel.rank.clear();
+        }
+
+        self.evaluation.chisel.speculating = true;
+        let mut natural: Option<Vec<Position>> = None;
+        for &cell in &plan.ordered {
+            self.evaluation.root = Some(reference(cell));
+            self.evaluate_cell(reference(cell));
+            if self.evaluation.restart.is_some() && self.evaluation.chisel.speculation_failed {
+                let state = &mut self.evaluation;
+                state.restart = None;
+                state.stack.clear();
+                state.depth = 0;
+                state.unwinding = false;
+                state.cells.retain(|_, s| *s == CellState::Evaluated);
+                let mut rest: Vec<Position> = plan
+                    .ordered
+                    .iter()
+                    .chain(&plan.natural)
+                    .filter(|c| !state.cells.contains_key(*c))
+                    .copied()
+                    .collect();
+                rest.sort_unstable();
+                natural = Some(rest);
                 break;
             }
+            if let Some(end) = self.pass_interrupted() {
+                return end;
+            }
         }
-        let state = &mut self.evaluation;
-        state.in_pass = false;
-        state.root = None;
-        state.chisel.frontier = None;
-        state.cells.clear();
-        state.stack.clear();
-        state.unwinding = false;
-        completed
+        self.evaluation.chisel.speculating = false;
+        for &cell in natural.as_deref().unwrap_or(&plan.natural) {
+            self.evaluation.root = Some(reference(cell));
+            self.evaluate_cell(reference(cell));
+            if let Some(end) = self.pass_interrupted() {
+                return end;
+            }
+        }
+        PassEnd::Completed
+    }
+
+    /// How the pass ends if the cell just evaluated interrupted it. Only an
+    /// anchor's turn can restart a pass; anything else, or a need for the
+    /// whole workbook, abandons the partial pass.
+    fn pass_interrupted(&mut self) -> Option<PassEnd> {
+        let restart = self.evaluation.restart.take()?;
+        if self.evaluation.chisel.abort || self.evaluation.chisel.turn.is_none() {
+            return Some(PassEnd::Abort);
+        }
+        Some(PassEnd::Restart(restart))
     }
 }
