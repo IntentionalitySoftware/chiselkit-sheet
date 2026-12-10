@@ -89,3 +89,5 @@ pub use user_model::ClipboardData;
 pub use user_model::FillRun;
 pub use user_model::UserModel;
 pub use utils::get_all_timezones;
+
+pub mod host_entropy;

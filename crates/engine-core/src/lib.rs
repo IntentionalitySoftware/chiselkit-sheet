@@ -1,11 +1,28 @@
 //! Typed, agent-facing workbook API over the `engine-base` fork of IronCalc.
+//!
+//! M1 is a thin wrapper: inputs go to IronCalc and `evaluate` runs IronCalc's
+//! own full evaluation. M2 adds atomic batches (`apply_batch`): the edits are
+//! submitted to IronCalc in order, IronCalc's unmodified `Model::evaluate()`
+//! recalculates the whole workbook, and the diff is derived by comparing
+//! every cell's typed value before and after the batch.
 
-use engine_base::{cell::CellValue as RawValue, types::CellType, Model};
+mod journal;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use engine_base::{cell::CellValue as RawValue, host_entropy, mock_time, types::CellType, Model};
+
+pub use journal::{formula_hash, CellChange, Edit, MutationDiff, RowDelta};
 
 const WORKBOOK_NAME: &str = "Book1";
 const LOCALE: &str = "en";
 const LANGUAGE: &str = "en";
 const TIMEZONE: &str = "UTC";
+const LAST_ROW: i32 = 1_048_576;
+const LAST_COLUMN: i32 = 16_384;
+
+/// A cell by `(sheet index, row, column)`.
+type Key = (u32, i32, i32);
 
 /// The evaluated value of one cell.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,9 +34,56 @@ pub enum CellValue {
     Error(String),
 }
 
+impl CellValue {
+    /// Typed equality: numbers by their bits.
+    fn same(&self, other: &CellValue) -> bool {
+        match (self, other) {
+            (CellValue::Number(a), CellValue::Number(b)) => a.to_bits() == b.to_bits(),
+            (a, b) => a == b,
+        }
+    }
+}
+
 /// A workbook evaluated by IronCalc's own engine.
 pub struct Workbook {
     model: Model<'static>,
+    /// Stable sheet IDs, by tab index. Sheets are only ever appended.
+    ids: Vec<u32>,
+    /// The last nonempty input of every authored cell, verbatim.
+    inputs: BTreeMap<Key, String>,
+    tx_id: u64,
+}
+
+/// The batch clock and entropy stream, installed on this thread for one
+/// batch. Dropping it restores whatever the thread held before, so neither
+/// leaks into another workbook or a later operation.
+struct HostScope {
+    clock_ms: i64,
+    entropy: u64,
+}
+
+impl HostScope {
+    fn install(clock_ms: i64, seed: u64) -> Self {
+        let scope = Self {
+            clock_ms: mock_time::get_milliseconds_since_epoch(),
+            entropy: host_entropy::state(),
+        };
+        mock_time::set_mock_time(clock_ms);
+        host_entropy::reset(seed);
+        scope
+    }
+}
+
+impl Drop for HostScope {
+    fn drop(&mut self) {
+        mock_time::set_mock_time(self.clock_ms);
+        host_entropy::reset(self.entropy);
+    }
+}
+
+fn valid_sheet_name(name: &str) -> bool {
+    let invalid = ['\\', '/', '*', '?', ':', '[', ']'];
+    !name.is_empty() && name.chars().count() <= 31 && !name.contains(&invalid[..])
 }
 
 impl Workbook {
@@ -27,12 +91,31 @@ impl Workbook {
     /// IronCalc's default date system.
     pub fn new() -> Result<Self, String> {
         let model = Model::new_empty(WORKBOOK_NAME, LOCALE, TIMEZONE, LANGUAGE)?;
-        Ok(Self { model })
+        let ids = model
+            .workbook
+            .worksheets
+            .iter()
+            .map(|w| w.sheet_id)
+            .collect();
+        Ok(Self {
+            model,
+            ids,
+            inputs: BTreeMap::new(),
+            tx_id: 0,
+        })
     }
 
     /// Appends a sheet named `name`.
     pub fn add_sheet(&mut self, name: &str) -> Result<(), String> {
-        self.model.add_sheet(name)
+        self.model.add_sheet(name)?;
+        let id = self
+            .model
+            .workbook
+            .worksheets
+            .last()
+            .map_or(0, |w| w.sheet_id);
+        self.ids.push(id);
+        Ok(())
     }
 
     /// Writes `input` to a cell as user input: a leading `=` makes a formula,
@@ -45,7 +128,9 @@ impl Workbook {
         input: &str,
     ) -> Result<(), String> {
         self.model
-            .set_user_input(sheet, row, column, input.to_string())
+            .set_user_input(sheet, row, column, input.to_string())?;
+        self.record_input((sheet, row, column), input);
+        Ok(())
     }
 
     /// Recalculates every formula in the workbook.
@@ -67,6 +152,224 @@ impl Workbook {
             (kind, raw) => Err(format!(
                 "cell ({sheet}, {row}, {column}) has no evaluated value: {kind:?} {raw:?}"
             )),
+        }
+    }
+
+    /// `(stable ID, name)` of every sheet, in tab order.
+    pub fn sheet_catalog(&self) -> Vec<(u32, String)> {
+        self.ids
+            .iter()
+            .zip(&self.model.workbook.worksheets)
+            .map(|(id, w)| (*id, w.name.clone()))
+            .collect()
+    }
+
+    /// `(stable ID, row, column)` of every authored cell and every cell with
+    /// a nonblank value, spill children included. Order is unspecified.
+    pub fn cell_addresses(&self) -> Vec<(u32, i32, i32)> {
+        let mut cells: BTreeSet<Key> = self.inputs.keys().copied().collect();
+        cells.extend(self.occupied());
+        cells
+            .into_iter()
+            .map(|(sheet, row, column)| (self.ids[sheet as usize], row, column))
+            .collect()
+    }
+
+    /// The last nonempty input written to a cell, verbatim; `None` for a cell
+    /// never written or cleared.
+    pub fn cell_input(&self, sheet_id: u32, row: i32, col: i32) -> Result<Option<String>, String> {
+        let sheet = self.index(sheet_id).ok_or("unknown sheet ID")?;
+        if !(1..=LAST_ROW).contains(&row) || !(1..=LAST_COLUMN).contains(&col) {
+            return Err(format!("cell ({row}, {col}) is outside the sheet"));
+        }
+        Ok(self.inputs.get(&(sheet, row, col)).cloned())
+    }
+
+    /// Applies `ops` in order as one transaction and recalculates the whole
+    /// workbook with the host clock (Unix milliseconds) and seed. Either
+    /// every operation is committed or, on `Err`, nothing is.
+    pub fn apply_batch(
+        &mut self,
+        ops: Vec<Edit>,
+        clock_ms: i64,
+        seed: u64,
+    ) -> Result<(MutationDiff, RowDelta), String> {
+        self.validate(&ops, seed)?;
+        let before = self.values()?;
+        let _host = HostScope::install(clock_ms, seed);
+        let mut written: BTreeSet<Key> = BTreeSet::new();
+        for op in &ops {
+            match op {
+                Edit::AddSheet { sheet_id, name } => {
+                    let end = self.ids.len() as u32;
+                    self.model.insert_sheet(name, end, Some(*sheet_id))?;
+                    self.ids.push(*sheet_id);
+                }
+                Edit::Set {
+                    sheet_id,
+                    row,
+                    col,
+                    input,
+                } => {
+                    let sheet = self.index(*sheet_id).ok_or("unknown sheet ID")?;
+                    self.model
+                        .set_user_input(sheet, *row, *col, input.clone())?;
+                    self.record_input((sheet, *row, *col), input);
+                    written.insert((sheet, *row, *col));
+                }
+            }
+        }
+        self.model.evaluate();
+        let after = self.values()?;
+        self.tx_id += 1;
+        let diff = self.diff(before, after, &written);
+        let delta = RowDelta {
+            tx_id: self.tx_id,
+            clock_ms,
+            seed,
+            ops,
+        };
+        Ok((diff, delta))
+    }
+
+    /// Whether IronCalc stored the cell as a formula, rather than as a value.
+    fn stores_formula(&self, (sheet, row, column): Key) -> bool {
+        self.model
+            .workbook
+            .worksheet(sheet)
+            .ok()
+            .and_then(|w| w.cell(row, column))
+            .is_some_and(|cell| cell.has_formula())
+    }
+
+    fn index(&self, sheet_id: u32) -> Option<u32> {
+        self.ids
+            .iter()
+            .position(|id| *id == sheet_id)
+            .map(|i| i as u32)
+    }
+
+    fn record_input(&mut self, key: Key, input: &str) {
+        if input.is_empty() {
+            self.inputs.remove(&key);
+        } else {
+            self.inputs.insert(key, input.to_string());
+        }
+    }
+
+    /// Rejects a batch that IronCalc would refuse part of.
+    fn validate(&self, ops: &[Edit], seed: u64) -> Result<(), String> {
+        if seed > i64::MAX as u64 {
+            return Err("seed outside 0..=i64::MAX".into());
+        }
+        let mut ids = self.ids.clone();
+        let mut names: Vec<String> = self
+            .model
+            .workbook
+            .worksheets
+            .iter()
+            .map(|w| w.name.to_uppercase())
+            .collect();
+        for op in ops {
+            match op {
+                Edit::AddSheet { sheet_id, name } => {
+                    if *sheet_id == 0 || ids.contains(sheet_id) {
+                        return Err(format!("sheet ID {sheet_id} is zero or taken"));
+                    }
+                    if !valid_sheet_name(name) || names.contains(&name.to_uppercase()) {
+                        return Err(format!("invalid or duplicate sheet name '{name}'"));
+                    }
+                    ids.push(*sheet_id);
+                    names.push(name.to_uppercase());
+                }
+                Edit::Set {
+                    sheet_id, row, col, ..
+                } => {
+                    if !ids.contains(sheet_id) {
+                        return Err(format!("unknown sheet ID {sheet_id}"));
+                    }
+                    if !(1..=LAST_ROW).contains(row) || !(1..=LAST_COLUMN).contains(col) {
+                        return Err(format!("cell ({row}, {col}) is outside the sheet"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every cell IronCalc stores, on every sheet.
+    fn occupied(&self) -> impl Iterator<Item = Key> + '_ {
+        self.model
+            .workbook
+            .worksheets
+            .iter()
+            .enumerate()
+            .flat_map(|(sheet, ws)| {
+                ws.sheet_data
+                    .cells()
+                    .map(move |(row, column, _)| (sheet as u32, row, column))
+            })
+    }
+
+    /// The typed value of every nonblank cell.
+    fn values(&self) -> Result<HashMap<Key, CellValue>, String> {
+        let mut values = HashMap::new();
+        for key in self.occupied() {
+            let value = self.cell_value(key.0, key.1, key.2)?;
+            if value != CellValue::Blank {
+                values.insert(key, value);
+            }
+        }
+        Ok(values)
+    }
+
+    /// The written cells, each from its value before the batch to its value
+    /// after, and every other cell whose typed value moved, each sorted by
+    /// stable sheet ID, row and column.
+    fn diff(
+        &self,
+        mut before: HashMap<Key, CellValue>,
+        mut after: HashMap<Key, CellValue>,
+        written: &BTreeSet<Key>,
+    ) -> MutationDiff {
+        let change = |key: Key, before: Option<CellValue>, after: Option<CellValue>| CellChange {
+            sheet_id: self.ids[key.0 as usize],
+            row: key.1,
+            col: key.2,
+            before: before.unwrap_or(CellValue::Blank),
+            after: after.unwrap_or(CellValue::Blank),
+            formula_hash: self
+                .inputs
+                .get(&key)
+                .filter(|input| input.starts_with('=') && self.stores_formula(key))
+                .map(|input| formula_hash(input)),
+        };
+        let mut changed_inputs: Vec<CellChange> = written
+            .iter()
+            .map(|key| change(*key, before.remove(key), after.remove(key)))
+            .collect();
+        let mut moved: BTreeSet<Key> = BTreeSet::new();
+        for (key, value) in &before {
+            if !after.get(key).is_some_and(|a| a.same(value)) {
+                moved.insert(*key);
+            }
+        }
+        for key in after.keys() {
+            if !before.contains_key(key) {
+                moved.insert(*key);
+            }
+        }
+        let mut recomputed_dependents: Vec<CellChange> = moved
+            .into_iter()
+            .map(|key| change(key, before.remove(&key), after.remove(&key)))
+            .collect();
+        let order = |c: &CellChange| (c.sheet_id, c.row, c.col);
+        changed_inputs.sort_by_key(order);
+        recomputed_dependents.sort_by_key(order);
+        MutationDiff {
+            tx_id: self.tx_id,
+            changed_inputs,
+            recomputed_dependents,
         }
     }
 }
@@ -133,5 +436,192 @@ mod tests {
         assert_eq!(value(&wb, 0, 2, 1), CellValue::Number(7.0));
         assert_eq!(value(&wb, 0, 2, 3), CellValue::Number(2.0));
         assert_eq!(value(&wb, 0, 3, 3), CellValue::Blank);
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    fn set(sheet_id: u32, row: i32, col: i32, input: &str) -> Edit {
+        Edit::Set {
+            sheet_id,
+            row,
+            col,
+            input: input.to_string(),
+        }
+    }
+
+    fn add_sheet(sheet_id: u32, name: &str) -> Edit {
+        Edit::AddSheet {
+            sheet_id,
+            name: name.to_string(),
+        }
+    }
+
+    fn apply(wb: &mut Workbook, ops: Vec<Edit>) -> MutationDiff {
+        wb.apply_batch(ops, 0, 0).unwrap().0
+    }
+
+    fn cells(changes: &[CellChange]) -> Vec<(u32, i32, i32)> {
+        changes.iter().map(|c| (c.sheet_id, c.row, c.col)).collect()
+    }
+
+    #[test]
+    fn canonical_json_matches_the_contract_example() {
+        let mut wb = Workbook::new().unwrap();
+        apply(&mut wb, vec![set(1, 1, 1, "2"), set(1, 1, 2, "=A1+1")]);
+        let diff = apply(&mut wb, vec![set(1, 1, 1, "3")]);
+        assert_eq!(
+            serde_json::to_string(&diff).unwrap(),
+            r#"{"tx_id":2,"changed_inputs":[{"sheet_id":1,"row":1,"col":1,"before":["number","4000000000000000"],"after":["number","4008000000000000"],"formula_hash":null}],"recomputed_dependents":[{"sheet_id":1,"row":1,"col":2,"before":["number","4008000000000000"],"after":["number","4010000000000000"],"formula_hash":"78963ea477c45e2a"}]}"#
+        );
+    }
+
+    #[test]
+    fn every_success_consumes_a_tx_and_rejects_consume_nothing() {
+        let mut wb = Workbook::new().unwrap();
+        let diff = apply(&mut wb, vec![]);
+        assert_eq!(diff.tx_id, 1);
+        assert!(diff.changed_inputs.is_empty() && diff.recomputed_dependents.is_empty());
+        let bad = vec![add_sheet(9, "Data"), set(9, 1, 1, "5"), set(4, 1, 1, "1")];
+        assert!(wb.apply_batch(bad, 0, 0).is_err());
+        assert!(wb.apply_batch(vec![set(1, 1, 1, "1")], 0, 1 << 63).is_err());
+        assert_eq!(wb.sheet_catalog(), vec![(1, "Sheet1".to_string())]);
+        assert!(wb.cell_addresses().is_empty());
+        let diff = apply(&mut wb, vec![set(1, 1, 1, "4"), set(1, 1, 1, "4")]);
+        assert_eq!(diff.tx_id, 2);
+        assert_eq!(cells(&diff.changed_inputs), vec![(1, 1, 1)]);
+        let diff = apply(&mut wb, vec![set(1, 1, 1, "4")]);
+        assert_eq!(cells(&diff.changed_inputs), vec![(1, 1, 1)]);
+        assert!(diff.recomputed_dependents.is_empty());
+    }
+
+    #[test]
+    fn changes_are_sorted_by_stable_id_not_tab_order() {
+        let mut wb = Workbook::new().unwrap();
+        let diff = apply(
+            &mut wb,
+            vec![
+                add_sheet(700, "Late"),
+                add_sheet(5, "Early"),
+                set(700, 2, 1, "=Early!A1*2"),
+                set(5, 1, 1, "=Sheet1!B1+1"),
+                set(1, 1, 2, "1"),
+            ],
+        );
+        assert_eq!(
+            cells(&diff.changed_inputs),
+            vec![(1, 1, 2), (5, 1, 1), (700, 2, 1)]
+        );
+        let diff = apply(&mut wb, vec![set(1, 1, 2, "2")]);
+        assert_eq!(
+            cells(&diff.recomputed_dependents),
+            vec![(5, 1, 1), (700, 2, 1)]
+        );
+        assert_eq!(diff.recomputed_dependents[1].after, CellValue::Number(6.0));
+    }
+
+    #[test]
+    fn vanished_spill_children_and_cleared_cells_are_reported() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![set(1, 1, 1, "3"), set(1, 1, 2, "=SEQUENCE(A1)")],
+        );
+        assert_eq!(wb.cell_addresses().len(), 4);
+        let diff = apply(&mut wb, vec![set(1, 1, 1, "1")]);
+        assert_eq!(
+            cells(&diff.recomputed_dependents),
+            vec![(1, 2, 2), (1, 3, 2)]
+        );
+        assert!(diff
+            .recomputed_dependents
+            .iter()
+            .all(|c| c.after == CellValue::Blank && c.formula_hash.is_none()));
+        let diff = apply(&mut wb, vec![set(1, 1, 2, "")]);
+        assert_eq!(diff.changed_inputs[0].after, CellValue::Blank);
+        assert_eq!(diff.changed_inputs[0].formula_hash, None);
+        assert_eq!(wb.cell_input(1, 1, 2).unwrap(), None);
+    }
+
+    #[test]
+    fn rand_draws_from_the_batch_seed_in_order() {
+        let mut wb = Workbook::new().unwrap();
+        wb.apply_batch(vec![set(1, 1, 1, "=RAND()")], 0, 0).unwrap();
+        assert_eq!(
+            wb.cell_value(0, 1, 1).unwrap(),
+            CellValue::Number(f64::from_bits(0x3fec_4415_072f_63b9))
+        );
+        let (diff, _) = wb.apply_batch(vec![], 0, 0).unwrap();
+        assert!(diff.recomputed_dependents.is_empty());
+        let (diff, _) = wb.apply_batch(vec![], 0, 1).unwrap();
+        assert_eq!(cells(&diff.recomputed_dependents), vec![(1, 1, 1)]);
+    }
+
+    #[test]
+    fn now_reads_the_batch_clock() {
+        let mut wb = Workbook::new().unwrap();
+        wb.apply_batch(vec![set(1, 1, 1, "=NOW()")], 86_400_000, 0)
+            .unwrap();
+        let day = wb.cell_value(0, 1, 1).unwrap();
+        wb.apply_batch(vec![], 2 * 86_400_000, 0).unwrap();
+        match (day, wb.cell_value(0, 1, 1).unwrap()) {
+            (CellValue::Number(a), CellValue::Number(b)) => assert_eq!(b - a, 1.0),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn host_clock_and_entropy_stay_inside_the_batch() {
+        let clock = mock_time::get_milliseconds_since_epoch();
+        host_entropy::reset(7);
+        let mut wb = Workbook::new().unwrap();
+        wb.apply_batch(vec![set(1, 1, 1, "=RAND()")], i64::MAX, 0)
+            .unwrap();
+        assert_eq!(mock_time::get_milliseconds_since_epoch(), clock);
+        assert_eq!(host_entropy::state(), 7);
+        let mut other = Workbook::new().unwrap();
+        let (diff, delta) = other.apply_batch(vec![], 0, 0).unwrap();
+        assert_eq!(delta.tx_id, 1);
+        assert!(diff.changed_inputs.is_empty() && diff.recomputed_dependents.is_empty());
+    }
+
+    #[test]
+    fn only_stored_eq_formulas_have_a_hash() {
+        let mut wb = Workbook::new().unwrap();
+        let inputs = [
+            "=", "'=A1", " =1", "+A1", "-A1", "+1", "-1", "=\"=\"", "= 1",
+        ];
+        let ops = (1..)
+            .zip(inputs)
+            .map(|(row, input)| set(1, row, 1, input))
+            .collect();
+        let diff = apply(&mut wb, ops);
+        let hashes: Vec<Option<String>> = diff
+            .changed_inputs
+            .iter()
+            .map(|c| c.formula_hash.clone())
+            .collect();
+        let mut expected = vec![None; 7];
+        expected.push(Some(formula_hash("=\"=\"")));
+        expected.push(Some(formula_hash("= 1")));
+        assert_eq!(hashes, expected);
+        assert_eq!(value_of(&wb, 1), CellValue::Text("=".into()));
+        assert_eq!(value_of(&wb, 8), CellValue::Text("=".into()));
+    }
+
+    fn value_of(wb: &Workbook, row: i32) -> CellValue {
+        wb.cell_value(0, row, 1).unwrap()
+    }
+
+    #[test]
+    fn cycles_are_values() {
+        let mut wb = Workbook::new().unwrap();
+        let diff = apply(&mut wb, vec![set(1, 1, 1, "=B1"), set(1, 1, 2, "=A1")]);
+        assert_eq!(
+            diff.changed_inputs[0].after,
+            CellValue::Error("#CIRC!".into())
+        );
     }
 }

@@ -5,15 +5,9 @@ use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[inline(never)]
 fn random() -> f64 {
-    rand::random()
-}
-
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-fn random() -> f64 {
-    use js_sys::Math;
-    Math::random()
+    crate::host_entropy::draw()
 }
 
 impl<'a> Model<'a> {

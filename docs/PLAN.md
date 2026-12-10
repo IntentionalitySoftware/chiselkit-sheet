@@ -2,6 +2,11 @@
 
 Source: David Turner, 2026-12-10. The "Captain amendments" section at the end is binding and overrides the original text where they conflict.
 
+**M2 scope update (David Turner, 2026-12-10):** the [full-recalculation contract](contracts/m2.md)
+supersedes the incremental M2 design and its work budget below. Keep exact diffs
+and SQLite row-delta replay; measure native and WASM edit latency before deciding
+whether to resume `m2-incremental`.
+
 # Multi-Agent Orchestration & Provider Assignment
 
 Run this build as a milestone-gated loop using three strictly partitioned agent roles across separate providers. NEVER run two write-agents on the same directory concurrently, and NEVER persist a single conversation across milestones—start a fresh agent session per milestone turn, reading state from Git + `STATUS.md` + `scripts/verify.sh` output.
