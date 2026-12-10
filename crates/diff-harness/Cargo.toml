@@ -1,0 +1,9 @@
+[package]
+name = "diff-harness"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ironcalc_base = { path = "../../oracle/ironcalc-upstream/base" }
+proptest = "1.10"
