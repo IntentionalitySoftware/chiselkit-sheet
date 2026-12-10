@@ -425,6 +425,9 @@ pub(crate) struct Evaluation {
     /// restart, the cells stay on `stack`, still `Evaluating`, to be run again
     /// from the top once the recursion has unwound.
     pub(crate) unwinding: bool,
+    /// Loops closed by a read in the current pass.
+    #[cfg(feature = "static-cycles")]
+    pub(crate) cycles_closed: u32,
 }
 
 /// How deep the recursion may go when nobody has said otherwise, in formulas
@@ -476,6 +479,8 @@ impl Default for Evaluation {
             max_stack: DEFAULT_MAX_STACK,
             stack_base: 0,
             unwinding: false,
+            #[cfg(feature = "static-cycles")]
+            cycles_closed: 0,
         }
     }
 }
@@ -738,6 +743,10 @@ impl<'a> Model<'a> {
         state.restart = None;
         state.depth = 0;
         state.unwinding = false;
+        #[cfg(feature = "static-cycles")]
+        {
+            state.cycles_closed = 0;
+        }
         state.circular = circular_anchors.iter().copied().collect();
         state.in_pass = true;
         // What a formula read is put on record to be contradicted by an
@@ -1050,6 +1059,10 @@ impl<'a> Model<'a> {
     /// have made of the error, so that the verdict does not depend on where the
     /// recursion entered the loop.
     fn mark_cycle(&mut self, from: CellReferenceIndex) {
+        #[cfg(feature = "static-cycles")]
+        {
+            self.evaluation.cycles_closed += 1;
+        }
         let Some(start) = self.evaluation.stack.iter().rposition(|c| *c == from) else {
             return;
         };

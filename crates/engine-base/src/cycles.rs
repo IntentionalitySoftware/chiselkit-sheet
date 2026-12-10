@@ -206,6 +206,83 @@ impl Model<'_> {
                 self.evaluate_seeded(formulas, spills, seeds(&seeded));
             }
         }
+        self.close_dynamic_cycles(formulas, &plain, &mut seeded, &seeds);
+    }
+
+    /// A loop the static graph cannot see, closed through a reference made at
+    /// run time (INDIRECT, OFFSET), is found by the evaluator wherever the
+    /// recursion happens to enter it. Then the references every such formula
+    /// makes now are added as edges, the new components are seeded and the
+    /// evaluation runs again, until a pass closes no loop.
+    fn close_dynamic_cycles(
+        &mut self,
+        formulas: &[CellReferenceIndex],
+        plain: &[Vec<u32>],
+        seeded: &mut [bool],
+        seeds: &dyn Fn(&[bool]) -> Vec<CellKey>,
+    ) {
+        let mut node_of: HashMap<CellKey, u32, KeyBuild> = HashMap::default();
+        for (index, cell) in formulas.iter().enumerate() {
+            node_of.insert((cell.sheet, cell.row, cell.column), index as u32);
+        }
+        let mut rounds = 0;
+        while self.evaluation.cycles_closed > 0 && rounds < formulas.len() {
+            rounds += 1;
+            let mut edges: Vec<Vec<u32>> = plain.to_vec();
+            let mut dynamic: Vec<Vec<u32>> = vec![Vec::new(); formulas.len()];
+            for (n, &cell) in formulas.iter().enumerate() {
+                let Some(f) = self.formula_index(cell) else {
+                    continue;
+                };
+                let root = std::sync::Arc::clone(&self.parsed_formulas[cell.sheet as usize][f as usize].0);
+                for node in runtime_references(&root) {
+                    if let CalcResult::Range { left, right } =
+                        self.evaluate_node_with_reference(node, cell)
+                    {
+                        // Spike: areas are expanded cell by cell, so very
+                        // large ones are skipped.
+                        let size = (left.row.abs_diff(right.row) as u64 + 1)
+                            * (left.column.abs_diff(right.column) as u64 + 1);
+                        if size > 100_000 {
+                            continue;
+                        }
+                        let rows = (left.row.min(right.row))..=(left.row.max(right.row));
+                        for row in rows {
+                            for column in left.column.min(right.column)..=left.column.max(right.column) {
+                                if let Some(t) = node_of.get(&(left.sheet, row, column)) {
+                                    dynamic[n].push(*t);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (n, d) in dynamic.iter().enumerate() {
+                edges[n].extend(d);
+            }
+            let (component, comps) = components(&edges, None);
+            let mut grew = false;
+            for (c, members) in comps.iter().enumerate() {
+                let closes_dynamically = members.iter().any(|m| {
+                    dynamic[*m as usize]
+                        .iter()
+                        .any(|t| component[*t as usize] as usize == c)
+                });
+                if closes_dynamically {
+                    for m in members {
+                        if !seeded[*m as usize] {
+                            seeded[*m as usize] = true;
+                            grew = true;
+                        }
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+            let spills = self.current_dynamic_spills();
+            self.evaluate_seeded(formulas, spills, seeds(seeded));
+        }
     }
 
     /// The branch a guard selects, read from the sheet as it is now, the way
@@ -622,6 +699,42 @@ fn static_area(node: &Node, cell: CellReferenceIndex) -> Option<Area> {
 
 /// Calls nothing volatile, nothing that makes a reference at run time, and
 /// no name, so what it reads is what its references name.
+/// The INDIRECT and OFFSET calls of a formula, outermost first.
+fn runtime_references(root: &Node) -> Vec<&Node> {
+    let mut found = Vec::new();
+    let mut work = vec![root];
+    while let Some(node) = work.pop() {
+        match node {
+            Node::FunctionKind { kind, args } => {
+                if matches!(kind, Function::Indirect | Function::Offset) {
+                    found.push(node);
+                }
+                work.extend(args.iter());
+            }
+            Node::OpRangeKind { left, right }
+            | Node::OpIntersectKind { left, right }
+            | Node::OpConcatenateKind { left, right }
+            | Node::OpSumKind { left, right, .. }
+            | Node::OpProductKind { left, right, .. }
+            | Node::OpPowerKind { left, right }
+            | Node::CompareKind { left, right, .. } => {
+                work.push(left);
+                work.push(right);
+            }
+            Node::OpUnionKind(nodes) => work.extend(nodes.iter()),
+            Node::ImplicitIntersection { child, .. } | Node::SpillRangeOperator { child } => {
+                work.push(child)
+            }
+            Node::UnaryKind { right, .. } => work.push(right),
+            Node::LambdaCallKind { args, .. } | Node::NamedFunctionKind { args, .. } => {
+                work.extend(args.iter())
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 fn is_pure(root: &Node) -> bool {
     let mut work = vec![root];
     while let Some(node) = work.pop() {
