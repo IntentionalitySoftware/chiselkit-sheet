@@ -459,8 +459,8 @@ impl<'m> Resolver<'m> {
                 let a = self.endpoint(left, ctx, reads);
                 let b = self.endpoint(right, ctx, reads);
                 Ref::Area(match (a, b) {
-                    (Some(a), Some(b)) if a.single() && b.single() && a.sheet == b.sheet => {
-                        Rect::new(a.sheet, a.r1, a.c1, b.r1, b.c1)
+                    (Some(a), Some(b)) if a.sheet == b.sheet => {
+                        Rect::new(a.sheet, a.r1, a.c1, b.r2, b.c2)
                     }
                     _ => None,
                 })

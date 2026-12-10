@@ -912,6 +912,30 @@ mod batch_tests {
     }
 
     #[test]
+    fn range_operator_spans_a_multi_cell_offset_endpoint() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "1"),
+                set(1, 1, 3, "=SUM(B2:OFFSET(B2,0,0,2,2))"),
+                set(1, 1, 4, "=SUM(B2:OFFSET(D5:D6,0,A1))"),
+            ],
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 1, 3), (1, 1, 3)),
+            [(1, 2, 2), (1, 2, 3), (1, 3, 2), (1, 3, 3)]
+        );
+        let wide: Vec<_> = (2..=6)
+            .flat_map(|r| (2..=5).map(move |c| (1, r, c)))
+            .chain([(1, 1, 1)])
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        assert_eq!(reads_of(&wb, (1, 1, 4), (1, 1, 4)), wide);
+    }
+
+    #[test]
     fn diamonds_share_nodes_and_cycles_stop() {
         let mut wb = Workbook::new().unwrap();
         apply(
