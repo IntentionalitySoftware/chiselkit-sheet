@@ -12,10 +12,8 @@ if (( $# )); then
 fi
 
 echo '==> Checking oracle contents'
-if [[ -n $(find oracle ! -type f ! -type d -printf x -quit) ]]; then
-    echo 'Oracle must contain only regular files and directories' >&2
-    exit 1
-fi
+bash tests/oracle-types.sh
+bash scripts/check-oracle-types.sh oracle
 actual=$(mktemp)
 trap 'rm -f "$actual"' EXIT
 find oracle -type f -print0 | sort -z | xargs -0 -r sha256sum > "$actual"
