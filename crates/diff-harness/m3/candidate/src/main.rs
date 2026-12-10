@@ -26,6 +26,11 @@ struct ProofFields<'a> {
 fn main() {
     let s = wire::scenario();
     let args: Vec<_> = env::args().collect();
+    let schedule = args.get(3).map(|s| s.as_bytes());
+    if let Some(schedule) = schedule {
+        assert_eq!(schedule.len(), s.steps.len());
+        assert!(schedule.iter().all(|c| b"-tiw".contains(c)));
+    }
     let mut store = args
         .get(2)
         .map(|p| SqliteStore::open(Path::new(p)).unwrap());
@@ -73,6 +78,10 @@ fn main() {
         if let (None, Some(store)) = (&replay, &mut store) {
             store.append(&delta).unwrap();
         }
+        let query = schedule.map_or(b't', |s| s[i]);
+        if query == b'w' {
+            book.verify_integrity().unwrap();
+        }
         if replay.is_none() && !step.rejected_after.is_empty() {
             let ops = step
                 .rejected_after
@@ -89,6 +98,11 @@ fn main() {
                 "invalid batch committed"
             );
         }
+        if query == b'-' {
+            println!("null");
+            continue;
+        }
+        let first_flags = (query == b'i').then(|| book.verify_integrity().unwrap());
         let mut proofs = Vec::new();
         let mut ns = Vec::new();
         for target in step.targets {
@@ -126,6 +140,9 @@ fn main() {
         }
         let flags: Vec<IntegrityFlag> = book.verify_integrity().unwrap();
         let flags = serde_json::to_string(&flags).unwrap();
+        if let Some(first) = first_flags {
+            assert_eq!(serde_json::to_string(&first).unwrap(), flags);
+        }
         assert_eq!(
             flags,
             serde_json::to_string(&book.verify_integrity().unwrap()).unwrap()
