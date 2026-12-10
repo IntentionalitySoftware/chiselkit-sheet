@@ -1,18 +1,31 @@
-//! Static cycle membership, decided before evaluation.
+//! Cycle membership decided from the formulas, before evaluation (spike).
 //!
 //! The dependency graph has one node per formula cell. A formula has an edge
-//! to every formula cell its references name, with every branch of IF,
-//! CHOOSE, IFERROR, ... counted, and to the anchor of every spill cell they
-//! name. The arguments of functions that look at a reference but never at
-//! its value (ROW, COLUMN, ROWS, COLUMNS, ISREF, ISFORMULA, FORMULATEXT,
-//! SHEET, SHEETS, AREAS, and the base of OFFSET) are not edges. The members
-//! of every strongly connected component with more than one cell, or with a
-//! cell that reads itself, are circular. The answer is a function of the
-//! formulas alone: not of values, of the order cells are visited in, or of
-//! the stack the evaluation has, so it is the same on every host.
+//! to every formula cell its references name, and to the anchor of every
+//! spill cell they name. The arguments of functions that look at a reference
+//! but never at its value (ROW, COLUMN, ROWS, COLUMNS, ISREF, ISFORMULA,
+//! FORMULATEXT, SHEET, SHEETS, AREAS, and the base of OFFSET) are not edges.
+//! An IF or CHOOSE whose selector is a literal only has edges in the branch
+//! it selects.
+//!
+//! The members of every strongly connected component with more than one
+//! cell, or with a cell that reads itself, are circular, with one exception:
+//! a **guard** is an IF or CHOOSE inside the component whose selector reads
+//! nothing in the component and calls nothing volatile or dynamic. Its value
+//! is known before the component runs, so the edges in branches it does not
+//! select are dropped and the component is split again. Components are
+//! resolved in dependency order, one full evaluation per level of
+//! components that wait on guards, so a selector is read only once
+//! everything it reads is final.
+//!
+//! Every step is a function of the formulas and of values computed by
+//! evaluations in which no cycle is ever closed, so the answer does not
+//! depend on the order cells are visited in or on the stack of the host.
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::calc_result::CalcResult;
+use crate::cast::NumberOrArray;
 use crate::evaluation::{CellKey, KeyBuild};
 use crate::expressions::parser::Node;
 use crate::expressions::types::CellReferenceIndex;
@@ -33,10 +46,195 @@ const MAX_NAME_DEPTH: usize = 16;
 /// the node it stands for.
 type SheetIndex = BTreeMap<i32, BTreeMap<i32, u32>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GuardKind {
+    If,
+    Choose,
+}
+
+/// An IF or CHOOSE that is not a literal.
+struct Guard {
+    kind: GuardKind,
+    /// The formula it is in.
+    owner: u32,
+    selector: Node,
+    /// The formula cells the selector names.
+    targets: Vec<u32>,
+    /// Calls nothing volatile or dynamic.
+    pure: bool,
+}
+
+/// Which branches a guard selects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selected {
+    One(u32),
+    None,
+    All,
+}
+
+/// The branches an edge sits in: `paths[p] = (parent, guard, branch)`, with
+/// path 0 the formula itself.
+struct Graph {
+    edges: Vec<Vec<(u32, u32)>>,
+    paths: Vec<(u32, u32, u32)>,
+    guards: Vec<Guard>,
+}
+
 impl Model<'_> {
-    /// The formula cells that lie on a cycle of the static dependency graph,
-    /// in natural order. `formulas` is every formula cell, in natural order.
-    pub(crate) fn static_cycle_members(&self, formulas: &[CellReferenceIndex]) -> Vec<CellKey> {
+    /// Evaluates every formula with the cycles found from the formulas. See
+    /// the module.
+    pub(crate) fn evaluate_static_cycles(
+        &mut self,
+        formulas: &[CellReferenceIndex],
+        spills: Vec<(CellReferenceIndex, Cell)>,
+    ) {
+        let graph = self.static_graph(formulas);
+        let plain: Vec<Vec<u32>> = graph
+            .edges
+            .iter()
+            .map(|e| e.iter().map(|(t, _)| *t).collect())
+            .collect();
+        let (component, comps) = components(&plain, None);
+        let components = comps;
+        let cyclic: Vec<bool> = components
+            .iter()
+            .map(|c| c.len() > 1 || plain[c[0] as usize].contains(&c[0]))
+            .collect();
+        // The guards of a cyclic component that can be read before it runs.
+        let mut guards_of: Vec<Vec<u32>> = vec![Vec::new(); components.len()];
+        for (g, guard) in graph.guards.iter().enumerate() {
+            let c = component[guard.owner as usize] as usize;
+            if cyclic[c]
+                && guard.pure
+                && guard.targets.iter().all(|t| component[*t as usize] as usize != c)
+            {
+                guards_of[c].push(g as u32);
+            }
+        }
+        // A component waits on a guard if one of its edges inside it is in a
+        // branch of one of those guards.
+        let waits: Vec<bool> = components
+            .iter()
+            .enumerate()
+            .map(|(c, members)| {
+                !guards_of[c].is_empty()
+                    && members.iter().any(|m| {
+                        graph.edges[*m as usize].iter().any(|(t, p)| {
+                            component[*t as usize] as usize == c
+                                && graph.path_has_guard(*p, &guards_of[c])
+                        })
+                    })
+            })
+            .collect();
+        // Level: how many waiting components lie upstream of a component, on
+        // the longest path. Components come dependencies first.
+        let mut level = vec![0usize; components.len()];
+        for (c, members) in components.iter().enumerate() {
+            let mut l = 0;
+            for m in members {
+                for t in &plain[*m as usize] {
+                    let d = component[*t as usize] as usize;
+                    if d != c {
+                        l = l.max(level[d] + usize::from(waits[d]));
+                    }
+                }
+            }
+            level[c] = l;
+        }
+        let mut seeded = vec![false; formulas.len()];
+        for (c, members) in components.iter().enumerate() {
+            if cyclic[c] {
+                for m in members {
+                    seeded[*m as usize] = true;
+                }
+            }
+        }
+        let seeds = |seeded: &[bool]| -> Vec<CellKey> {
+            formulas
+                .iter()
+                .zip(seeded)
+                .filter(|(_, s)| **s)
+                .map(|(c, _)| (c.sheet, c.row, c.column))
+                .collect()
+        };
+        self.evaluate_seeded(formulas, spills, seeds(&seeded));
+        let top = (0..components.len()).filter(|c| waits[*c]).map(|c| level[c]).max();
+        let Some(top) = top else {
+            return;
+        };
+        for current in 0..=top {
+            let mut changed = false;
+            for c in 0..components.len() {
+                if !waits[c] || level[c] != current {
+                    continue;
+                }
+                let selected: HashMap<u32, Selected> = guards_of[c]
+                    .iter()
+                    .map(|g| (*g, self.select(&graph.guards[*g as usize], formulas)))
+                    .collect();
+                let members = &components[c];
+                let active: Vec<Vec<u32>> = (0..formulas.len() as u32)
+                    .map(|n| {
+                        if component[n as usize] as usize != c {
+                            return Vec::new();
+                        }
+                        graph.edges[n as usize]
+                            .iter()
+                            .filter(|(t, p)| {
+                                component[*t as usize] as usize == c && graph.active(*p, &selected)
+                            })
+                            .map(|(t, _)| *t)
+                            .collect()
+                    })
+                    .collect();
+                let (_, parts) = self::components(&active, Some(members));
+                for part in parts {
+                    let on_cycle = part.len() > 1 || active[part[0] as usize].contains(&part[0]);
+                    if !on_cycle {
+                        for m in part {
+                            seeded[m as usize] = false;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                let spills = self.current_dynamic_spills();
+                self.evaluate_seeded(formulas, spills, seeds(&seeded));
+            }
+        }
+    }
+
+    /// The branch a guard selects, read from the sheet as it is now, the way
+    /// IF and CHOOSE read their first argument.
+    fn select(&mut self, guard: &Guard, formulas: &[CellReferenceIndex]) -> Selected {
+        let cell = formulas[guard.owner as usize];
+        match guard.kind {
+            GuardKind::If => match self.evaluate_node_in_context(&guard.selector, cell) {
+                CalcResult::Error { .. } => Selected::None,
+                CalcResult::Range { .. } | CalcResult::Array(_) => Selected::All,
+                other => match self.cast_to_bool(other, cell) {
+                    Ok(true) => Selected::One(0),
+                    Ok(false) => Selected::One(1),
+                    Err(_) => Selected::None,
+                },
+            },
+            GuardKind::Choose => match self.get_number_or_array(&guard.selector, cell) {
+                Ok(NumberOrArray::Number(n)) => {
+                    let n = n as usize;
+                    if n >= 1 {
+                        Selected::One(n as u32 - 1)
+                    } else {
+                        Selected::None
+                    }
+                }
+                Ok(NumberOrArray::Array(_)) => Selected::All,
+                Err(_) => Selected::None,
+            },
+        }
+    }
+
+    fn static_graph(&self, formulas: &[CellReferenceIndex]) -> Graph {
         let mut node_of: HashMap<CellKey, u32, KeyBuild> = HashMap::default();
         for (index, cell) in formulas.iter().enumerate() {
             node_of.insert((cell.sheet, cell.row, cell.column), index as u32);
@@ -65,34 +263,45 @@ impl Model<'_> {
                 }
             }
         }
-        let mut edges: Vec<Vec<u32>> = Vec::with_capacity(formulas.len());
-        let mut areas = Vec::new();
-        for &cell in formulas {
-            areas.clear();
-            if let Some(f) = self.formula_index(cell) {
-                let node = &self.parsed_formulas[cell.sheet as usize][f as usize].0;
-                self.collect_areas(node, cell, &mut areas, 0);
-            }
-            let mut targets = Vec::new();
-            for &(sheet, row1, column1, row2, column2) in &areas {
+        let targets_of = |areas: &[(Area, u32)], out: &mut Vec<(u32, u32)>| {
+            for &((sheet, row1, column1, row2, column2), path) in areas {
                 let Some(columns) = index.get(&sheet) else {
                     continue;
                 };
                 for (_, rows) in columns.range(column1..=column2) {
-                    targets.extend(rows.range(row1..=row2).map(|(_, node)| *node));
+                    out.extend(rows.range(row1..=row2).map(|(_, node)| (*node, path)));
                 }
             }
+        };
+        let mut graph = Graph {
+            edges: Vec::with_capacity(formulas.len()),
+            paths: vec![(0, 0, 0)],
+            guards: Vec::new(),
+        };
+        let mut areas = Vec::new();
+        for (owner, &cell) in formulas.iter().enumerate() {
+            areas.clear();
+            let first_guard = graph.guards.len();
+            if let Some(f) = self.formula_index(cell) {
+                let node = &self.parsed_formulas[cell.sheet as usize][f as usize].0;
+                self.collect_areas(node, cell, &mut areas, 0, Some((owner as u32, &mut graph)));
+            }
+            let mut targets = Vec::new();
+            targets_of(&areas, &mut targets);
             targets.sort_unstable();
             targets.dedup();
-            edges.push(targets);
+            graph.edges.push(targets);
+            for guard in &mut graph.guards[first_guard..] {
+                let mut selector_areas = Vec::new();
+                self.collect_areas(&guard.selector, cell, &mut selector_areas, 0, None);
+                let mut t = Vec::new();
+                targets_of(&selector_areas, &mut t);
+                guard.targets = t.into_iter().map(|(n, _)| n).collect();
+                guard.targets.sort_unstable();
+                guard.targets.dedup();
+            }
         }
-        let members = strongly_connected_members(&edges);
-        formulas
-            .iter()
-            .zip(members)
-            .filter(|(_, member)| *member)
-            .map(|(cell, _)| (cell.sheet, cell.row, cell.column))
-            .collect()
+        graph
     }
 
     fn formula_index(&self, cell: CellReferenceIndex) -> Option<i32> {
@@ -102,10 +311,19 @@ impl Model<'_> {
         }
     }
 
-    /// Every area the formula names, as it would be read from `cell`.
-    fn collect_areas(&self, root: &Node, cell: CellReferenceIndex, out: &mut Vec<Area>, depth: usize) {
-        let mut work: Vec<&Node> = vec![root];
-        while let Some(node) = work.pop() {
+    /// Every area the formula names, as it would be read from `cell`, with
+    /// the branches it sits in. Without a graph, guards are not recorded and
+    /// every area is on path 0.
+    fn collect_areas(
+        &self,
+        root: &Node,
+        cell: CellReferenceIndex,
+        out: &mut Vec<(Area, u32)>,
+        depth: usize,
+        mut graph: Option<(u32, &mut Graph)>,
+    ) {
+        let mut work: Vec<(&Node, u32)> = vec![(root, 0)];
+        while let Some((node, path)) = work.pop() {
             match node {
                 Node::ReferenceKind {
                     sheet_index,
@@ -117,7 +335,7 @@ impl Model<'_> {
                 } => {
                     let row = if *absolute_row { *row } else { *row + cell.row };
                     let column = if *absolute_column { *column } else { *column + cell.column };
-                    out.push((*sheet_index, row, column, row, column));
+                    out.push(((*sheet_index, row, column, row, column), path));
                 }
                 Node::RangeKind {
                     sheet_index,
@@ -135,9 +353,53 @@ impl Model<'_> {
                     let c1 = if *absolute_column1 { *column1 } else { *column1 + cell.column };
                     let r2 = if *absolute_row2 { *row2 } else { *row2 + cell.row };
                     let c2 = if *absolute_column2 { *column2 } else { *column2 + cell.column };
-                    out.push((*sheet_index, r1.min(r2), c1.min(c2), r1.max(r2), c1.max(c2)));
+                    out.push(((*sheet_index, r1.min(r2), c1.min(c2), r1.max(r2), c1.max(c2)), path));
                 }
                 Node::FunctionKind { kind, args } => {
+                    let guard_kind = match kind {
+                        Function::If if args.len() == 2 || args.len() == 3 => Some(GuardKind::If),
+                        Function::Choose if args.len() >= 2 => Some(GuardKind::Choose),
+                        _ => None,
+                    };
+                    if let Some(guard_kind) = guard_kind {
+                        let literal = match (&args[0], guard_kind) {
+                            (Node::BooleanKind(b), GuardKind::If) => Some(if *b { 0 } else { 1 }),
+                            (Node::NumberKind(n), GuardKind::If) => {
+                                Some(if *n != 0.0 { 0 } else { 1 })
+                            }
+                            (Node::NumberKind(n), GuardKind::Choose) => {
+                                let n = *n as usize;
+                                Some(if n >= 1 { n as u32 - 1 } else { u32::MAX })
+                            }
+                            _ => None,
+                        };
+                        let branches = &args[1..];
+                        if let Some(selected) = literal {
+                            if let Some(branch) = branches.get(selected as usize) {
+                                work.push((branch, path));
+                            }
+                            continue;
+                        }
+                        work.push((&args[0], path));
+                        match graph.as_mut() {
+                            Some((owner, graph)) => {
+                                let g = graph.guards.len() as u32;
+                                graph.guards.push(Guard {
+                                    kind: guard_kind,
+                                    owner: *owner,
+                                    selector: args[0].clone(),
+                                    targets: Vec::new(),
+                                    pure: is_pure(&args[0]),
+                                });
+                                for (b, branch) in branches.iter().enumerate() {
+                                    graph.paths.push((path, g, b as u32));
+                                    work.push((branch, graph.paths.len() as u32 - 1));
+                                }
+                            }
+                            None => work.extend(branches.iter().map(|b| (b, path))),
+                        }
+                        continue;
+                    }
                     let skip_references = matches!(
                         kind,
                         Function::Row
@@ -157,7 +419,7 @@ impl Model<'_> {
                         if reference_only && is_plain_reference(arg) {
                             continue;
                         }
-                        work.push(arg);
+                        work.push((arg, path));
                     }
                 }
                 Node::DefinedNameKind { name, scope, .. } => {
@@ -171,20 +433,23 @@ impl Model<'_> {
                         .map(|(_, parsed)| parsed);
                     match found {
                         Some(ParsedDefinedName::CellReference(r)) => {
-                            out.push((r.sheet, r.row, r.column, r.row, r.column));
+                            out.push(((r.sheet, r.row, r.column, r.row, r.column), path));
                         }
                         Some(ParsedDefinedName::RangeReference(range)) => {
                             let (l, r) = (range.left, range.right);
-                            out.push((
+                            let area = (
                                 l.sheet,
                                 l.row.min(r.row),
                                 l.column.min(r.column),
                                 l.row.max(r.row),
                                 l.column.max(r.column),
-                            ));
+                            );
+                            out.push((area, path));
                         }
                         Some(ParsedDefinedName::Formula(formula)) => {
-                            self.collect_areas(formula, cell, out, depth + 1);
+                            let mut inner = Vec::new();
+                            self.collect_areas(formula, cell, &mut inner, depth + 1, None);
+                            out.extend(inner.into_iter().map(|(a, _)| (a, path)));
                         }
                         _ => {}
                     }
@@ -196,20 +461,22 @@ impl Model<'_> {
                 | Node::OpProductKind { left, right, .. }
                 | Node::OpPowerKind { left, right }
                 | Node::CompareKind { left, right, .. } => {
-                    work.push(right);
-                    work.push(left);
+                    work.push((right, path));
+                    work.push((left, path));
                 }
-                Node::OpUnionKind(nodes) => work.extend(nodes.iter()),
-                Node::LambdaDefKind { body, .. } => work.push(body),
+                Node::OpUnionKind(nodes) => work.extend(nodes.iter().map(|n| (n, path))),
+                Node::LambdaDefKind { body, .. } => work.push((body, path)),
                 Node::LambdaCallKind { lambda, args } => {
-                    work.push(lambda);
-                    work.extend(args.iter());
+                    work.push((lambda, path));
+                    work.extend(args.iter().map(|n| (n, path)));
                 }
-                Node::NamedFunctionKind { args, .. } => work.extend(args.iter()),
+                Node::NamedFunctionKind { args, .. } => {
+                    work.extend(args.iter().map(|n| (n, path)))
+                }
                 Node::ImplicitIntersection { child, .. } | Node::SpillRangeOperator { child } => {
-                    work.push(child)
+                    work.push((child, path))
                 }
-                Node::UnaryKind { right, .. } => work.push(right),
+                Node::UnaryKind { right, .. } => work.push((right, path)),
                 Node::BooleanKind(_)
                 | Node::NumberKind(_)
                 | Node::StringKind(_)
@@ -226,6 +493,33 @@ impl Model<'_> {
     }
 }
 
+impl Graph {
+    fn path_has_guard(&self, mut path: u32, guards: &[u32]) -> bool {
+        while path != 0 {
+            let (parent, g, _) = self.paths[path as usize];
+            if guards.contains(&g) {
+                return true;
+            }
+            path = parent;
+        }
+        false
+    }
+
+    /// Whether every guard of the path that was read selects its branch.
+    fn active(&self, mut path: u32, selected: &HashMap<u32, Selected>) -> bool {
+        while path != 0 {
+            let (parent, g, branch) = self.paths[path as usize];
+            match selected.get(&g) {
+                Some(Selected::One(b)) if *b != branch => return false,
+                Some(Selected::None) => return false,
+                _ => {}
+            }
+            path = parent;
+        }
+        true
+    }
+}
+
 fn is_plain_reference(node: &Node) -> bool {
     matches!(
         node,
@@ -233,20 +527,75 @@ fn is_plain_reference(node: &Node) -> bool {
     )
 }
 
-/// For every node, whether it lies on a cycle: Tarjan's algorithm, with an
-/// explicit stack so that a long chain does not use the stack of the thread.
-fn strongly_connected_members(edges: &[Vec<u32>]) -> Vec<bool> {
+/// Calls nothing volatile, nothing that makes a reference at run time, and
+/// no name, so what it reads is what its references name.
+fn is_pure(root: &Node) -> bool {
+    let mut work = vec![root];
+    while let Some(node) = work.pop() {
+        match node {
+            Node::FunctionKind { kind, args } => {
+                if matches!(
+                    kind,
+                    Function::Rand
+                        | Function::Randbetween
+                        | Function::Randarray
+                        | Function::Indirect
+                        | Function::Offset
+                ) {
+                    return false;
+                }
+                work.extend(args.iter());
+            }
+            Node::DefinedNameKind { .. }
+            | Node::NamedFunctionKind { .. }
+            | Node::LambdaCallKind { .. }
+            | Node::LambdaDefKind { .. }
+            | Node::OpRangeKind { .. }
+            | Node::TableNameKind(_) => return false,
+            Node::OpIntersectKind { left, right }
+            | Node::OpConcatenateKind { left, right }
+            | Node::OpSumKind { left, right, .. }
+            | Node::OpProductKind { left, right, .. }
+            | Node::OpPowerKind { left, right }
+            | Node::CompareKind { left, right, .. } => {
+                work.push(left);
+                work.push(right);
+            }
+            Node::OpUnionKind(nodes) => work.extend(nodes.iter()),
+            Node::ImplicitIntersection { child, .. } | Node::SpillRangeOperator { child } => {
+                work.push(child)
+            }
+            Node::UnaryKind { right, .. } => work.push(right),
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Strongly connected components, by Tarjan's algorithm with an explicit
+/// stack so that a long chain does not use the stack of the thread. Only
+/// `only` is visited when given. Returns the component of every node and the
+/// components, each one after every component it has an edge to.
+fn components(edges: &[Vec<u32>], only: Option<&[u32]>) -> (Vec<u32>, Vec<Vec<u32>>) {
     const UNSEEN: u32 = u32::MAX;
     let n = edges.len();
     let mut order = vec![UNSEEN; n];
     let mut low = vec![0u32; n];
     let mut on_stack = vec![false; n];
     let mut stack: Vec<u32> = Vec::new();
-    let mut member = vec![false; n];
+    let mut component = vec![UNSEEN; n];
+    let mut out: Vec<Vec<u32>> = Vec::new();
     let mut next = 0u32;
-    // (node, next edge to look at)
     let mut calls: Vec<(u32, usize)> = Vec::new();
-    for start in 0..n as u32 {
+    let all: Vec<u32>;
+    let starts: &[u32] = match only {
+        Some(s) => s,
+        None => {
+            all = (0..n as u32).collect();
+            &all
+        }
+    };
+    for &start in starts {
         if order[start as usize] != UNSEEN {
             continue;
         }
@@ -262,9 +611,7 @@ fn strongly_connected_members(edges: &[Vec<u32>]) -> Vec<bool> {
                 let w = edges[vu][*i];
                 *i += 1;
                 let wu = w as usize;
-                if w == v {
-                    member[vu] = true;
-                } else if order[wu] == UNSEEN {
+                if order[wu] == UNSEEN {
                     order[wu] = next;
                     low[wu] = next;
                     next += 1;
@@ -282,22 +629,21 @@ fn strongly_connected_members(edges: &[Vec<u32>]) -> Vec<bool> {
                 low[pu] = low[pu].min(low[vu]);
             }
             if low[vu] == order[vu] {
-                let mut component = Vec::new();
+                let id = out.len() as u32;
+                let mut members = Vec::new();
                 loop {
                     let w = stack.pop().expect("Tarjan stack");
                     on_stack[w as usize] = false;
-                    component.push(w);
+                    component[w as usize] = id;
+                    members.push(w);
                     if w == v {
                         break;
                     }
                 }
-                if component.len() > 1 {
-                    for w in component {
-                        member[w as usize] = true;
-                    }
-                }
+                members.sort_unstable();
+                out.push(members);
             }
         }
     }
-    member
+    (component, out)
 }

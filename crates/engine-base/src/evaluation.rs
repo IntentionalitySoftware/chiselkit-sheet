@@ -523,6 +523,21 @@ impl<'a> Model<'a> {
             dynamic_spills,
         } = self.survey();
         self.sync_anchor_order(dynamic_anchors);
+        #[cfg(feature = "static-cycles")]
+        self.evaluate_static_cycles(&formulas, dynamic_spills);
+        #[cfg(not(feature = "static-cycles"))]
+        self.evaluate_seeded(&formulas, dynamic_spills, Vec::new());
+        self.evaluate_conditional_formatting();
+    }
+
+    /// The passes of `evaluate`, with the cells of `seeds` taken as circular
+    /// from the start.
+    pub(crate) fn evaluate_seeded(
+        &mut self,
+        formulas: &[CellReferenceIndex],
+        dynamic_spills: Vec<(CellReferenceIndex, Cell)>,
+        seeds: Vec<CellKey>,
+    ) {
         // Every pass starts from the same sheet: what an abandoned pass wrote
         // is undone. This is what makes a pass a function of the anchor order.
         // The only changes to that sheet within an evaluation are the dropping
@@ -531,9 +546,8 @@ impl<'a> Model<'a> {
         // throughout, so they are found once.
         let mut spills_before = dynamic_spills;
         let mut log = RestartLog::new();
-        #[cfg(feature = "static-cycles")]
-        log.circular.extend(self.static_cycle_members(&formulas));
-        while let Some(restart) = self.run_pass(&log.circular, &formulas) {
+        log.circular = seeds;
+        while let Some(restart) = self.run_pass(&log.circular, formulas) {
             let marked = log.record(&restart, &mut self.evaluation.anchor_order);
             spills_before.retain(|(position, cell)| {
                 let dropped = match &restart {
@@ -551,7 +565,12 @@ impl<'a> Model<'a> {
             self.restore_dynamic_spills(&spills_before);
         }
         self.evaluation.restarts_in_last_evaluation = log.restarts;
-        self.evaluate_conditional_formatting();
+    }
+
+    /// Every dynamic anchor and spill cell as they are now.
+    #[cfg(feature = "static-cycles")]
+    pub(crate) fn current_dynamic_spills(&self) -> Vec<(CellReferenceIndex, Cell)> {
+        self.dynamic_spills()
     }
 
     /// Sets how many formulas deep the evaluation may recurse. A formula that

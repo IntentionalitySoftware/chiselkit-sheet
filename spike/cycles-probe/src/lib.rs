@@ -71,6 +71,16 @@ pub fn corpus() -> Vec<Case> {
         ("downstream", vec![(1, 1, "=B1"), (1, 2, "=A1"), (1, 3, "=A1+1"), (1, 4, "=C1+1")]),
         ("choose-lazy", vec![(1, 1, "=CHOOSE(1,5,A1)")]),
         ("C-reader-in-scc", vec![(1, 1, "=B1+C1"), (1, 2, "=A1"), (1, 3, "=ISERROR(B1)")]),
+        ("breaker-off", vec![(1, 2, "0"), (2, 2, "100"), (3, 2, "=IF($B$1=1,(B2+B4)/2*0.05,0)"), (4, 2, "=B2+B3")]),
+        ("breaker-on", vec![(1, 2, "1"), (2, 2, "100"), (3, 2, "=IF($B$1=1,(B2+B4)/2*0.05,0)"), (4, 2, "=B2+B3")]),
+        ("guard-levels-live", vec![(1, 3, "=IF(E1>0,C1,1)"), (1, 5, "=IF(D1,E1,2)"), (1, 4, "FALSE")]),
+        ("guard-levels-dead", vec![(1, 3, "=IF(E1>0,C1,1)"), (1, 5, "=IF(D1,E1,-2)"), (1, 4, "FALSE")]),
+        ("guard-in-scc", vec![(1, 1, "=IF(B1>0,B1,0)"), (1, 2, "=A1+1")]),
+        ("guard-volatile", vec![(1, 1, "=IF(RAND()>2,A1,1)")]),
+        ("guard-error", vec![(1, 1, "=IF(D1,A1,3)"), (1, 4, "=NA()")]),
+        ("guard-choose", vec![(1, 1, "=CHOOSE(D1,5,A1)"), (1, 4, "1"), (1, 2, "=CHOOSE(D1+1,5,B1)")]),
+        ("guard-range-cond", vec![(1, 1, "=SUM(IF(D1:D2,A1,1))"), (1, 4, "FALSE"), (2, 4, "FALSE")]),
+        ("guard-cross-sheet", vec![(1, 1, "=IF(Sheet1!D1,A2,0)+1"), (2, 1, "=A1*2"), (1, 4, "FALSE"), (3, 1, "=A2+A1")]),
     ];
     for (name, cells) in fixed {
         cases.push(one(name.to_string(), cells.into_iter().map(|(r, c, s)| (r, c, s.to_string())).collect()));
