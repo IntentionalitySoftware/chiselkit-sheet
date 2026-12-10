@@ -6,13 +6,22 @@
 //! recalculates the whole workbook, and the diff is derived by comparing
 //! every cell's typed value before and after the batch.
 
+mod integrity;
 mod journal;
+mod lineage;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, OnceLock};
 
-use engine_base::{cell::CellValue as RawValue, host_entropy, mock_time, types::CellType, Model};
+use engine_base::{
+    cell::CellValue as RawValue, host_entropy, mock_time, types::CellType, DefinedNameEntry, Model,
+};
+use serde::ser::{SerializeStruct, Serializer};
+use serde::Serialize;
 
 pub use journal::{formula_hash, CellChange, Edit, MutationDiff, RowDelta};
+
+use lineage::{FxMap, Graph};
 
 const WORKBOOK_NAME: &str = "Book1";
 const LOCALE: &str = "en";
@@ -23,6 +32,66 @@ const LAST_COLUMN: i32 = 16_384;
 
 /// A cell by `(sheet index, row, column)`.
 type Key = (u32, i32, i32);
+
+/// A cell by `(stable sheet ID, row, column)`, rows and columns one-based.
+pub type Addr = (u32, i32, i32);
+
+/// One address of a lineage proof.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineageNode {
+    pub cell: Addr,
+    pub value: CellValue,
+    /// The verbatim authored input of a stored formula; `None` otherwise.
+    pub formula: Option<Arc<str>>,
+    /// Direct resolved reads, ascending by address, without duplicates.
+    pub reads: Arc<[Addr]>,
+    /// The latest committed batch that set this non-formula, non-spill address.
+    pub last_tx: Option<u64>,
+}
+
+/// The reflexive transitive closure of `target` over current direct reads,
+/// one node per address, ascending by address.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineageProof {
+    pub target: Addr,
+    pub nodes: Vec<LineageNode>,
+}
+
+/// The kind of an integrity flag. The order is the lexical order of the names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub enum IntegrityKind {
+    CircularReference,
+    FormulaOverrideDetected,
+    OrphanNumericRow,
+}
+
+/// One integrity finding: its kind and the cells, ascending by address.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct IntegrityFlag {
+    pub kind: IntegrityKind,
+    pub cells: Vec<Addr>,
+}
+
+impl Serialize for LineageNode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut node = serializer.serialize_struct("LineageNode", 5)?;
+        node.serialize_field("cell", &self.cell)?;
+        node.serialize_field("value", &self.value)?;
+        node.serialize_field("formula", &self.formula.as_deref())?;
+        node.serialize_field("reads", &*self.reads)?;
+        node.serialize_field("last_tx", &self.last_tx)?;
+        node.end()
+    }
+}
+
+impl Serialize for LineageProof {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut proof = serializer.serialize_struct("LineageProof", 2)?;
+        proof.serialize_field("target", &self.target)?;
+        proof.serialize_field("nodes", &self.nodes)?;
+        proof.end()
+    }
+}
 
 /// The evaluated value of one cell.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +121,13 @@ pub struct Workbook {
     /// The last nonempty input of every authored cell, verbatim.
     inputs: BTreeMap<Key, String>,
     tx_id: u64,
+    /// The latest committed batch that set each address.
+    last_tx: FxMap<Key, u64>,
+    /// Literals whose committed preimage was a stored formula, and which
+    /// have stayed literals since.
+    overrides: BTreeSet<Key>,
+    /// The direct-read graph of the current committed state.
+    lineage: OnceLock<Arc<Graph>>,
 }
 
 /// The batch clock and entropy stream, installed on this thread for one
@@ -102,12 +178,103 @@ impl Workbook {
             ids,
             inputs: BTreeMap::new(),
             tx_id: 0,
+            last_tx: FxMap::default(),
+            overrides: BTreeSet::new(),
+            lineage: OnceLock::new(),
+        })
+    }
+
+    /// Creates an empty workbook with the sheet catalog `sheets` (first
+    /// `(1, "Sheet1")`) and workbook-scoped defined names `(name, expression)`.
+    /// This is setup, not a batch: the first `apply_batch` is still tx 1.
+    pub fn with_schema(sheets: &[(u32, String)], names: &[(String, String)]) -> Result<Self, String> {
+        let mut book = Self::new()?;
+        match sheets.first() {
+            Some((1, name)) if name == "Sheet1" => {}
+            _ => return Err("the catalog must start with (1, \"Sheet1\")".into()),
+        }
+        let ops: Vec<Edit> = sheets[1..]
+            .iter()
+            .map(|(sheet_id, name)| Edit::AddSheet {
+                sheet_id: *sheet_id,
+                name: name.clone(),
+            })
+            .collect();
+        book.validate(&ops, 0)?;
+        for (i, (sheet_id, name)) in sheets.iter().enumerate().skip(1) {
+            book.model.insert_sheet(name, i as u32, Some(*sheet_id))?;
+            book.ids.push(*sheet_id);
+        }
+        for (name, expression) in names {
+            book.model
+                .new_defined_name(DefinedNameEntry::new(name, expression))?;
+        }
+        Ok(book)
+    }
+
+    /// The lineage proof of `target` in the current committed workbook.
+    /// Reads nothing but committed state; never evaluates.
+    pub fn trace_cell(&self, target: Addr) -> Result<LineageProof, String> {
+        let (sheet_id, row, col) = target;
+        let sheet = self.index(sheet_id).ok_or("unknown sheet ID")?;
+        if !(1..=LAST_ROW).contains(&row) || !(1..=LAST_COLUMN).contains(&col) {
+            return Err(format!("cell ({row}, {col}) is outside the sheet"));
+        }
+        let graph = self.graph()?;
+        Ok(match graph.vertex(target) {
+            Some(v) => graph.trace(target, v),
+            None => LineageProof {
+                target,
+                nodes: vec![LineageNode {
+                    cell: target,
+                    value: CellValue::Blank,
+                    formula: None,
+                    reads: Arc::from(Vec::new()),
+                    last_tx: self.last_tx.get(&(sheet, row, col)).copied(),
+                }],
+            },
+        })
+    }
+
+    /// Formula overrides, orphan numeric rows next to summed ranges and
+    /// structural cycles in the current committed workbook, sorted.
+    pub fn verify_integrity(&self) -> Result<Vec<IntegrityFlag>, String> {
+        let graph = self.graph()?;
+        let values = self.values()?;
+        Ok(integrity::State {
+            model: &self.model,
+            ids: &self.ids,
+            inputs: &self.inputs,
+            values: &values,
+            graph: &graph,
+            overrides: &self.overrides,
+        }
+        .flags())
+    }
+
+    fn graph(&self) -> Result<Arc<Graph>, String> {
+        if let Some(graph) = self.lineage.get() {
+            return Ok(graph.clone());
+        }
+        let values = self.values()?;
+        let graph = Arc::new(self.build_graph(&values));
+        Ok(self.lineage.get_or_init(|| graph).clone())
+    }
+
+    fn build_graph(&self, values: &HashMap<Key, CellValue>) -> Graph {
+        Graph::build(lineage::Inputs {
+            model: &self.model,
+            ids: &self.ids,
+            inputs: &self.inputs,
+            values,
+            last_tx: &self.last_tx,
         })
     }
 
     /// Appends a sheet named `name`.
     pub fn add_sheet(&mut self, name: &str) -> Result<(), String> {
         self.model.add_sheet(name)?;
+        self.lineage = OnceLock::new();
         let id = self
             .model
             .workbook
@@ -130,12 +297,14 @@ impl Workbook {
         self.model
             .set_user_input(sheet, row, column, input.to_string())?;
         self.record_input((sheet, row, column), input);
+        self.lineage = OnceLock::new();
         Ok(())
     }
 
     /// Recalculates every formula in the workbook.
     pub fn evaluate(&mut self) -> Result<(), String> {
         self.model.evaluate();
+        self.lineage = OnceLock::new();
         Ok(())
     }
 
@@ -196,6 +365,19 @@ impl Workbook {
     ) -> Result<(MutationDiff, RowDelta), String> {
         self.validate(&ops, seed)?;
         let before = self.values()?;
+        let preimage: Vec<(Key, bool)> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Edit::Set {
+                    sheet_id, row, col, ..
+                } => self.index(*sheet_id).map(|sheet| {
+                    let key = (sheet, *row, *col);
+                    (key, self.stores_formula(key))
+                }),
+                Edit::AddSheet { .. } => None,
+            })
+            .collect();
+        self.lineage = OnceLock::new();
         let _host = HostScope::install(clock_ms, seed);
         let mut written: BTreeSet<Key> = BTreeSet::new();
         for op in &ops {
@@ -222,6 +404,19 @@ impl Workbook {
         self.model.evaluate();
         let after = self.values()?;
         self.tx_id += 1;
+        for key in &written {
+            self.last_tx.insert(*key, self.tx_id);
+        }
+        let (model, inputs) = (&self.model, &self.inputs);
+        self.overrides
+            .retain(|key| integrity::is_literal(model, inputs, *key));
+        for (key, was_formula) in preimage {
+            if was_formula && integrity::is_literal(model, inputs, key) {
+                self.overrides.insert(key);
+            }
+        }
+        let graph = Arc::new(self.build_graph(&after));
+        let _ = self.lineage.set(graph);
         let diff = self.diff(before, after, &written);
         let delta = RowDelta {
             tx_id: self.tx_id,
