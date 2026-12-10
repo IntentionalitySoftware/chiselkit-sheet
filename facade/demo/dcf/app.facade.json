@@ -1,0 +1,238 @@
+{
+  "facade": "acme_dcf",
+  "version": "0.1.0",
+  "title": "Acme Corp DCF valuation",
+  "description": "Five-year unlevered DCF. Change growth, margin and discount assumptions; read and explain the valuation.",
+  "inputs": {
+    "revenue_growth": {
+      "ref": "Assumptions!C5:G5",
+      "type": "number",
+      "unit": "ratio",
+      "labels": [
+        "FY2027",
+        "FY2028",
+        "FY2029",
+        "FY2030",
+        "FY2031"
+      ],
+      "minimum": -0.5,
+      "maximum": 1.0,
+      "description": "Year-over-year revenue growth per forecast year, as a ratio (0.08 = 8%)."
+    },
+    "ebit_margin": {
+      "ref": "Assumptions!C6:G6",
+      "type": "number",
+      "unit": "ratio",
+      "labels": [
+        "FY2027",
+        "FY2028",
+        "FY2029",
+        "FY2030",
+        "FY2031"
+      ],
+      "minimum": -1.0,
+      "maximum": 0.8,
+      "description": "EBIT as a share of revenue per forecast year."
+    },
+    "tax_rate": {
+      "ref": "Assumptions!C7",
+      "type": "number",
+      "unit": "ratio",
+      "minimum": 0,
+      "maximum": 0.6,
+      "description": "Cash tax rate on EBIT."
+    },
+    "wacc": {
+      "ref": "Assumptions!C12",
+      "type": "number",
+      "unit": "ratio",
+      "minimum": 0.02,
+      "maximum": 0.3,
+      "description": "Weighted average cost of capital."
+    },
+    "terminal_growth": {
+      "ref": "Assumptions!C13",
+      "type": "number",
+      "unit": "ratio",
+      "minimum": -0.02,
+      "maximum": 0.05,
+      "description": "Perpetual growth after FY2031."
+    }
+  },
+  "outputs": {
+    "enterprise_value": {
+      "ref": "Valuation!C7",
+      "unit": "USD_m",
+      "description": "Enterprise value."
+    },
+    "equity_value": {
+      "ref": "Valuation!C9",
+      "unit": "USD_m",
+      "description": "Equity value after net debt."
+    },
+    "value_per_share": {
+      "ref": "Valuation!C10",
+      "unit": "USD",
+      "description": "Equity value per diluted share."
+    },
+    "pv_explicit_fcf": {
+      "ref": "Valuation!C4",
+      "unit": "USD_m",
+      "description": "PV of FY2027-FY2031 free cash flow."
+    },
+    "pv_terminal_value": {
+      "ref": "Valuation!C6",
+      "unit": "USD_m",
+      "description": "PV of the Gordon terminal value."
+    },
+    "terminal_value_share": {
+      "ref": "Valuation!C11",
+      "unit": "ratio",
+      "description": "Share of EV from the terminal value."
+    },
+    "implied_exit_multiple": {
+      "ref": "Valuation!C12",
+      "unit": "x",
+      "description": "Terminal value / FY2031 EBIT."
+    },
+    "fcf": {
+      "ref": "Model!C12:G12",
+      "unit": "USD_m",
+      "labels": [
+        "FY2027",
+        "FY2028",
+        "FY2029",
+        "FY2030",
+        "FY2031"
+      ],
+      "description": "Unlevered free cash flow per year."
+    },
+    "sensitivity": {
+      "ref": "Valuation!C16:G20",
+      "unit": "USD",
+      "description": "Value per share; rows WACC -2%..+2%, columns terminal growth -1%..+1%."
+    }
+  },
+  "constraints": [
+    {
+      "left": "wacc",
+      "op": ">",
+      "right": "terminal_growth",
+      "margin": 0.01,
+      "message": "WACC must exceed terminal growth by at least 1 point."
+    }
+  ],
+  "guards": {
+    "outputs_must_not_error": [
+      "enterprise_value",
+      "value_per_share"
+    ]
+  },
+  "tools": [
+    {
+      "name": "set_growth_assumptions",
+      "description": "Set the revenue growth path and optionally the terminal growth. Returns only the valuation KPIs that moved.",
+      "kind": "update",
+      "params": {
+        "revenue_growth": {
+          "input": "revenue_growth",
+          "required": false
+        },
+        "terminal_growth": {
+          "input": "terminal_growth",
+          "required": false
+        }
+      },
+      "returns": [
+        "enterprise_value",
+        "equity_value",
+        "value_per_share",
+        "pv_explicit_fcf",
+        "pv_terminal_value",
+        "terminal_value_share",
+        "implied_exit_multiple",
+        "fcf"
+      ]
+    },
+    {
+      "name": "set_margin_assumptions",
+      "description": "Set the EBIT margin path and optionally the tax rate. Returns only the valuation KPIs that moved.",
+      "kind": "update",
+      "params": {
+        "ebit_margin": {
+          "input": "ebit_margin",
+          "required": false
+        },
+        "tax_rate": {
+          "input": "tax_rate",
+          "required": false
+        }
+      },
+      "returns": [
+        "enterprise_value",
+        "equity_value",
+        "value_per_share",
+        "pv_explicit_fcf",
+        "pv_terminal_value",
+        "terminal_value_share",
+        "implied_exit_multiple",
+        "fcf"
+      ]
+    },
+    {
+      "name": "set_discount_rate",
+      "description": "Set the WACC. Accepts percent (9 = 9%). Returns only the valuation KPIs that moved.",
+      "kind": "update",
+      "params": {
+        "wacc_percent": {
+          "input": "wacc",
+          "scale": 0.01,
+          "unit": "percent",
+          "minimum": 2,
+          "maximum": 30,
+          "required": true
+        }
+      },
+      "returns": [
+        "enterprise_value",
+        "equity_value",
+        "value_per_share",
+        "pv_explicit_fcf",
+        "pv_terminal_value",
+        "terminal_value_share",
+        "implied_exit_multiple"
+      ]
+    },
+    {
+      "name": "get_valuation",
+      "description": "Read the current valuation KPIs and the assumptions that drive them.",
+      "kind": "read",
+      "returns": [
+        "enterprise_value",
+        "equity_value",
+        "value_per_share",
+        "pv_explicit_fcf",
+        "pv_terminal_value",
+        "terminal_value_share",
+        "implied_exit_multiple"
+      ],
+      "include_inputs": true
+    },
+    {
+      "name": "explain_valuation",
+      "description": "Explain one KPI: the declared assumptions it depends on, the intermediate KPIs on its path, and any hard-coded constants found in its formulas.",
+      "kind": "explain",
+      "targets": [
+        "enterprise_value",
+        "equity_value",
+        "value_per_share",
+        "pv_terminal_value",
+        "implied_exit_multiple"
+      ],
+      "trace": {
+        "expose_cells": true,
+        "max_cells": 200
+      }
+    }
+  ]
+}

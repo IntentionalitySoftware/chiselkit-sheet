@@ -1,0 +1,13 @@
+[package]
+name = "engine-facade"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "M6 spike: declarative domain-tool facade over engine-core"
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+regex-lite = "0.1.6"

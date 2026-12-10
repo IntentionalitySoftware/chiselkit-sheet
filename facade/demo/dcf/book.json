@@ -1,0 +1,1179 @@
+[
+{
+"op": "add_sheet",
+"sheet_id": 2,
+"name": "Assumptions"
+},
+{
+"op": "add_sheet",
+"sheet_id": 3,
+"name": "Model"
+},
+{
+"op": "add_sheet",
+"sheet_id": 4,
+"name": "Valuation"
+},
+{
+"op": "set",
+"sheet_id": 1,
+"row": 1,
+"col": 1,
+"input": "Acme Corp - 5-year unlevered DCF (USD millions)"
+},
+{
+"op": "set",
+"sheet_id": 1,
+"row": 2,
+"col": 1,
+"input": "Edit through the facade only: Assumptions drive Model drive Valuation"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 2,
+"col": 2,
+"input": "Company"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 2,
+"col": 3,
+"input": "Acme Corp"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 4,
+"col": 2,
+"input": "Fiscal year"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 4,
+"col": 3,
+"input": "2027"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 4,
+"col": 4,
+"input": "2028"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 4,
+"col": 5,
+"input": "2029"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 4,
+"col": 6,
+"input": "2030"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 4,
+"col": 7,
+"input": "2031"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 5,
+"col": 2,
+"input": "Revenue growth"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 5,
+"col": 3,
+"input": "0.12"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 5,
+"col": 4,
+"input": "0.1"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 5,
+"col": 5,
+"input": "0.08"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 5,
+"col": 6,
+"input": "0.06"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 5,
+"col": 7,
+"input": "0.05"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 6,
+"col": 2,
+"input": "EBIT margin"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 6,
+"col": 3,
+"input": "0.18"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 6,
+"col": 4,
+"input": "0.19"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 6,
+"col": 5,
+"input": "0.2"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 6,
+"col": 6,
+"input": "0.21"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 6,
+"col": 7,
+"input": "0.21"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 7,
+"col": 2,
+"input": "Tax rate"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 7,
+"col": 3,
+"input": "0.25"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 8,
+"col": 2,
+"input": "D&A % revenue"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 8,
+"col": 3,
+"input": "0.04"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 9,
+"col": 2,
+"input": "Capex % revenue"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 9,
+"col": 3,
+"input": "0.05"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 10,
+"col": 2,
+"input": "NWC % incremental revenue"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 10,
+"col": 3,
+"input": "0.1"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 12,
+"col": 2,
+"input": "WACC"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 12,
+"col": 3,
+"input": "0.09"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 13,
+"col": 2,
+"input": "Terminal growth"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 13,
+"col": 3,
+"input": "0.025"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 15,
+"col": 2,
+"input": "Base revenue FY2026"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 15,
+"col": 3,
+"input": "1000"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 16,
+"col": 2,
+"input": "Net debt"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 16,
+"col": 3,
+"input": "250"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 17,
+"col": 2,
+"input": "Diluted shares (m)"
+},
+{
+"op": "set",
+"sheet_id": 2,
+"row": 17,
+"col": 3,
+"input": "100"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 4,
+"col": 2,
+"input": "Fiscal year"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 5,
+"col": 2,
+"input": "Revenue"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 6,
+"col": 2,
+"input": "EBIT"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 7,
+"col": 2,
+"input": "Taxes"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 8,
+"col": 2,
+"input": "NOPAT"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 9,
+"col": 2,
+"input": "D&A"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 10,
+"col": 2,
+"input": "Capex"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 11,
+"col": 2,
+"input": "Change in NWC"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 12,
+"col": 2,
+"input": "Unlevered FCF"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 13,
+"col": 2,
+"input": "Period"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 14,
+"col": 2,
+"input": "Discount factor"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 15,
+"col": 2,
+"input": "PV of FCF"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 4,
+"col": 3,
+"input": "=Assumptions!C4"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 5,
+"col": 3,
+"input": "=Assumptions!$C$15*(1+Assumptions!C5)"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 6,
+"col": 3,
+"input": "=C5*Assumptions!C6"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 7,
+"col": 3,
+"input": "=-C6*Assumptions!$C$7"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 8,
+"col": 3,
+"input": "=C6+C7"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 9,
+"col": 3,
+"input": "=C5*Assumptions!$C$8"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 10,
+"col": 3,
+"input": "=-C5*Assumptions!$C$9"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 11,
+"col": 3,
+"input": "=-(C5-Assumptions!$C$15)*Assumptions!$C$10"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 12,
+"col": 3,
+"input": "=SUM(C8:C11)"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 13,
+"col": 3,
+"input": "=C4-Assumptions!$C$4+1"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 14,
+"col": 3,
+"input": "=1/(1+Assumptions!$C$12)^C13"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 15,
+"col": 3,
+"input": "=C12*C14"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 4,
+"col": 4,
+"input": "=Assumptions!D4"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 5,
+"col": 4,
+"input": "=C5*(1+Assumptions!D5)"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 6,
+"col": 4,
+"input": "=D5*Assumptions!D6"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 7,
+"col": 4,
+"input": "=-D6*Assumptions!$C$7"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 8,
+"col": 4,
+"input": "=D6+D7"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 9,
+"col": 4,
+"input": "=D5*Assumptions!$C$8"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 10,
+"col": 4,
+"input": "=-D5*Assumptions!$C$9"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 11,
+"col": 4,
+"input": "=-(D5-C5)*Assumptions!$C$10"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 12,
+"col": 4,
+"input": "=SUM(D8:D11)"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 13,
+"col": 4,
+"input": "=D4-Assumptions!$C$4+1"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 14,
+"col": 4,
+"input": "=1/(1+Assumptions!$C$12)^D13"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 15,
+"col": 4,
+"input": "=D12*D14"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 4,
+"col": 5,
+"input": "=Assumptions!E4"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 5,
+"col": 5,
+"input": "=D5*(1+Assumptions!E5)"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 6,
+"col": 5,
+"input": "=E5*Assumptions!E6"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 7,
+"col": 5,
+"input": "=-E6*Assumptions!$C$7"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 8,
+"col": 5,
+"input": "=E6+E7"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 9,
+"col": 5,
+"input": "=E5*Assumptions!$C$8"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 10,
+"col": 5,
+"input": "=-E5*Assumptions!$C$9"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 11,
+"col": 5,
+"input": "=-(E5-D5)*Assumptions!$C$10"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 12,
+"col": 5,
+"input": "=SUM(E8:E11)"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 13,
+"col": 5,
+"input": "=E4-Assumptions!$C$4+1"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 14,
+"col": 5,
+"input": "=1/(1+Assumptions!$C$12)^E13"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 15,
+"col": 5,
+"input": "=E12*E14"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 4,
+"col": 6,
+"input": "=Assumptions!F4"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 5,
+"col": 6,
+"input": "=E5*(1+Assumptions!F5)"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 6,
+"col": 6,
+"input": "=F5*Assumptions!F6"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 7,
+"col": 6,
+"input": "=-F6*Assumptions!$C$7"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 8,
+"col": 6,
+"input": "=F6+F7"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 9,
+"col": 6,
+"input": "=F5*Assumptions!$C$8"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 10,
+"col": 6,
+"input": "=-F5*Assumptions!$C$9"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 11,
+"col": 6,
+"input": "=-(F5-E5)*Assumptions!$C$10"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 12,
+"col": 6,
+"input": "=SUM(F8:F11)"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 13,
+"col": 6,
+"input": "=F4-Assumptions!$C$4+1"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 14,
+"col": 6,
+"input": "=1/(1+Assumptions!$C$12)^F13"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 15,
+"col": 6,
+"input": "=F12*F14"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 4,
+"col": 7,
+"input": "=Assumptions!G4"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 5,
+"col": 7,
+"input": "=F5*(1+Assumptions!G5)"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 6,
+"col": 7,
+"input": "=G5*Assumptions!G6"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 7,
+"col": 7,
+"input": "=-G6*Assumptions!$C$7"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 8,
+"col": 7,
+"input": "=G6+G7"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 9,
+"col": 7,
+"input": "=G5*Assumptions!$C$8"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 10,
+"col": 7,
+"input": "=-G5*Assumptions!$C$9"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 11,
+"col": 7,
+"input": "=-(G5-F5)*Assumptions!$C$10"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 12,
+"col": 7,
+"input": "=SUM(G8:G11)"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 13,
+"col": 7,
+"input": "=G4-Assumptions!$C$4+1"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 14,
+"col": 7,
+"input": "=1/(1+Assumptions!$C$12)^G13"
+},
+{
+"op": "set",
+"sheet_id": 3,
+"row": 15,
+"col": 7,
+"input": "=G12*G14"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 4,
+"col": 2,
+"input": "Sum of PV of FCF"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 4,
+"col": 3,
+"input": "=SUM(Model!C15:G15)"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 5,
+"col": 2,
+"input": "Terminal value (Gordon)"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 5,
+"col": 3,
+"input": "=Model!G12*(1+Assumptions!C13)/(Assumptions!C12-Assumptions!C13)"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 6,
+"col": 2,
+"input": "PV of terminal value"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 6,
+"col": 3,
+"input": "=C5*Model!G14"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 7,
+"col": 2,
+"input": "Enterprise value"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 7,
+"col": 3,
+"input": "=C4+C6"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 8,
+"col": 2,
+"input": "Net debt"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 8,
+"col": 3,
+"input": "=Assumptions!C16"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 9,
+"col": 2,
+"input": "Equity value"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 9,
+"col": 3,
+"input": "=C7-C8"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 10,
+"col": 2,
+"input": "Value per share (USD)"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 10,
+"col": 3,
+"input": "=C9/Assumptions!C17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 11,
+"col": 2,
+"input": "Terminal value % of EV"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 11,
+"col": 3,
+"input": "=C6/C7"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 12,
+"col": 2,
+"input": "Implied exit EV/EBIT"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 12,
+"col": 3,
+"input": "=C5/Model!G6"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 14,
+"col": 2,
+"input": "Sensitivity: value per share, WACC (down) x terminal growth (across)"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 15,
+"col": 3,
+"input": "=Assumptions!$C$13+-0.01"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 15,
+"col": 4,
+"input": "=Assumptions!$C$13+-0.005"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 15,
+"col": 5,
+"input": "=Assumptions!$C$13+0.0"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 15,
+"col": 6,
+"input": "=Assumptions!$C$13+0.005"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 15,
+"col": 7,
+"input": "=Assumptions!$C$13+0.01"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 16,
+"col": 2,
+"input": "=Assumptions!$C$12+-0.02"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 16,
+"col": 3,
+"input": "=(Model!C12/(1+$B16)^Model!C13+Model!D12/(1+$B16)^Model!D13+Model!E12/(1+$B16)^Model!E13+Model!F12/(1+$B16)^Model!F13+Model!G12/(1+$B16)^Model!G13+Model!$G$12*(1+C$15)/($B16-C$15)/(1+$B16)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 16,
+"col": 4,
+"input": "=(Model!C12/(1+$B16)^Model!C13+Model!D12/(1+$B16)^Model!D13+Model!E12/(1+$B16)^Model!E13+Model!F12/(1+$B16)^Model!F13+Model!G12/(1+$B16)^Model!G13+Model!$G$12*(1+D$15)/($B16-D$15)/(1+$B16)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 16,
+"col": 5,
+"input": "=(Model!C12/(1+$B16)^Model!C13+Model!D12/(1+$B16)^Model!D13+Model!E12/(1+$B16)^Model!E13+Model!F12/(1+$B16)^Model!F13+Model!G12/(1+$B16)^Model!G13+Model!$G$12*(1+E$15)/($B16-E$15)/(1+$B16)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 16,
+"col": 6,
+"input": "=(Model!C12/(1+$B16)^Model!C13+Model!D12/(1+$B16)^Model!D13+Model!E12/(1+$B16)^Model!E13+Model!F12/(1+$B16)^Model!F13+Model!G12/(1+$B16)^Model!G13+Model!$G$12*(1+F$15)/($B16-F$15)/(1+$B16)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 16,
+"col": 7,
+"input": "=(Model!C12/(1+$B16)^Model!C13+Model!D12/(1+$B16)^Model!D13+Model!E12/(1+$B16)^Model!E13+Model!F12/(1+$B16)^Model!F13+Model!G12/(1+$B16)^Model!G13+Model!$G$12*(1+G$15)/($B16-G$15)/(1+$B16)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 17,
+"col": 2,
+"input": "=Assumptions!$C$12+-0.01"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 17,
+"col": 3,
+"input": "=(Model!C12/(1+$B17)^Model!C13+Model!D12/(1+$B17)^Model!D13+Model!E12/(1+$B17)^Model!E13+Model!F12/(1+$B17)^Model!F13+Model!G12/(1+$B17)^Model!G13+Model!$G$12*(1+C$15)/($B17-C$15)/(1+$B17)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 17,
+"col": 4,
+"input": "=(Model!C12/(1+$B17)^Model!C13+Model!D12/(1+$B17)^Model!D13+Model!E12/(1+$B17)^Model!E13+Model!F12/(1+$B17)^Model!F13+Model!G12/(1+$B17)^Model!G13+Model!$G$12*(1+D$15)/($B17-D$15)/(1+$B17)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 17,
+"col": 5,
+"input": "=(Model!C12/(1+$B17)^Model!C13+Model!D12/(1+$B17)^Model!D13+Model!E12/(1+$B17)^Model!E13+Model!F12/(1+$B17)^Model!F13+Model!G12/(1+$B17)^Model!G13+Model!$G$12*(1+E$15)/($B17-E$15)/(1+$B17)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 17,
+"col": 6,
+"input": "=(Model!C12/(1+$B17)^Model!C13+Model!D12/(1+$B17)^Model!D13+Model!E12/(1+$B17)^Model!E13+Model!F12/(1+$B17)^Model!F13+Model!G12/(1+$B17)^Model!G13+Model!$G$12*(1+F$15)/($B17-F$15)/(1+$B17)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 17,
+"col": 7,
+"input": "=(Model!C12/(1+$B17)^Model!C13+Model!D12/(1+$B17)^Model!D13+Model!E12/(1+$B17)^Model!E13+Model!F12/(1+$B17)^Model!F13+Model!G12/(1+$B17)^Model!G13+Model!$G$12*(1+G$15)/($B17-G$15)/(1+$B17)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 18,
+"col": 2,
+"input": "=Assumptions!$C$12+0.0"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 18,
+"col": 3,
+"input": "=(Model!C12/(1+$B18)^Model!C13+Model!D12/(1+$B18)^Model!D13+Model!E12/(1+$B18)^Model!E13+Model!F12/(1+$B18)^Model!F13+Model!G12/(1+$B18)^Model!G13+Model!$G$12*(1+C$15)/($B18-C$15)/(1+$B18)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 18,
+"col": 4,
+"input": "=(Model!C12/(1+$B18)^Model!C13+Model!D12/(1+$B18)^Model!D13+Model!E12/(1+$B18)^Model!E13+Model!F12/(1+$B18)^Model!F13+Model!G12/(1+$B18)^Model!G13+Model!$G$12*(1+D$15)/($B18-D$15)/(1+$B18)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 18,
+"col": 5,
+"input": "=(Model!C12/(1+$B18)^Model!C13+Model!D12/(1+$B18)^Model!D13+Model!E12/(1+$B18)^Model!E13+Model!F12/(1+$B18)^Model!F13+Model!G12/(1+$B18)^Model!G13+Model!$G$12*(1+E$15)/($B18-E$15)/(1+$B18)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 18,
+"col": 6,
+"input": "=(Model!C12/(1+$B18)^Model!C13+Model!D12/(1+$B18)^Model!D13+Model!E12/(1+$B18)^Model!E13+Model!F12/(1+$B18)^Model!F13+Model!G12/(1+$B18)^Model!G13+Model!$G$12*(1+F$15)/($B18-F$15)/(1+$B18)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 18,
+"col": 7,
+"input": "=(Model!C12/(1+$B18)^Model!C13+Model!D12/(1+$B18)^Model!D13+Model!E12/(1+$B18)^Model!E13+Model!F12/(1+$B18)^Model!F13+Model!G12/(1+$B18)^Model!G13+Model!$G$12*(1+G$15)/($B18-G$15)/(1+$B18)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 19,
+"col": 2,
+"input": "=Assumptions!$C$12+0.01"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 19,
+"col": 3,
+"input": "=(Model!C12/(1+$B19)^Model!C13+Model!D12/(1+$B19)^Model!D13+Model!E12/(1+$B19)^Model!E13+Model!F12/(1+$B19)^Model!F13+Model!G12/(1+$B19)^Model!G13+Model!$G$12*(1+C$15)/($B19-C$15)/(1+$B19)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 19,
+"col": 4,
+"input": "=(Model!C12/(1+$B19)^Model!C13+Model!D12/(1+$B19)^Model!D13+Model!E12/(1+$B19)^Model!E13+Model!F12/(1+$B19)^Model!F13+Model!G12/(1+$B19)^Model!G13+Model!$G$12*(1+D$15)/($B19-D$15)/(1+$B19)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 19,
+"col": 5,
+"input": "=(Model!C12/(1+$B19)^Model!C13+Model!D12/(1+$B19)^Model!D13+Model!E12/(1+$B19)^Model!E13+Model!F12/(1+$B19)^Model!F13+Model!G12/(1+$B19)^Model!G13+Model!$G$12*(1+E$15)/($B19-E$15)/(1+$B19)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 19,
+"col": 6,
+"input": "=(Model!C12/(1+$B19)^Model!C13+Model!D12/(1+$B19)^Model!D13+Model!E12/(1+$B19)^Model!E13+Model!F12/(1+$B19)^Model!F13+Model!G12/(1+$B19)^Model!G13+Model!$G$12*(1+F$15)/($B19-F$15)/(1+$B19)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 19,
+"col": 7,
+"input": "=(Model!C12/(1+$B19)^Model!C13+Model!D12/(1+$B19)^Model!D13+Model!E12/(1+$B19)^Model!E13+Model!F12/(1+$B19)^Model!F13+Model!G12/(1+$B19)^Model!G13+Model!$G$12*(1+G$15)/($B19-G$15)/(1+$B19)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 20,
+"col": 2,
+"input": "=Assumptions!$C$12+0.02"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 20,
+"col": 3,
+"input": "=(Model!C12/(1+$B20)^Model!C13+Model!D12/(1+$B20)^Model!D13+Model!E12/(1+$B20)^Model!E13+Model!F12/(1+$B20)^Model!F13+Model!G12/(1+$B20)^Model!G13+Model!$G$12*(1+C$15)/($B20-C$15)/(1+$B20)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 20,
+"col": 4,
+"input": "=(Model!C12/(1+$B20)^Model!C13+Model!D12/(1+$B20)^Model!D13+Model!E12/(1+$B20)^Model!E13+Model!F12/(1+$B20)^Model!F13+Model!G12/(1+$B20)^Model!G13+Model!$G$12*(1+D$15)/($B20-D$15)/(1+$B20)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 20,
+"col": 5,
+"input": "=(Model!C12/(1+$B20)^Model!C13+Model!D12/(1+$B20)^Model!D13+Model!E12/(1+$B20)^Model!E13+Model!F12/(1+$B20)^Model!F13+Model!G12/(1+$B20)^Model!G13+Model!$G$12*(1+E$15)/($B20-E$15)/(1+$B20)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 20,
+"col": 6,
+"input": "=(Model!C12/(1+$B20)^Model!C13+Model!D12/(1+$B20)^Model!D13+Model!E12/(1+$B20)^Model!E13+Model!F12/(1+$B20)^Model!F13+Model!G12/(1+$B20)^Model!G13+Model!$G$12*(1+F$15)/($B20-F$15)/(1+$B20)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+},
+{
+"op": "set",
+"sheet_id": 4,
+"row": 20,
+"col": 7,
+"input": "=(Model!C12/(1+$B20)^Model!C13+Model!D12/(1+$B20)^Model!D13+Model!E12/(1+$B20)^Model!E13+Model!F12/(1+$B20)^Model!F13+Model!G12/(1+$B20)^Model!G13+Model!$G$12*(1+G$15)/($B20-G$15)/(1+$B20)^Model!$G$13-Assumptions!$C$16)/Assumptions!$C$17"
+}
+]
