@@ -7,13 +7,13 @@ publish = false
 
 [features]
 default = ["tier3_full"]
-tier0_calc = []
-tier1_table = ["tier0_calc"]
-tier2_finance = ["tier1_table"]
-tier3_full = ["tier2_finance"]
+tier0_calc = ["engine_base/tier0_calc"]
+tier1_table = ["tier0_calc", "engine_base/tier1_table"]
+tier2_finance = ["tier1_table", "engine_base/tier2_finance"]
+tier3_full = ["tier2_finance", "engine_base/tier3_full"]
 
 [dependencies]
-engine_base = { package = "engine-base", path = "../engine-base", features = ["mock_time"] }
+engine_base = { package = "engine-base", path = "../engine-base", default-features = false, features = ["mock_time"] }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

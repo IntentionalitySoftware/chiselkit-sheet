@@ -1,0 +1,27 @@
+baseline-nogate raw=2318754 opt=2142370 br=410585 imports=0
+
+B-tier0 raw=2319244 opt=2142850 br=410497 imports=0
+B2-tier0 raw=1912596 opt=1771642 br=332420 imports=0
+B2-tier1_table raw=2141483 opt=1980742 br=378409 imports=0
+B2-tier2_finance raw=2201047 opt=2036061 br=387735 imports=0
+B2-tier3_full raw=2318754 opt=2142434 br=410253 imports=0
+B2-tier0-utc raw=993939 opt=887596 br=260347 imports=0
+B2-tier3-xlsx raw=2917782 opt=2677535 br=590050 imports=6
+B2-tier0-xlsx raw=1594301 opt=1422346 br=439754 imports=6
+B2-tier3-xlsx-norng raw=2903169 opt=2664054 br=586745 imports=0
+probe-tier0 raw=996277 opt=890356 br=260457 imports=0
+probe-tier3 raw=2321112 opt=2146274 br=409885 imports=0
+B2-tier1_table-utc raw=1223812 opt=1097551 br=307302 imports=0
+B2-tier2_finance-utc raw=1283376 opt=1152870 br=316243 imports=0
+B3-tier0 raw=618578 opt=550009 br=177814 imports=0
+B3-tier1_table raw=783528 opt=695847 br=218492 imports=0
+B3-tier2_finance raw=800555 opt=711220 br=222427 imports=0
+B3-tier3_full raw=2318746 opt=2142362 br=410754 imports=0
+probeB2-tier1 raw=1226130 opt=1100896 br=307077 imports=0
+probeB2-tier3 raw=2321104 opt=2146266 br=410107 imports=0
+probeB3-tier1 raw=785858 opt=697903 br=218860 imports=0
+probeB3-tier3 raw=2321104 opt=2146266 br=409778 imports=0
+B4-tier1_table raw=782397 opt=694872 br=218807 imports=0
+probeB4-tier1 raw=784727 opt=696928 br=219061 imports=0
+B4-tier0_calc raw=618364 opt=549769 br=178008 imports=0
+B4-tier2_finance raw=799189 opt=709982 br=222454 imports=0

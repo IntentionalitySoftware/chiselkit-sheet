@@ -1,0 +1,31 @@
+total (code+data, no debug/names): 619081
+   123202  19.9%  ironcalc_base::language
+   100992  16.3%  ironcalc_base::model
+    91962  14.9%  data segment ".rodata"
+    81032  13.1%  ironcalc_base::expressions
+    53940   8.7%  core
+    21015   3.4%  chrono
+    16530   2.7%  <other: eval_a1>
+    14396   2.3%  alloc
+    11682   1.9%  engine_core
+    10908   1.8%  ironcalc_base::locale
+    10804   1.7%  ironcalc_base::formatter
+     9542   1.5%  ironcalc_base::types
+     7434   1.2%  dlmalloc
+     6205   1.0%  bitcode
+     5494   0.9%  ironcalc_base::evaluation
+     5388   0.9%  ironcalc_base::cf_types
+     4778   0.8%  ironcalc_base::conditional_formatting
+     4486   0.7%  <other: <str>::to_lowercase>
+     4309   0.7%  ironcalc_base::number_format
+     4025   0.7%  std
+     3885   0.6%  ironcalc_base::sheet_data
+     3155   0.5%  <other: <str>::to_uppercase>
+     3052   0.5%  hashbrown
+     2375   0.4%  compiler_builtins
+     1984   0.3%  ironcalc_base::calc_result
+     1439   0.2%  __rustc
+     1330   0.2%  ironcalc_base::functions::logical
+     1091   0.2%  trim_start_matches
+      848   0.1%  ryu
+      793   0.1%  ironcalc_base::functions::util

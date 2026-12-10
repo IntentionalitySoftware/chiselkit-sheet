@@ -128,6 +128,19 @@ impl Workbook {
         column: i32,
         input: &str,
     ) -> Result<(), String> {
+        if let Some((function, required_tier)) =
+            input.strip_prefix('=').and_then(capability::first_excluded)
+        {
+            let sheet_id = self.ids.get(sheet as usize).copied().unwrap_or(0);
+            return Err(capability::CapabilityNotInstalled {
+                required_tier,
+                function,
+                sheet_id,
+                row,
+                col: column,
+            }
+            .to_string());
+        }
         self.model
             .set_user_input(sheet, row, column, input.to_string())?;
         self.record_input((sheet, row, column), input);

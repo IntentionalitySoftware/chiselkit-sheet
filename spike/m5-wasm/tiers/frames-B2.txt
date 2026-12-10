@@ -1,0 +1,50 @@
+## tier0 native x86_64 release
+  evaluate_function: inlined (no symbol)
+  evaluate_node_or_union: ['1048 (push 6, sub 1000)']
+  evaluate_cell: ['344 (push 6, sub 296)']
+  evaluate_node_in_context: ['72 (push 2, sub 56)']
+## tier0 wasm32 (lto, opt z, pre wasm-opt)
+  evaluate_function: [4016]
+  evaluate_node_or_union: [672]
+  evaluate_cell: [208]
+  evaluate_node_in_context: [48]
+## tier1_table native x86_64 release
+  evaluate_function: ['0 (push 0, sub 0)']
+  evaluate_node_or_union: ['1064 (push 6, sub 1016)']
+  evaluate_cell: ['344 (push 6, sub 296)']
+  evaluate_node_in_context: ['72 (push 2, sub 56)']
+## tier1_table wasm32 (lto, opt z, pre wasm-opt)
+  evaluate_function: [5168]
+  evaluate_node_or_union: [672]
+  evaluate_cell: [208]
+  evaluate_node_in_context: [48]
+## tier2_finance native x86_64 release
+  evaluate_function: ['0 (push 0, sub 0)']
+  evaluate_node_or_union: ['1064 (push 6, sub 1016)']
+  evaluate_cell: ['344 (push 6, sub 296)']
+  evaluate_node_in_context: ['72 (push 2, sub 56)']
+## tier2_finance wasm32 (lto, opt z, pre wasm-opt)
+  evaluate_function: [5232]
+  evaluate_node_or_union: [672]
+  evaluate_cell: [208]
+  evaluate_node_in_context: [48]
+## tier3_full native x86_64 release
+  evaluate_function: ['0 (push 0, sub 0)']
+  evaluate_node_or_union: ['1064 (push 6, sub 1016)']
+  evaluate_cell: ['344 (push 6, sub 296)']
+  evaluate_node_in_context: ['72 (push 2, sub 56)']
+## tier3_full wasm32 (lto, opt z, pre wasm-opt)
+  evaluate_function: [6112]
+  evaluate_node_or_union: [672]
+  evaluate_cell: [208]
+  evaluate_node_in_context: [48]
+## ungated native x86_64 release
+  evaluate_function: ['0 (push 0, sub 0)']
+  evaluate_node_or_union: ['1064 (push 6, sub 1016)']
+  evaluate_cell: ['344 (push 6, sub 296)']
+  evaluate_node_in_context: ['72 (push 2, sub 56)']
+## ungated wasm32
+  evaluate_function: [6112]
+  evaluate_node_or_union: [672]
+  evaluate_cell: [208]
+  evaluate_node_in_context: [48]

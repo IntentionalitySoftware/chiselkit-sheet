@@ -10,3 +10,19 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[profile.wasm-size]
+inherits = "release"
+lto = true
+codegen-units = 1
+opt-level = "z"
+panic = "abort"
+strip = true
+
+[profile.wasm-names]
+inherits = "wasm-size"
+strip = false
+
+[profile.native-frames]
+inherits = "release"
+strip = false
