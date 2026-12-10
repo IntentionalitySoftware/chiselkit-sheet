@@ -55,3 +55,7 @@ rc=0
 python3 scripts/check-m2-evaluator.py || rc=$?
 echo "M2 gate exit codes: ${results[*]} evaluator=$rc"
 ((failed == 0 && rc == 0))
+
+echo '==> Checking M3 referee controls, lineage, integrity and release latency'
+python3 -B -m unittest discover -s tests/m3
+python3 -B tests/m3/gate.py --profile "${profiles[@]}"

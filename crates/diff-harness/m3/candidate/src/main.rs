@@ -1,0 +1,119 @@
+#[path = "../../wire.rs"]
+mod wire;
+
+use engine_core::{CellValue, Edit, IntegrityFlag, LineageNode, LineageProof, Workbook};
+use engine_store::SqliteStore;
+use serde::Serialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{env, hint::black_box, path::Path, time::Instant};
+
+#[derive(Serialize)]
+struct NodeFields<'a> {
+    cell: wire::Addr,
+    value: &'a CellValue,
+    formula: Option<&'a str>,
+    reads: &'a [wire::Addr],
+    last_tx: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct ProofFields<'a> {
+    target: wire::Addr,
+    nodes: Vec<NodeFields<'a>>,
+}
+
+fn main() {
+    let s = wire::scenario();
+    let args: Vec<_> = env::args().collect();
+    let mut store = args
+        .get(2)
+        .map(|p| SqliteStore::open(Path::new(p)).unwrap());
+    let mut replay = match args.get(1).map(String::as_str) {
+        Some("replay") => {
+            let rows = store.as_mut().unwrap().load().unwrap();
+            assert_eq!(rows.len(), s.steps.len());
+            Some(rows.into_iter())
+        }
+        None | Some("record" | "fixture") => None,
+        _ => panic!("unknown mode"),
+    };
+    let mut book = if s.names.is_empty() {
+        Workbook::new().unwrap()
+    } else {
+        Workbook::with_schema(&s.sheets, &s.names).unwrap()
+    };
+    for (i, step) in s.steps.into_iter().enumerate() {
+        let (ops, clock, seed) = if let Some(rows) = &mut replay {
+            let delta = rows.next().unwrap();
+            assert_eq!(delta.tx_id, i as u64 + 1);
+            (delta.ops, delta.clock_ms, delta.seed)
+        } else {
+            let mut ops = Vec::new();
+            if i == 0 && s.names.is_empty() {
+                ops.extend(s.sheets.iter().skip(1).map(|(id, name)| Edit::AddSheet {
+                    sheet_id: *id,
+                    name: name.clone(),
+                }));
+            }
+            ops.extend(
+                step.cells
+                    .into_iter()
+                    .map(|(sheet_id, row, col, input)| Edit::Set {
+                        sheet_id,
+                        row,
+                        col,
+                        input,
+                    }),
+            );
+            (ops, wire::CLOCK, 1)
+        };
+        let (diff, delta) = book.apply_batch(ops, clock, seed).unwrap();
+        assert_eq!(diff.tx_id, i as u64 + 1);
+        if let (None, Some(store)) = (&replay, &mut store) {
+            store.append(&delta).unwrap();
+        }
+        let mut proofs = Vec::new();
+        let mut ns = Vec::new();
+        for target in step.targets {
+            let start = Instant::now();
+            let proof: LineageProof = black_box(book.trace_cell(black_box(target)).unwrap());
+            let nodes: &[LineageNode] = black_box(proof.nodes.as_ref());
+            ns.push(start.elapsed().as_nanos() as u64);
+            let bytes = serde_json::to_string(&proof).unwrap();
+            let materialized = ProofFields {
+                target: proof.target,
+                nodes: nodes
+                    .iter()
+                    .map(|n| NodeFields {
+                        cell: n.cell,
+                        value: &n.value,
+                        formula: n.formula.as_deref(),
+                        reads: n.reads.as_ref(),
+                        last_tx: n.last_tx,
+                    })
+                    .collect(),
+            };
+            assert_eq!(
+                bytes,
+                serde_json::to_string(&materialized).unwrap(),
+                "proof fields differ from wire"
+            );
+            proofs.push(if args.get(1).is_some_and(|a| a == "fixture") {
+                format!("{:x}", Sha256::digest(bytes.as_bytes()))
+            } else {
+                bytes
+            });
+        }
+        for invalid in [(0, 1, 1), (1, 0, 1), (1, 1_048_577, 1), (1, 1, 16_385)] {
+            assert!(book.trace_cell(invalid).is_err());
+        }
+        let flags: Vec<IntegrityFlag> = book.verify_integrity().unwrap();
+        let flags = serde_json::to_string(&flags).unwrap();
+        assert_eq!(
+            flags,
+            serde_json::to_string(&book.verify_integrity().unwrap()).unwrap()
+        );
+        println!("{}", json!({"proofs":proofs,"flags":flags,"ns":ns}));
+    }
+}

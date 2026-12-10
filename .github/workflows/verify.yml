@@ -3,7 +3,7 @@ on:
   push:
     branches: ['m*']
   pull_request:
-    branches: [main, m1]
+    branches: [main, m1, m2]
 
 permissions:
   contents: read
@@ -29,6 +29,7 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-v2-${{ runner.os }}-${{ matrix.profile }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock', 'scripts/oracle.sha256') }}
+          restore-keys: cargo-v2-${{ runner.os }}-${{ matrix.profile }}-
       - run: scripts/verify.sh --profile "${{ matrix.profile }}"
         env:
           M2_SEED: ${{ github.run_id }}
