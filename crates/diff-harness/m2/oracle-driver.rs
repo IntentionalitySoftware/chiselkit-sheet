@@ -1,12 +1,7 @@
 #[path = "wire.rs"]
 mod wire;
 
-use ironcalc_base::{
-    cell::CellValue,
-    mock_time,
-    types::CellType,
-    Model,
-};
+use ironcalc_base::{cell::CellValue, mock_time, types::CellType, Model};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

@@ -36,9 +36,6 @@ fn main() {
             };
             (book.cell_input(p.0, p.1, p.2).unwrap(), value)
         });
-        println!(
-            "{}",
-            json!({"state":state, "diff":diff, "delta":delta})
-        );
+        println!("{}", json!({"state":state, "diff":diff, "delta":delta}));
     }
 }
