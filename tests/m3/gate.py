@@ -167,8 +167,9 @@ def p99_ns(samples):
     return sorted(samples)[math.ceil(0.99 * len(samples)) - 1]
 
 
-def check_candidate(profile, queue):
-    exe = build(profile, "candidate")
+def check_candidate(profile, queue, exe=None):
+    if exe is None:
+        exe = build(profile, "candidate")
     for name, directory, fixture in queue:
         s = json.loads((directory / "input.json").read_bytes())
         expected = json.loads((directory / "expected.json").read_bytes())

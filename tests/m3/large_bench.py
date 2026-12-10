@@ -42,9 +42,10 @@ def main():
             print(f"{spec.slug}: seed={args.seed} ledger_rows={count} cells={len(f['cells'])}", flush=True)
             queue.append((spec.slug, path, True))
         errors = []
+        candidate = gate.build("release", "candidate")
         for item in queue:
             try:
-                gate.check_candidate("release", [item])
+                gate.check_candidate("release", [item], candidate)
             except AssertionError as error:
                 errors.append(error)
         if errors:
