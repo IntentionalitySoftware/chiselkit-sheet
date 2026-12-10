@@ -74,4 +74,13 @@ done
 if [[ ${M3_DEEP:-0} == 1 && " ${profiles[*]} " == *" release "* ]]; then
     python3 -B tests/m3/large_bench.py --seed "${M3_SEED:-$M2_SEED}" || failed=1
 fi
+echo '==> Checking final M3 selector, template and lazy-query regressions'
+for profile in "${profiles[@]}"; do
+    selectors=0; templates=0; lazy=0
+    python3 -B tests/m3/round2_selectors.py --profile "$profile" || selectors=$?
+    python3 -B scripts/m3-template-round2.py --profile "$profile" || templates=$?
+    python3 -B tests/m3/lazy_schedule.py --profile "$profile" || lazy=$?
+    echo "M3 round 2 $profile: selectors=$selectors templates=$templates lazy=$lazy"
+    if (( selectors || templates || lazy )); then failed=1; fi
+done
 exit "$failed"
