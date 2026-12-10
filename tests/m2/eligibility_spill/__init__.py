@@ -9,6 +9,7 @@ import math
 import struct
 from itertools import combinations
 from operator import add, eq, ge, gt, le, lt, mul, ne, sub, truediv
+import re
 
 from fixture_formula import parse
 
@@ -109,6 +110,20 @@ class _Book:
                 return _UNKNOWN
             if _ERROR in (x, y):
                 return _ERROR
+            if op in ("+", "-", "*", "/"):
+                # Numeric text in a formula participates in arithmetic, not
+                # Python string concatenation/repetition. This fixture subset
+                # contains ordinary decimal literals, not locale/currency text.
+                nums = []
+                for operand in (x, y):
+                    if isinstance(operand, str):
+                        if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", operand):
+                            raise ValueError(f"unsupported numeric text in shape expression: {operand!r}")
+                        operand = float(operand)
+                    nums.append(operand)
+                x, y = nums
+            elif isinstance(x, str) and isinstance(y, str):
+                x, y = x.upper(), y.upper()
             try:
                 return _OPS[op](x, y)
             except (ZeroDivisionError, TypeError):

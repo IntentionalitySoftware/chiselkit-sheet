@@ -12,6 +12,18 @@ def _sentinels():
 
 
 def scenarios():
+    for name, test in (("case", '"JAN"="jan"'), ("numeric-text", '"1"+"2"=3')):
+        unchanged = [("A1", 1), ("A2", 2), ("A3", None)]
+        yield _case(
+            "spill-shape-language-" + name,
+            _batch([_set("A1", f"=IF({test},SEQUENCE(2),SEQUENCE(3))"), *_sentinels()],
+                   unchanged, expected_reasons=[SHAPE], oracle_sines=5),
+            _batch([_set("A1", "=SEQUENCE(2)")], unchanged,
+                   expected_reasons=[], oracle_sines=5),
+            _batch([_set("A1", "=SEQUENCE(3)")], [("A1", 1), ("A2", 2), ("A3", 3)],
+                   expected_reasons=[SHAPE], oracle_sines=5),
+        )
+
     # The two desired rectangles are disjoint. A1 reads its own wanted
     # child A2 and C1's live child C2; C1 reads A2. In the next full pass
     # C1 loses C2 and in the following one it gets it back.
