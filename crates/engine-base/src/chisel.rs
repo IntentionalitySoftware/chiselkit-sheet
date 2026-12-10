@@ -138,10 +138,11 @@ pub(crate) fn note_read(evaluation: &mut Evaluation, target: CellKey, spill: boo
 
 /// Puts on record that the formula running now resolved a reference to the
 /// area from `left` to `right`.
+#[inline(never)]
 pub(crate) fn note_range(
     evaluation: &mut Evaluation,
-    left: CellReferenceIndex,
-    right: CellReferenceIndex,
+    left: &CellReferenceIndex,
+    right: &CellReferenceIndex,
 ) {
     if let Some(reader) = evaluation.stack.last() {
         let reader = (reader.sheet, reader.row, reader.column);
@@ -322,13 +323,24 @@ fn family(kind: &Function) -> Option<u8> {
     }
 }
 
-/// The random function nodes in `node`, left to right as written.
-fn random_sites<'n>(node: &'n Node, found: &mut Vec<&'n Function>) {
+/// The identity of a random function node `kind` with arguments `args`
+/// while it runs: its first argument, or for a call without arguments the
+/// function itself. A copy of a node has an identity of its own.
+fn site_key(kind: &Function, args: &[Node]) -> usize {
+    match args.first() {
+        Some(first) => first as *const Node as usize,
+        None => kind as *const Function as usize,
+    }
+}
+
+/// The random function nodes in `node`, left to right as written, by
+/// identity (see `site_key`) and family.
+fn random_sites(node: &Node, found: &mut Vec<(usize, u8)>) {
     use Node::*;
     match node {
         FunctionKind { kind, args } => {
-            if family(kind).is_some() {
-                found.push(kind);
+            if let Some(of) = family(kind) {
+                found.push((site_key(kind, args), of));
             }
             args.iter().for_each(|a| random_sites(a, found));
         }
@@ -357,16 +369,13 @@ fn random_sites<'n>(node: &'n Node, found: &mut Vec<&'n Function>) {
     }
 }
 
-/// The site of the random function node `kind` among `sites`, the random
+/// The site of the random function node `key` among `sites`, the random
 /// function nodes of an authored formula: its family and its ordinal among
 /// the calls of the same family.
-fn authored_site(sites: &[&Function], kind: &Function) -> Option<(u8, u64)> {
-    let index = sites.iter().position(|site| std::ptr::eq(*site, kind))?;
-    let of = family(kind)?;
-    let ordinal = sites[..index]
-        .iter()
-        .filter(|site| family(site) == Some(of))
-        .count();
+fn authored_site(sites: &[(usize, u8)], key: usize) -> Option<(u8, u64)> {
+    let index = sites.iter().position(|site| site.0 == key)?;
+    let of = sites[index].1;
+    let ordinal = sites[..index].iter().filter(|site| site.1 == of).count();
     Some((of, ordinal as u64))
 }
 
@@ -402,19 +411,37 @@ struct Body {
 }
 
 thread_local! {
-    /// The random call sites running, innermost last.
-    static SITES: RefCell<Vec<Site>> = const { RefCell::new(Vec::new()) };
+    /// The keyed call site drawing now. A random function sets it after its
+    /// arguments are evaluated and right before it draws, so nothing else
+    /// runs in between.
+    static DRAWING: RefCell<Option<Site>> = const { RefCell::new(None) };
     /// The lambda bodies running, innermost last. A lambda runs a copy of its
     /// body, so a call site in it is found by its place in the copy.
     static BODIES: RefCell<Vec<Body>> = const { RefCell::new(Vec::new()) };
+    /// The lambdas about to run, innermost last, from the moment their body
+    /// is fetched to the moment it runs.
+    static PENDING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// Copies of formula nodes made in this pass to be run in place of their
+    /// originals, newest last. One is not taken off when its copy is dropped:
+    /// a node allocated later where a copy was cannot be in an older entry
+    /// while it lives, and lookups go newest first.
+    static COPIES: RefCell<Vec<Body>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The next number of the innermost keyed call site, if one is running. The
+/// Starts an evaluation pass: forgets the copies of the last one.
+pub(crate) fn begin_pass() {
+    DRAWING.with(|d| *d.borrow_mut() = None);
+    BODIES.with(|b| b.borrow_mut().clear());
+    PENDING.with(|p| p.borrow_mut().clear());
+    COPIES.with(|c| c.borrow_mut().clear());
+}
+
+/// The next number of the keyed call site drawing, if there is one. The
 /// first draw of a site is the keyed value itself; RANDARRAY draws more.
 pub(crate) fn host_random() -> Option<f64> {
-    SITES.with(|sites| {
-        let mut sites = sites.borrow_mut();
-        let site = sites.last_mut()?;
+    DRAWING.with(|site| {
+        let mut site = site.borrow_mut();
+        let site = site.as_mut()?;
         let x = if site.draws == 0 {
             site.state
         } else {
@@ -425,90 +452,202 @@ pub(crate) fn host_random() -> Option<f64> {
     })
 }
 
-/// Runs INDIRECT and OFFSET, putting on record what they resolved to, and a
-/// random function with a keyed site when the model has a host seed. `None`
-/// for every other function, or for a random one without a seed.
-pub(crate) fn host_function(
+// The hooks below are called from the functions of a formula's recursion.
+// `evaluate()` unwinds a recursion that has used a fixed amount of stack, and
+// where it unwinds decides where it enters a cycle and which cells it marks
+// `#CIRC!`. So none of them may grow the stack frame of its caller in a debug
+// build, where frames are largest and the gate runs: each is one call, out
+// of line, with at most six register arguments (references, or plain
+// integers), returning at most a flag, and none adds a local, holds a guard
+// or moves a value. Where a call still changed the register spills around
+// it, it moved to a spot where it does not. A hook that must not return a
+// guard keeps its state here instead (`PENDING`, `BODIES`, `COPIES`).
+// Compare frames with the pinned crate's after any change to a call site.
+
+/// Puts on record a read of the cell at `cell_reference` by the formula
+/// running now, if it holds a formula or is a spill cell.
+#[inline(never)]
+pub(crate) fn note_lookup(model: &mut Model, cell_reference: &CellReferenceIndex) {
+    let target = match model.fetch_cell(*cell_reference).as_deref() {
+        Some(Cell::SpillCell { a, .. }) => Some(((cell_reference.sheet, a.0, a.1), true)),
+        Some(cell) if FormulaCell::of(cell).is_some() => Some((key(*cell_reference), false)),
+        _ => None,
+    };
+    if let Some((target, spill)) = target {
+        note_read(&mut model.evaluation, target, spill);
+    }
+}
+
+/// A read that closes a cycle while formulas run in dependency order
+/// abandons that order (see `chisel_partial_pass`): returns whether it did.
+#[inline(never)]
+pub(crate) fn speculation_fails(model: &mut Model, cell_reference: &CellReferenceIndex) -> bool {
+    if !model.evaluation.chisel.speculating {
+        return false;
+    }
+    model.evaluation.chisel.speculation_failed();
+    model.evaluation.restart = Some(Restart::StaleCells(*cell_reference, Vec::new()));
+    true
+}
+
+/// A formula outside the frontier of a partial pass is taken as evaluated:
+/// returns whether the cell is one, after following what its run would read.
+#[inline(never)]
+pub(crate) fn read_outside(model: &mut Model, cell_reference: &CellReferenceIndex) -> bool {
+    if !model
+        .evaluation
+        .chisel
+        .outside_frontier(&key(*cell_reference))
+    {
+        return false;
+    }
+    model.chisel_read_outside(*cell_reference);
+    true
+}
+
+/// The state of the anchor at `anchor` in this pass if `state` has none: as
+/// an anchor outside the frontier of a partial pass is assumed to be (see
+/// `Hooks`).
+#[inline(never)]
+pub(crate) fn assume_state(
+    model: &Model,
+    anchor: &CellReferenceIndex,
+    state: &mut Option<CellState>,
+) {
+    if state.is_none() {
+        *state = model.evaluation.chisel.assumed_state(&key(*anchor));
+    }
+}
+
+/// Counts a run of the formula at `key`.
+#[inline(never)]
+pub(crate) fn begin_run(model: &mut Model, key: &CellKey) {
+    model.evaluation.chisel.begin_run(*key);
+}
+
+/// Records the area the anchor at `anchor` tries to spill over.
+#[inline(never)]
+pub(crate) fn note_wanted(
+    model: &mut Model,
+    anchor: &CellReferenceIndex,
+    width: &i32,
+    height: &i32,
+) {
+    model
+        .evaluation
+        .chisel
+        .wanted
+        .insert(key(*anchor), (*width, *height));
+}
+
+/// Runs RAND() at the node `kind`, keyed by its call site.
+#[inline(never)]
+pub(crate) fn rand(
     model: &mut Model,
     kind: &Function,
     args: &[Node],
     cell: CellReferenceIndex,
-) -> Option<CalcResult> {
-    if kind.returns_reference() {
-        let result = match kind {
-            Function::Indirect => model.fn_indirect(args, cell),
-            _ => model.fn_offset(args, cell),
-        };
-        if let CalcResult::Range { left, right } = &result {
-            note_range(&mut model.evaluation, *left, *right);
+) -> CalcResult {
+    draw_at(model, site_key(kind, args), 0, cell);
+    model.fn_rand(args, cell)
+}
+
+/// RANDBETWEEN (`family` 1) or RANDARRAY (2) with arguments `args`, evaluated,
+/// is about to draw: keys its draws by its call site.
+#[inline(never)]
+pub(crate) fn arm_site(model: &Model, args: &[Node], cell: &CellReferenceIndex, family: u8) {
+    let key = args
+        .first()
+        .map_or(0, |first| first as *const Node as usize);
+    draw_at(model, key, family, *cell);
+}
+
+fn draw_at(model: &Model, key: usize, family: u8, cell: CellReferenceIndex) {
+    let site = model.evaluation.chisel.seed.map(|seed| {
+        let (_, site) = model.call_site(key, family, cell);
+        let sheet_id = model
+            .workbook
+            .worksheets
+            .get(cell.sheet as usize)
+            .map_or(0, |w| w.sheet_id) as u64;
+        let mut state = [sheet_id, cell.row as u64, cell.column as u64, site]
+            .iter()
+            .fold(seed, |x, word| mix(x, *word));
+        if family != 0 {
+            state = mix(state, (family as u64) << 32);
         }
-        return Some(result);
+        Site { state, draws: 0 }
+    });
+    DRAWING.with(|drawing| *drawing.borrow_mut() = site);
+}
+
+/// Puts on record the reference INDIRECT resolved to.
+#[inline(never)]
+pub(crate) fn note_reference(
+    evaluation: &mut Evaluation,
+    parsed: &Result<crate::utils::ParsedReference, String>,
+) {
+    use crate::utils::ParsedReference;
+    match parsed {
+        Ok(ParsedReference::CellReference(reference)) => {
+            note_range(evaluation, reference, reference)
+        }
+        Ok(ParsedReference::Range(left, right)) => note_range(evaluation, left, right),
+        Err(_) => {}
     }
-    let family = family(kind)?;
-    let seed = model.evaluation.chisel.seed?;
-    let (_, site) = model.call_site(kind, cell);
-    let sheet_id = model
-        .workbook
-        .worksheets
-        .get(cell.sheet as usize)
-        .map_or(0, |w| w.sheet_id) as u64;
-    let mut state = [sheet_id, cell.row as u64, cell.column as u64, site]
-        .iter()
-        .fold(seed, |x, word| mix(x, *word));
-    if family != 0 {
-        state = mix(state, (family as u64) << 32);
-    }
-    SITES.with(|sites| sites.borrow_mut().push(Site { state, draws: 0 }));
-    let result = match family {
-        0 => model.fn_rand(args, cell),
-        1 => model.fn_randbetween(args, cell),
-        _ => model.fn_randarray(args, cell),
-    };
-    SITES.with(|sites| sites.borrow_mut().pop());
-    Some(result)
 }
 
 /// Remembers the authored call sites of the random functions in the body of
 /// the lambda `id`, made now from `body` in the formula of `cell`.
-pub(crate) fn lambda_defined(model: &mut Model, id: usize, body: &Node, cell: CellReferenceIndex) {
+#[inline(never)]
+pub(crate) fn lambda_defined(model: &mut Model, id: usize, body: &Node, cell: &CellReferenceIndex) {
+    let cell = *cell;
     let mut nodes = Vec::new();
     random_sites(body, &mut nodes);
     if nodes.is_empty() {
         model.evaluation.chisel.lambda_sites.remove(&id);
         return;
     }
-    let sites = nodes.iter().map(|k| model.call_site(k, cell)).collect();
+    let sites = nodes
+        .iter()
+        .map(|(key, of)| model.call_site(*key, *of, cell))
+        .collect();
     model.evaluation.chisel.lambda_sites.insert(id, sites);
 }
 
-/// A lambda body running; dropping it ends the body.
-pub(crate) struct BodyScope;
-
-impl Drop for BodyScope {
-    fn drop(&mut self) {
-        BODIES.with(|bodies| bodies.borrow_mut().pop());
-    }
+/// The lambda `id` is about to run (see `enter_lambda`).
+#[inline(never)]
+pub(crate) fn note_lambda(id: &usize) {
+    PENDING.with(|pending| pending.borrow_mut().push(*id));
 }
 
-/// Starts running `body`, the copy of the body of lambda `id` about to run.
-pub(crate) fn enter_lambda(model: &Model, id: Option<usize>, body: &Node) -> Option<BodyScope> {
-    let sites = model.evaluation.chisel.lambda_sites.get(&id?)?.clone();
+/// The lambda noted last will not run after all.
+#[inline(never)]
+pub(crate) fn drop_lambda() {
+    PENDING.with(|pending| pending.borrow_mut().pop());
+}
+
+/// Starts running `body`, the copy of the body of the lambda noted last.
+/// A random function in a lambda made elsewhere (a defined name) has no
+/// site in the formula running it.
+#[inline(never)]
+pub(crate) fn enter_lambda(model: &Model, body: &Node) {
+    let id = PENDING.with(|pending| pending.borrow_mut().pop());
     let mut found = Vec::new();
     random_sites(body, &mut found);
-    let nodes = found
-        .iter()
-        .map(|k| *k as *const Function as usize)
-        .collect();
+    let known = id.and_then(|id| model.evaluation.chisel.lambda_sites.get(&id));
+    let sites = match known {
+        Some(sites) if sites.len() == found.len() => sites.clone(),
+        _ => found.iter().map(|(_, of)| (*of, u64::MAX)).collect(),
+    };
+    let nodes = found.iter().map(|(key, _)| *key).collect();
     BODIES.with(|bodies| bodies.borrow_mut().push(Body { nodes, sites }));
-    Some(BodyScope)
 }
 
-/// The id of a lambda value, as `call_lambda` receives it.
-pub(crate) fn lambda_id(value: &CalcResult) -> Option<usize> {
-    match value {
-        CalcResult::Lambda(id) => Some(*id),
-        _ => None,
-    }
+/// Ends the lambda body entered last.
+#[inline(never)]
+pub(crate) fn leave_lambda() {
+    BODIES.with(|bodies| bodies.borrow_mut().pop());
 }
 
 fn key(cell: CellReferenceIndex) -> CellKey {
@@ -630,35 +769,53 @@ enum PassEnd {
 }
 
 impl Model<'_> {
-    /// The call site of the random function node `kind` running in the
-    /// formula of `cell`: its family and its zero-based ordinal among the
-    /// calls of that family as the formula is written, `u64::MAX` when it is
-    /// not part of the formula (a name defined elsewhere).
-    fn call_site(&self, kind: &Function, cell: CellReferenceIndex) -> (u8, u64) {
-        let address = kind as *const Function as usize;
-        let in_body = BODIES.with(|bodies| {
+    /// The call site of the random function node `key` of `family` running
+    /// in the formula of `cell`: its family and its zero-based ordinal among
+    /// the calls of that family as the formula is written, `u64::MAX` when it
+    /// is not part of the formula (a name defined elsewhere).
+    fn call_site(&self, key: usize, family: u8, cell: CellReferenceIndex) -> (u8, u64) {
+        let find = |bodies: &RefCell<Vec<Body>>| {
             bodies.borrow().iter().rev().find_map(|body| {
-                let index = body.nodes.iter().position(|n| *n == address)?;
+                let index = body.nodes.iter().position(|n| *n == key)?;
                 body.sites.get(index).copied()
             })
-        });
-        if let Some(site) = in_body {
+        };
+        if let Some(site) = BODIES.with(find).or_else(|| COPIES.with(find)) {
             return site;
         }
-        let fallback = (family(kind).unwrap_or(0), u64::MAX);
+        let elsewhere = (family, u64::MAX);
         let Some(formula) = self.fetch_cell(cell).as_deref().and_then(FormulaCell::of) else {
-            return fallback;
+            return elsewhere;
         };
         let Some((node, _)) = self
             .parsed_formulas
             .get(cell.sheet as usize)
             .and_then(|f| f.get(formula.f as usize))
         else {
-            return fallback;
+            return elsewhere;
         };
         let mut sites = Vec::new();
         random_sites(node, &mut sites);
-        authored_site(&sites, kind).unwrap_or(fallback)
+        if let Some(site) = authored_site(&sites, key) {
+            return site;
+        }
+        // Not a node of the formula, nor a copy of one put on record: a node
+        // of a defined name, or a copy made where no hook sees it. A copy
+        // is of the only call of its family the formula has, if it has one.
+        let mut named = Vec::new();
+        for name in self.parsed_defined_names.values() {
+            if let crate::names::ParsedDefinedName::Formula(node) = name {
+                random_sites(node, &mut named);
+            }
+        }
+        if named.iter().any(|site| site.0 == key) {
+            return elsewhere;
+        }
+        let mut same = sites.iter().filter(|site| site.1 == family);
+        match (same.next(), same.next()) {
+            (Some(_), None) => (family, 0),
+            _ => elsewhere,
+        }
     }
 
     /// Formulas run since the model was created (see `Hooks::formulas_run`).
@@ -1000,6 +1157,7 @@ impl Model<'_> {
     /// natural order: what completed before read no cycle and is the same in
     /// any order.
     pub fn chisel_partial_pass(&mut self, plan: &PassPlan) -> bool {
+        begin_pass();
         let frontier: HashSet<CellKey, KeyBuild> = plan
             .anchors
             .iter()
@@ -1188,4 +1346,339 @@ impl Model<'_> {
         }
         Some(PassEnd::Restart(restart))
     }
+}
+
+/// A formula as the driver's eligibility analysis sees it: references
+/// resolved to absolute positions, functions by name.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expr {
+    Number(f64),
+    Text(String),
+    Boolean(bool),
+    /// A name that is not a cell: a LET or LAMBDA variable, a defined name.
+    Name(String),
+    /// A cell; `sheet` is `None` when the sheet does not exist.
+    Cell {
+        sheet: Option<u32>,
+        row: i32,
+        column: i32,
+    },
+    /// The range between two cells of one sheet, corners as written; `sheet`
+    /// is `None` when no single existing sheet holds both.
+    Range {
+        sheet: Option<u32>,
+        from: (i32, i32),
+        to: (i32, i32),
+    },
+    /// `:` between expressions that are not both plain cells.
+    Span(Box<Expr>, Box<Expr>),
+    /// A function call, by its name without the `_xlfn.` prefixes.
+    Call(String, Vec<Expr>),
+    /// `+ - * / = <> < > <= >= & ^`.
+    Binary(&'static str, Box<Expr>, Box<Expr>),
+    /// Unary minus.
+    Negate(Box<Expr>),
+    /// Anything else, with its operands.
+    Other(Vec<Expr>),
+}
+
+fn function_name(kind: &Function) -> String {
+    let mut name = kind.to_xlsx_string();
+    while let Some(rest) = name
+        .strip_prefix("_xlfn.")
+        .or_else(|| name.strip_prefix("_xlws."))
+    {
+        name = rest.to_string();
+    }
+    name.to_uppercase()
+}
+
+/// `node`, parsed in the cell at `at`, as an [`Expr`].
+pub fn expr_of(node: &Node, at: (i32, i32)) -> Expr {
+    use Node::*;
+    let (row, column) = at;
+    let boxed = |n: &Node| Box::new(expr_of(n, at));
+    let all = |nodes: &[Node]| nodes.iter().map(|n| expr_of(n, at)).collect::<Vec<_>>();
+    match node {
+        BooleanKind(b) => Expr::Boolean(*b),
+        NumberKind(n) => Expr::Number(*n),
+        StringKind(s) => Expr::Text(s.clone()),
+        ReferenceKind {
+            sheet_index,
+            absolute_row,
+            absolute_column,
+            row: r,
+            column: c,
+            ..
+        } => Expr::Cell {
+            sheet: Some(*sheet_index),
+            row: place(*r, *absolute_row, row),
+            column: place(*c, *absolute_column, column),
+        },
+        WrongReferenceKind {
+            absolute_row,
+            absolute_column,
+            row: r,
+            column: c,
+            ..
+        } => Expr::Cell {
+            sheet: None,
+            row: place(*r, *absolute_row, row),
+            column: place(*c, *absolute_column, column),
+        },
+        RangeKind {
+            sheet_index,
+            absolute_row1,
+            absolute_column1,
+            row1,
+            column1,
+            absolute_row2,
+            absolute_column2,
+            row2,
+            column2,
+            ..
+        } => Expr::Range {
+            sheet: Some(*sheet_index),
+            from: (
+                place(*row1, *absolute_row1, row),
+                place(*column1, *absolute_column1, column),
+            ),
+            to: (
+                place(*row2, *absolute_row2, row),
+                place(*column2, *absolute_column2, column),
+            ),
+        },
+        WrongRangeKind {
+            absolute_row1,
+            absolute_column1,
+            row1,
+            column1,
+            absolute_row2,
+            absolute_column2,
+            row2,
+            column2,
+            ..
+        } => Expr::Range {
+            sheet: None,
+            from: (
+                place(*row1, *absolute_row1, row),
+                place(*column1, *absolute_column1, column),
+            ),
+            to: (
+                place(*row2, *absolute_row2, row),
+                place(*column2, *absolute_column2, column),
+            ),
+        },
+        OpRangeKind { left, right } => {
+            let (l, r) = (expr_of(left, at), expr_of(right, at));
+            let named = |n: &Node| match n {
+                ReferenceKind { sheet_name, .. } => sheet_name.is_some(),
+                _ => true,
+            };
+            match (&l, &r) {
+                (
+                    Expr::Cell {
+                        sheet: s1,
+                        row: r1,
+                        column: c1,
+                    },
+                    Expr::Cell {
+                        sheet: s2,
+                        row: r2,
+                        column: c2,
+                    },
+                ) => {
+                    let s2 = if named(right) { *s2 } else { *s1 };
+                    Expr::Range {
+                        sheet: if *s1 == s2 { *s1 } else { None },
+                        from: (*r1, *c1),
+                        to: (*r2, *c2),
+                    }
+                }
+                _ => Expr::Span(Box::new(l), Box::new(r)),
+            }
+        }
+        OpSumKind { kind, left, right } => Expr::Binary(
+            match kind {
+                crate::expressions::token::OpSum::Add => "+",
+                crate::expressions::token::OpSum::Minus => "-",
+            },
+            boxed(left),
+            boxed(right),
+        ),
+        OpProductKind { kind, left, right } => Expr::Binary(
+            match kind {
+                crate::expressions::token::OpProduct::Times => "*",
+                crate::expressions::token::OpProduct::Divide => "/",
+            },
+            boxed(left),
+            boxed(right),
+        ),
+        CompareKind { kind, left, right } => {
+            use crate::expressions::token::OpCompare::*;
+            Expr::Binary(
+                match kind {
+                    LessThan => "<",
+                    GreaterThan => ">",
+                    Equal => "=",
+                    LessOrEqualThan => "<=",
+                    GreaterOrEqualThan => ">=",
+                    NonEqual => "<>",
+                },
+                boxed(left),
+                boxed(right),
+            )
+        }
+        OpConcatenateKind { left, right } => Expr::Binary("&", boxed(left), boxed(right)),
+        OpPowerKind { left, right } => Expr::Binary("^", boxed(left), boxed(right)),
+        OpIntersectKind { left, right } => Expr::Other(vec![expr_of(left, at), expr_of(right, at)]),
+        OpUnionKind(areas) => Expr::Other(all(areas)),
+        FunctionKind { kind, args } => Expr::Call(function_name(kind), all(args)),
+        NamedFunctionKind { name, args, .. } => Expr::Call(name.to_uppercase(), all(args)),
+        LambdaDefKind { body, .. } => Expr::Other(vec![expr_of(body, at)]),
+        LambdaCallKind { lambda, args } => {
+            let mut operands = vec![expr_of(lambda, at)];
+            operands.extend(all(args));
+            Expr::Other(operands)
+        }
+        UnaryKind { kind, right } => match kind {
+            crate::expressions::token::OpUnary::Minus => Expr::Negate(boxed(right)),
+            crate::expressions::token::OpUnary::Percentage => Expr::Other(vec![expr_of(right, at)]),
+        },
+        ImplicitIntersection { child, .. } | SpillRangeOperator { child } => expr_of(child, at),
+        DefinedNameKind { name, .. } | NamedVariableKind { name, .. } => Expr::Name(name.clone()),
+        TableNameKind(name) => Expr::Name(name.clone()),
+        ArrayKind(_) | ErrorKind(_) | ParseErrorKind { .. } | EmptyArgKind => {
+            Expr::Other(Vec::new())
+        }
+    }
+}
+
+impl Model<'_> {
+    /// Whether `input` written to a cell makes a formula, and its text
+    /// without the prefix if so.
+    pub fn chisel_formula_text<'b>(&self, input: &'b str) -> Option<&'b str> {
+        if input.starts_with('\'') {
+            return None;
+        }
+        self.formula_without_prefix(input)
+    }
+
+    /// `input`, a formula as [`Model::chisel_formula_text`] finds it, parsed
+    /// as if written to `(sheet, row, column)` of a workbook whose sheets are
+    /// `sheets`, the way `set_user_input` parses it.
+    pub fn chisel_parse(
+        &self,
+        formula: &str,
+        sheets: &[String],
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Expr {
+        let mut parser = crate::expressions::parser::new_parser_english(
+            sheets.to_vec(),
+            Vec::new(),
+            self.workbook.tables.clone(),
+        );
+        let context = crate::expressions::types::CellReferenceRC {
+            sheet: sheets.get(sheet as usize).cloned().unwrap_or_default(),
+            row,
+            column,
+        };
+        let mut node = parser.parse(formula, &context);
+        if let Node::ParseErrorKind { .. } = node {
+            let retry = parser.parse(&format!("{formula})"), &context);
+            if !matches!(retry, Node::ParseErrorKind { .. }) {
+                node = retry;
+            }
+        }
+        expr_of(&node, (row, column))
+    }
+
+    /// Every spill cell of the workbook, with the anchor it belongs to:
+    /// `((sheet, row, column), (anchor row, anchor column))`.
+    pub fn chisel_spill_cells(&self) -> Vec<(Position, (i32, i32))> {
+        let mut found = Vec::new();
+        for (sheet, worksheet) in self.workbook.worksheets.iter().enumerate() {
+            for (row, column, cell) in worksheet.sheet_data.cells() {
+                if let Cell::SpillCell { a, .. } = &*cell {
+                    found.push(((sheet as u32, row, column), *a));
+                }
+            }
+        }
+        found
+    }
+}
+
+/// The arguments `first`, `second` and `third` of a call, at most three, as
+/// `enter_copy` takes them: one of them `NONE` is no argument.
+pub(crate) const fn picks(first: u8, second: u8, third: u8) -> u32 {
+    first as u32 | (second as u32) << 8 | (third as u32) << 16
+}
+
+/// No argument (see `picks`).
+pub(crate) const NONE: u8 = u8::MAX;
+
+/// The random function nodes of `copies`, copies of the arguments `picks`
+/// (see `picks`) of `args` made to be run in their place, take the call sites
+/// of the originals. An argument out of range is absent.
+#[inline(never)]
+pub(crate) fn enter_copy<C: AsRef<[Node]> + ?Sized>(
+    model: &Model,
+    cell: &CellReferenceIndex,
+    args: &[Node],
+    picks: u32,
+    copies: &C,
+) {
+    let originals: Vec<&Node> = [picks & 0xff, (picks >> 8) & 0xff, (picks >> 16) & 0xff]
+        .iter()
+        .filter(|i| **i != NONE as u32)
+        .filter_map(|i| args.get(*i as usize))
+        .collect();
+    copied(model, *cell, &originals, copies.as_ref());
+}
+
+/// `enter_copy` of all of `args`.
+#[inline(never)]
+pub(crate) fn enter_copy_all<C: AsRef<[Node]> + ?Sized>(
+    model: &Model,
+    cell: &CellReferenceIndex,
+    args: &[Node],
+    copies: &C,
+) {
+    let originals: Vec<&Node> = args.iter().collect();
+    copied(model, *cell, &originals, copies.as_ref());
+}
+
+/// `enter_copy` with the originals given one by one.
+#[inline(never)]
+pub(crate) fn enter_copy_of<C: AsRef<[Node]> + ?Sized>(
+    model: &Model,
+    cell: &CellReferenceIndex,
+    first: &Node,
+    second: &Node,
+    third: &Node,
+    copies: &C,
+) {
+    copied(model, *cell, &[first, second, third], copies.as_ref());
+}
+
+fn copied(model: &Model, cell: CellReferenceIndex, originals: &[&Node], copies: &[Node]) {
+    let mut from = Vec::new();
+    let mut to = Vec::new();
+    for original in originals {
+        random_sites(original, &mut from);
+    }
+    for copy in copies {
+        random_sites(copy, &mut to);
+    }
+    if from.is_empty() || from.len() != to.len() {
+        return;
+    }
+    let sites = from
+        .iter()
+        .map(|(key, of)| model.call_site(*key, *of, cell))
+        .collect();
+    let nodes = to.iter().map(|(key, _)| *key).collect();
+    COPIES.with(|copies| copies.borrow_mut().push(Body { nodes, sites }));
 }

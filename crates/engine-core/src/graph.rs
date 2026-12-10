@@ -8,7 +8,7 @@
 //! on the anchor; and the anchor depends on every cell of the area it covers
 //! or wanted to cover, since putting something there blocks it.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use engine_base::chisel::{Area, FormulaDeps};
 
@@ -27,8 +27,8 @@ const SMALL_AREA: i64 = 16;
 /// `(first, last, owner)`: the span of a rectangle along one row or column.
 type Spans = Vec<(i32, i32, Key)>;
 
-#[derive(Default)]
-struct RectIndex {
+#[derive(Default, Clone)]
+pub(crate) struct RectIndex {
     cells: HashMap<Key, Vec<Key>>,
     rows: HashMap<(u32, i32), Spans>,
     columns: HashMap<(u32, i32), Spans>,
@@ -41,7 +41,7 @@ fn clip(area: Area) -> Option<Area> {
 }
 
 impl RectIndex {
-    fn insert(&mut self, area: Area, owner: Key) {
+    pub(crate) fn insert(&mut self, area: Area, owner: Key) {
         let Some((sheet, r1, c1, r2, c2)) = clip(area) else {
             return;
         };
@@ -72,7 +72,7 @@ impl RectIndex {
         }
     }
 
-    fn remove(&mut self, area: Area, owner: Key) {
+    pub(crate) fn remove(&mut self, area: Area, owner: Key) {
         fn take<K: std::hash::Hash + Eq, T: PartialEq>(
             map: &mut HashMap<K, Vec<T>>,
             key: K,
@@ -108,7 +108,7 @@ impl RectIndex {
         }
     }
 
-    fn query(&self, (sheet, row, column): Key, out: &mut Vec<Key>) {
+    pub(crate) fn query(&self, (sheet, row, column): Key, out: &mut Vec<Key>) {
         if let Some(owners) = self.cells.get(&(sheet, row, column)) {
             out.extend_from_slice(owners);
         }
@@ -211,6 +211,8 @@ pub(crate) struct Graph {
     /// The areas each formula resolved dynamically when it last ran (also
     /// indexed in `ranges`).
     resolved: HashMap<Key, Vec<Area>>,
+    /// The same areas, by the positions they contain.
+    resolved_index: RectIndex,
     footprints: HashMap<Key, Footprint>,
     covers: RectIndex,
     /// Formulas by what makes them change without an edit.
@@ -307,6 +309,7 @@ impl Graph {
         if let Some(old) = self.resolved.remove(&key) {
             for area in old {
                 self.ranges.remove(area, key);
+                self.resolved_index.remove(area, key);
             }
         }
     }
@@ -328,6 +331,7 @@ impl Graph {
             resolved.dedup();
             for area in &resolved {
                 self.ranges.insert(*area, key);
+                self.resolved_index.insert(*area, key);
             }
             self.resolved.insert(key, resolved);
         }
@@ -345,136 +349,6 @@ impl Graph {
         } else {
             self.circ.remove(&key);
         }
-    }
-
-    /// The `#CIRC!` formulas reached from `start` through what they read,
-    /// `start` included: where a formula reading `start` enters the cycle.
-    fn cycle_region(&self, start: Key) -> Vec<Key> {
-        let mut seen: HashSet<Key> = HashSet::from([start]);
-        let mut todo = vec![start];
-        while let Some(key) = todo.pop() {
-            for target in self.reads.get(&key).into_iter().flatten() {
-                if self.circ.contains(target) && seen.insert(*target) {
-                    todo.push(*target);
-                }
-            }
-        }
-        let mut region: Vec<Key> = seen.into_iter().collect();
-        region.sort_unstable();
-        region
-    }
-
-    /// The formulas that read a `#CIRC!` formula, directly or through
-    /// others: the only ones through which a run can enter a cycle.
-    fn tainted(&self) -> HashSet<Key> {
-        let mut tainted: HashSet<Key> = self.circ.iter().copied().collect();
-        let mut todo: Vec<Key> = self.circ.iter().copied().collect();
-        let mut users = Vec::new();
-        while let Some(key) = todo.pop() {
-            let mut positions = vec![key];
-            if let Some(footprint) = self.footprints.get(&key) {
-                positions.extend(footprint.spilled(key));
-            }
-            for position in positions {
-                users.clear();
-                self.users(position, &mut users);
-                for &user in &users {
-                    if tainted.insert(user) {
-                        todo.push(user);
-                    }
-                }
-            }
-        }
-        tainted
-    }
-
-    /// The formulas among `tainted` that `key` is expected to read: what it
-    /// read last time, or what it names if it has not run since it was
-    /// written.
-    fn expected_reads(&self, key: &Key, tainted: &HashSet<Key>) -> Vec<Key> {
-        if let Some(read) = self.reads.get(key) {
-            return read
-                .iter()
-                .filter(|k| tainted.contains(k))
-                .copied()
-                .collect();
-        }
-        let Some(deps) = self.formulas.get(key) else {
-            return Vec::new();
-        };
-        let mut found: Vec<Key> = deps
-            .cells
-            .iter()
-            .filter(|k| tainted.contains(k))
-            .copied()
-            .collect();
-        for &(sheet, r1, c1, r2, c2) in &deps.ranges {
-            found.extend(tainted.iter().filter(|&&(s, r, c)| {
-                s == sheet && (r1..=r2).contains(&r) && (c1..=c2).contains(&c)
-            }));
-        }
-        found
-    }
-
-    /// The `#CIRC!` formulas outside `members` that running `start` reaches,
-    /// directly or through formulas outside `members` that it runs on the
-    /// way (`start` included).
-    fn circular_targets(
-        &self,
-        start: &[Key],
-        members: &HashSet<Key>,
-        tainted: &HashSet<Key>,
-    ) -> Vec<Key> {
-        let mut found = Vec::new();
-        let mut seen: HashSet<Key> = start.iter().copied().collect();
-        let mut todo: Vec<(Key, bool)> = start.iter().map(|k| (*k, true)).collect();
-        while let Some((at, first)) = todo.pop() {
-            if !first || !members.contains(&at) {
-                if self.circ.contains(&at) {
-                    found.push(at);
-                    continue;
-                }
-                if !first && !tainted.contains(&at) {
-                    continue;
-                }
-            }
-            for target in self.expected_reads(&at, tainted) {
-                if !members.contains(&target) && seen.insert(target) {
-                    todo.push((target, false));
-                }
-            }
-        }
-        found
-    }
-
-    /// Whether `evaluate()` may reach `from` before `bound`: `from` or a
-    /// formula that reads it, directly or through others, comes first in
-    /// natural order or is an anchor, which runs before every other formula.
-    fn reached_before(&self, from: Key, bound: Key) -> bool {
-        let mut seen: HashSet<Key> = HashSet::from([from]);
-        let mut todo = vec![from];
-        let mut users = Vec::new();
-        while let Some(key) = todo.pop() {
-            if key < bound || self.anchors.contains(&key) {
-                return true;
-            }
-            let mut positions = vec![key];
-            if let Some(footprint) = self.footprints.get(&key) {
-                if footprint.spill == Spill::Spilled {
-                    positions.extend(footprint.spilled(key));
-                }
-            }
-            for position in positions {
-                users.clear();
-                self.users(position, &mut users);
-                for &user in &users {
-                    if self.expects(&user, &key) && seen.insert(user) {
-                        todo.push(user);
-                    }
-                }
-            }
-        }
-        false
     }
 
     /// Whether the anchors changed since the last call.
@@ -525,194 +399,45 @@ impl Graph {
         out
     }
 
-    /// Formulas that depend on what is at `cell`.
-    fn users(&self, cell: Key, out: &mut Vec<Key>) {
-        if let Some(list) = self.readers.get(&cell) {
-            out.extend_from_slice(list);
-        }
-        self.ranges.query(cell, out);
-        self.covers.query(cell, out);
-    }
-
-    /// Whether `user` is expected to read the formula `from` when it runs:
-    /// it read it last time, or one of them has not run since it was written
-    /// (only reads of formulas are recorded, so a cell that was a constant
-    /// when `user` last ran is not on record).
-    fn expects(&self, user: &Key, from: &Key) -> bool {
-        match (self.reads.get(user), self.reads.contains_key(from)) {
-            (Some(read), true) => read.binary_search(from).is_ok(),
-            _ => true,
-        }
-    }
-
-    /// The formulas reached from the changed positions `changed` and the
-    /// formulas `forced`, and how to evaluate them. Anchors run first; the
-    /// others in dependency order, except those on a cycle or downstream of
-    /// one, judged by what each formula read when it last ran, which run in
-    /// natural order.
-    ///
-    /// A cycle's `#CIRC!` marks depend on where `evaluate()` enters it: the
-    /// first formula, in its order, that reads into it. A reached formula
-    /// that comes before every formula of a cycle region it reads, or an
-    /// anchor (anchors run first), may be that entry now; a rewritten one may
-    /// have been it. Either way the region is evaluated again.
-    pub(crate) fn plan(&self, changed: &BTreeSet<Key>, forced: &BTreeSet<Key>) -> Plan {
-        let mut members: HashSet<Key> = HashSet::new();
-        let mut order_found: Vec<Key> = Vec::new();
-        let mut edges: HashMap<Key, Vec<Key>> = HashMap::new();
-        let mut looped: HashSet<Key> = HashSet::new();
-        let mut queue: VecDeque<Key> = VecDeque::new();
+    /// Every formula that depends on one of `from`, transitively, through
+    /// what it names, what it last resolved, and the cells an array spills.
+    pub(crate) fn dependents(&self, from: &[Key]) -> BTreeSet<Key> {
+        let mut found: BTreeSet<Key> = BTreeSet::new();
+        let mut todo: Vec<Key> = from.to_vec();
         let mut users = Vec::new();
-        let mut admit = |key: Key, members: &mut HashSet<Key>, queue: &mut VecDeque<Key>| {
-            if members.insert(key) {
-                order_found.push(key);
-                queue.push_back(key);
-            }
-        };
-        for key in forced {
-            if self.is_formula(key) {
-                admit(*key, &mut members, &mut queue);
-            }
-        }
-        // A changed position that is not a formula is a source: what reads it,
-        // or what its old spill covered, is reached through it.
-        let mut sources: VecDeque<Key> = VecDeque::new();
-        for key in changed {
-            if self.is_formula(key) {
-                admit(*key, &mut members, &mut queue);
-            } else {
-                sources.push_back(*key);
-            }
-        }
-        let tainted = if self.circ.is_empty() {
-            HashSet::new()
-        } else {
-            self.tainted()
-        };
-        for &(reader, anchor, target) in &self.left_cycles {
-            if !tainted.contains(&target) {
-                continue;
-            }
-            for target in self.circular_targets(&[target], &HashSet::new(), &tainted) {
-                let region = self.cycle_region(target);
-                if anchor
-                    || region
-                        .first()
-                        .is_some_and(|first| self.reached_before(reader, *first))
-                {
-                    for key in region {
-                        admit(key, &mut members, &mut queue);
-                    }
-                }
-            }
-        }
-        loop {
-            let (from, is_member) = if let Some(k) = sources.pop_front() {
-                (k, false)
-            } else if let Some(k) = queue.pop_front() {
-                (k, true)
-            } else {
-                break;
-            };
-            let mut positions = vec![from];
-            if let Some(footprint) = self.footprints.get(&from) {
-                match footprint.spill {
-                    Spill::Spilled => positions.extend(footprint.spilled(from)),
-                    // A circular anchor's area was read by its inputs or by
-                    // anchors it reads: what reads there may change with it.
-                    Spill::Circular => positions.extend(footprint.area_cells(from)),
-                    Spill::Blocked => {}
-                }
-            }
-            if is_member && !self.circ.is_empty() {
-                for target in self.circular_targets(&[from], &members, &tainted) {
-                    let region = self.cycle_region(target);
-                    let entry = self.anchors.contains(&from)
-                        || region
-                            .first()
-                            .is_some_and(|first| self.reached_before(from, *first));
-                    if entry {
-                        for key in region {
-                            admit(key, &mut members, &mut queue);
-                        }
-                    }
-                }
-            }
-            let ordering = is_member && !self.anchors.contains(&from);
-            for position in positions {
-                users.clear();
-                self.users(position, &mut users);
-                for &user in &users {
-                    let edge =
-                        ordering && !self.anchors.contains(&user) && self.expects(&user, &from);
-                    if user == from {
-                        if edge {
-                            looped.insert(user);
-                        }
-                        continue;
-                    }
-                    if edge {
-                        edges.entry(from).or_default().push(user);
-                    }
-                    admit(user, &mut members, &mut queue);
-                }
-            }
-        }
-        for list in edges.values_mut() {
-            list.sort_unstable();
-            list.dedup();
-        }
-        let mut nodes: Vec<Key> = order_found
-            .iter()
-            .filter(|k| !self.anchors.contains(*k))
-            .copied()
-            .collect();
-        nodes.sort_unstable();
-        let components = components(&nodes, &edges);
-        let mut cyclic: HashSet<Key> = HashSet::new();
-        let mut todo: Vec<Key> = Vec::new();
-        for component in &components {
-            if component.len() > 1 || looped.contains(&component[0]) {
-                for key in component {
-                    if cyclic.insert(*key) {
-                        todo.push(*key);
-                    }
-                }
-            }
-        }
         while let Some(key) = todo.pop() {
-            for user in edges.get(&key).into_iter().flatten() {
-                if cyclic.insert(*user) {
-                    todo.push(*user);
+            let mut cells = vec![key];
+            if let Some(footprint) = self.footprint(&key) {
+                cells.extend(footprint.spilled(key));
+            }
+            for cell in cells {
+                users.clear();
+                if let Some(list) = self.readers.get(&cell) {
+                    users.extend_from_slice(list);
+                }
+                self.ranges.query(cell, &mut users);
+                self.resolved_users(cell, &mut users);
+                for user in users.drain(..) {
+                    if found.insert(user) {
+                        todo.push(user);
+                    }
                 }
             }
         }
-        let ordered: Vec<Key> = components
-            .into_iter()
-            .flatten()
-            .filter(|k| !cyclic.contains(k))
-            .collect();
-        let mut natural: Vec<Key> = cyclic.into_iter().collect();
-        natural.sort_unstable();
-        let mut anchors: Vec<Key> = order_found
-            .iter()
-            .filter(|k| self.anchors.contains(*k))
-            .copied()
-            .collect();
-        anchors.sort_unstable();
-        Plan {
-            members: order_found,
-            anchors,
-            ordered,
-            natural,
-        }
+        found
+    }
+
+    /// Formulas whose last run resolved a reference (INDIRECT, OFFSET, a
+    /// `:` between expressions) to an area holding `cell`.
+    pub(crate) fn resolved_users(&self, cell: Key, out: &mut Vec<Key>) {
+        self.resolved_index.query(cell, out);
     }
 }
 
 /// Tarjan's strongly connected components, iteratively, in dependency order:
 /// a component comes after every component it is reached from. Within one
 /// component the cells keep their natural order.
-fn components(nodes: &[Key], edges: &HashMap<Key, Vec<Key>>) -> Vec<Vec<Key>> {
+pub(crate) fn components(nodes: &[Key], edges: &HashMap<Key, Vec<Key>>) -> Vec<Vec<Key>> {
     const NONE: usize = usize::MAX;
     let index_of: HashMap<Key, usize> = nodes.iter().enumerate().map(|(i, k)| (*k, i)).collect();
     let n = nodes.len();

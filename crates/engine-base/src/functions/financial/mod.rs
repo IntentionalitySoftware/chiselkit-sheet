@@ -1889,6 +1889,14 @@ impl<'a> Model<'a> {
             Node::NumberKind(settlement_serial as f64),
             basis_node,
         ];
+        #[cfg(feature = "chiselkit")]
+        crate::chisel::enter_copy(
+            self,
+            &cell,
+            args,
+            const { crate::chisel::picks(4, crate::chisel::NONE, crate::chisel::NONE) },
+            &yearfrac_args,
+        );
         match self.fn_yearfrac(&yearfrac_args, cell) {
             CalcResult::Number(yf) => CalcResult::Number(par * rate * yf),
             error => error,

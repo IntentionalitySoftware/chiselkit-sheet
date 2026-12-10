@@ -19,11 +19,13 @@ impl<'a> Model<'a> {
         call_args: &[Node],
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        #[cfg(feature = "chiselkit")]
-        let chisel_id = crate::chisel::lambda_id(&lambda_result);
         let (parameters, body) = match lambda_result {
             CalcResult::Lambda(id) => match self.lambdas.get(&id) {
-                Some(l) => l.clone(),
+                Some(l) => {
+                    #[cfg(feature = "chiselkit")]
+                    crate::chisel::note_lambda(&id);
+                    l.clone()
+                }
                 None => {
                     return CalcResult::new_error(
                         Error::NAME,
@@ -37,6 +39,8 @@ impl<'a> Model<'a> {
         };
 
         if let Err(e) = check_arg_count(&parameters, call_args.len(), cell) {
+            #[cfg(feature = "chiselkit")]
+            crate::chisel::drop_lambda();
             return e;
         }
 
@@ -62,8 +66,10 @@ impl<'a> Model<'a> {
         }
 
         #[cfg(feature = "chiselkit")]
-        let _body = crate::chisel::enter_lambda(self, chisel_id, &patched_body);
+        crate::chisel::enter_lambda(self, &patched_body);
         let result = self.evaluate_node_in_context(&patched_body, cell);
+        #[cfg(feature = "chiselkit")]
+        crate::chisel::leave_lambda();
 
         for raw_id in bound_ids {
             self.variable_stack.remove(&raw_id);
@@ -80,11 +86,13 @@ impl<'a> Model<'a> {
         values: Vec<CalcResult>,
         cell: CellReferenceIndex,
     ) -> CalcResult {
-        #[cfg(feature = "chiselkit")]
-        let chisel_id = crate::chisel::lambda_id(&lambda_result);
         let (parameters, body) = match lambda_result {
             CalcResult::Lambda(id) => match self.lambdas.get(&id) {
-                Some(l) => l.clone(),
+                Some(l) => {
+                    #[cfg(feature = "chiselkit")]
+                    crate::chisel::note_lambda(&id);
+                    l.clone()
+                }
                 None => {
                     return CalcResult::new_error(
                         Error::NAME,
@@ -98,6 +106,8 @@ impl<'a> Model<'a> {
         };
 
         if let Err(e) = check_arg_count(&parameters, values.len(), cell) {
+            #[cfg(feature = "chiselkit")]
+            crate::chisel::drop_lambda();
             return e;
         }
 
@@ -120,8 +130,10 @@ impl<'a> Model<'a> {
         }
 
         #[cfg(feature = "chiselkit")]
-        let _body = crate::chisel::enter_lambda(self, chisel_id, &patched_body);
+        crate::chisel::enter_lambda(self, &patched_body);
         let result = self.evaluate_node_in_context(&patched_body, cell);
+        #[cfg(feature = "chiselkit")]
+        crate::chisel::leave_lambda();
 
         for raw_id in bound_ids {
             self.variable_stack.remove(&raw_id);

@@ -9,12 +9,14 @@
 
 mod graph;
 mod journal;
+mod policy;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use engine_base::chisel::PassPlan;
 use engine_base::{cell::CellValue as RawValue, mock_time, types::CellType, Model};
 use graph::{Footprint, Graph, Key, Plan, Spill};
+use policy::{Committed, Op, Policy};
 
 pub use journal::{formula_hash, CellChange, Edit, MutationDiff, RecalcStats, RowDelta};
 
@@ -53,6 +55,8 @@ pub struct Workbook {
     /// The last nonempty input of every authored cell, verbatim.
     inputs: BTreeMap<Key, String>,
     graph: Graph,
+    /// The static graph the eligibility of a full pass is decided on.
+    policy: Policy,
     tx_id: u64,
     /// Clock and seed of the last evaluation, `None` after an M1 one.
     clock: Option<i64>,
@@ -74,7 +78,8 @@ struct Recalc {
     /// Formulas that read the list of sheets when one was appended since
     /// the last step.
     resheeted: BTreeSet<Key>,
-    fallback: bool,
+    /// Why the whole workbook was evaluated, if it was.
+    fallback: Option<&'static str>,
 }
 
 fn valid_sheet_name(name: &str) -> bool {
@@ -98,6 +103,7 @@ impl Workbook {
             ids,
             inputs: BTreeMap::new(),
             graph: Graph::default(),
+            policy: Policy::default(),
             tx_id: 0,
             clock: None,
             seed: None,
@@ -106,6 +112,7 @@ impl Workbook {
 
     /// Appends a sheet named `name`.
     pub fn add_sheet(&mut self, name: &str) -> Result<(), String> {
+        self.policy.invalidate();
         self.model.add_sheet(name)?;
         let id = self
             .model
@@ -131,11 +138,13 @@ impl Workbook {
         column: i32,
         input: &str,
     ) -> Result<(), String> {
+        self.policy.invalidate();
         self.write((sheet, row, column), input)
     }
 
     /// Recalculates every formula in the workbook.
     pub fn evaluate(&mut self) -> Result<(), String> {
+        self.policy.invalidate();
         self.model.chisel_set_seed(None);
         self.model.evaluate();
         self.absorb_reads();
@@ -207,42 +216,102 @@ impl Workbook {
         let runs = self.model.chisel_formulas_run();
         mock_time::set_mock_time(clock_ms);
         self.model.chisel_set_seed(Some(seed));
+        let decision = self.decide(&ops, clock_ms, seed);
         let mut recalc = Recalc::default();
         let mut written: BTreeSet<Key> = BTreeSet::new();
+        // What every written cell held before the batch: a sheet appended
+        // earlier in the batch may already have evaluated over it.
         for op in &ops {
-            match op {
-                Edit::AddSheet { sheet_id, name } => {
-                    // IronCalc evaluates the workbook once the sheet is
-                    // added. Only a dynamic array carries anything of that
-                    // evaluation over to the final one (which spill came
-                    // first, and the anchor order), so what is pending is
-                    // evaluated now if it reaches an anchor.
-                    let reparsed = self.model.chisel_append_sheet(name, *sheet_id)?;
-                    self.ids.push(*sheet_id);
-                    recalc
-                        .resheeted
-                        .extend(self.refresh_sheet_dependents(reparsed));
-                    let forced = self.forced(&recalc, clock_ms, seed);
-                    let plan = self.graph.plan(&recalc.edited, &forced);
-                    if !plan.anchors.is_empty() {
-                        self.run_step(&mut recalc, plan, clock_ms, seed);
+            if let Edit::Set {
+                sheet_id, row, col, ..
+            } = op
+            {
+                match self.index(*sheet_id) {
+                    Some(sheet) => self.capture((sheet, *row, *col), &mut recalc.before),
+                    None => {
+                        let at = self.ids.len() as u32
+                            + ops
+                                .iter()
+                                .filter_map(|o| match o {
+                                    Edit::AddSheet { sheet_id: id, .. } => Some(id),
+                                    _ => None,
+                                })
+                                .position(|id| id == sheet_id)
+                                .unwrap_or(0) as u32;
+                        recalc
+                            .before
+                            .entry((at, *row, *col))
+                            .or_insert(CellValue::Blank);
                     }
-                }
-                Edit::Set {
-                    sheet_id,
-                    row,
-                    col,
-                    input,
-                } => {
-                    let key = (self.index(*sheet_id).ok_or("unknown sheet ID")?, *row, *col);
-                    self.capture(key, &mut recalc.before);
-                    self.write(key, input)?;
-                    recalc.edited.insert(key);
-                    written.insert(key);
                 }
             }
         }
-        self.step(&mut recalc, clock_ms, seed);
+        if let Some(reason) = decision.reason {
+            // As the oracle does: every sheet added evaluates the workbook,
+            // then the end of the batch does.
+            let all: Vec<Key> = self.graph.formulas().copied().collect();
+            for key in all {
+                self.capture(key, &mut recalc.before);
+            }
+            for op in &ops {
+                match op {
+                    Edit::AddSheet { sheet_id, name } => {
+                        let end = self.ids.len() as u32;
+                        self.model.insert_sheet(name, end, Some(*sheet_id))?;
+                        self.ids.push(*sheet_id);
+                        let all: Vec<Key> = self.graph.formulas().copied().collect();
+                        self.refresh_sheet_dependents(all);
+                    }
+                    Edit::Set {
+                        sheet_id,
+                        row,
+                        col,
+                        input,
+                    } => {
+                        let key = (self.index(*sheet_id).ok_or("unknown sheet ID")?, *row, *col);
+                        self.capture(key, &mut recalc.before);
+                        self.write(key, input)?;
+                        written.insert(key);
+                    }
+                }
+            }
+            self.policy.commit(decision);
+            self.evaluate_all(&mut recalc, clock_ms, seed, reason);
+        } else {
+            let mut rebound: Vec<Key> = Vec::new();
+            for op in &ops {
+                match op {
+                    Edit::AddSheet { sheet_id, name } => {
+                        let reparsed = self.model.chisel_append_sheet(name, *sheet_id)?;
+                        self.ids.push(*sheet_id);
+                        // Upstream's append parses every formula again: one
+                        // whose parse changed reads something else now.
+                        rebound.extend(reparsed.iter().copied());
+                        self.refresh_sheet_dependents(reparsed);
+                    }
+                    Edit::Set {
+                        sheet_id,
+                        row,
+                        col,
+                        input,
+                    } => {
+                        let key = (self.index(*sheet_id).ok_or("unknown sheet ID")?, *row, *col);
+                        self.capture(key, &mut recalc.before);
+                        self.write(key, input)?;
+                        recalc.edited.insert(key);
+                        written.insert(key);
+                    }
+                }
+            }
+            let mut formulas = decision.formulas.clone();
+            formulas.extend(self.graph.unsettled.iter().copied());
+            formulas.extend(self.graph.dependents(&rebound));
+            formulas.extend(rebound);
+            formulas.retain(|k| self.graph.is_formula(k));
+            self.policy.commit(decision);
+            let plan = self.plan(&formulas);
+            self.run_step(&mut recalc, plan, clock_ms, seed);
+        }
         self.tx_id += 1;
         let diff = self.diff(recalc, &written, runs);
         let delta = RowDelta {
@@ -332,19 +401,92 @@ impl Workbook {
         keys
     }
 
-    /// Formulas that change without an edit: those that read the clock, the
-    /// seed or the sheet list when it changed, and circular anchors that the
-    /// next evaluation would find blocked.
-    fn forced(&self, recalc: &Recalc, clock_ms: i64, seed: u64) -> BTreeSet<Key> {
-        let mut forced: BTreeSet<Key> = self.graph.unsettled.clone();
-        if self.clock != Some(clock_ms) {
-            forced.extend(self.graph.clock.iter().copied());
+    /// Decides, before the batch changes anything, whether it may be
+    /// evaluated by a full pass and which formulas it affects otherwise.
+    fn decide(&mut self, ops: &[Edit], clock_ms: i64, seed: u64) -> policy::Decision {
+        let mut ids = self.ids.clone();
+        let mut steps = Vec::with_capacity(ops.len());
+        for op in ops {
+            match op {
+                Edit::AddSheet { sheet_id, name } => {
+                    ids.push(*sheet_id);
+                    steps.push(Op::AddSheet(name));
+                }
+                Edit::Set {
+                    sheet_id,
+                    row,
+                    col,
+                    input,
+                } => {
+                    let sheet = ids.iter().position(|id| id == sheet_id).unwrap_or(0) as u32;
+                    steps.push(Op::Set((sheet, *row, *col), input));
+                }
+            }
         }
-        if self.seed != Some(seed) {
-            forced.extend(self.graph.random.iter().copied());
+        let mut policy = std::mem::take(&mut self.policy);
+        let value = |key: Key| self.value(key);
+        let committed = Committed {
+            model: &self.model,
+            inputs: &self.inputs,
+            graph: &self.graph,
+            value: &value,
+            clock_changed: self.clock != Some(clock_ms),
+            seed_changed: self.seed != Some(seed),
+        };
+        let decision = policy.decide(&committed, &steps);
+        self.policy = policy;
+        decision
+    }
+
+    /// How a partial pass evaluates `formulas`: anchors first, in the
+    /// anchor order, then the others, each after what it reads.
+    fn plan(&self, formulas: &BTreeSet<Key>) -> Plan {
+        let anchors: Vec<Key> = formulas
+            .iter()
+            .filter(|k| self.graph.anchors.contains(*k))
+            .copied()
+            .collect();
+        let ordered: Vec<Key> = self
+            .policy
+            .order(formulas, &self.graph)
+            .into_iter()
+            .filter(|k| !self.graph.anchors.contains(k))
+            .collect();
+        Plan {
+            members: formulas.iter().copied().collect(),
+            anchors,
+            ordered,
+            natural: Vec::new(),
         }
-        forced.extend(recalc.resheeted.iter().copied());
-        forced
+    }
+
+    /// Evaluates the whole workbook, as `evaluate()` does, for `reason`.
+    fn evaluate_all(
+        &mut self,
+        recalc: &mut Recalc,
+        clock_ms: i64,
+        seed: u64,
+        reason: &'static str,
+    ) {
+        self.graph.take_anchors_changed();
+        self.model.chisel_take_reads();
+        self.model.evaluate();
+        self.absorb_reads();
+        self.refresh_footprints();
+        self.refresh_circular();
+        let all: Vec<Key> = self.graph.formulas().copied().collect();
+        recalc.touched.extend(all);
+        for (anchor, footprint) in self.graph.footprints() {
+            for cell in footprint.spilled(*anchor) {
+                recalc.before.entry(cell).or_insert(CellValue::Blank);
+                recalc.touched.insert(cell);
+            }
+        }
+        recalc.touched.extend(recalc.before.keys().copied());
+        recalc.fallback = Some(reason);
+        recalc.edited.clear();
+        self.clock = Some(clock_ms);
+        self.seed = Some(seed);
     }
 
     /// Records the value of a cell before the batch changes it, with the
@@ -367,13 +509,6 @@ impl Workbook {
     fn value(&self, (sheet, row, column): Key) -> CellValue {
         self.cell_value(sheet, row, column)
             .unwrap_or(CellValue::Blank)
-    }
-
-    /// Evaluates what changed since the last step.
-    fn step(&mut self, recalc: &mut Recalc, clock_ms: i64, seed: u64) {
-        let forced = self.forced(recalc, clock_ms, seed);
-        let plan = self.graph.plan(&recalc.edited, &forced);
-        self.run_step(recalc, plan, clock_ms, seed);
     }
 
     /// Evaluates `plan` in a partial pass or, if a dynamic array changes
@@ -454,7 +589,7 @@ impl Workbook {
                     recalc.touched.insert(cell);
                 }
             }
-            recalc.fallback = true;
+            recalc.fallback = Some("spill_shape_change");
         }
         // Former anchors overwritten by this batch: their old cells moved.
         recalc.touched.extend(recalc.before.keys().copied());
@@ -604,8 +739,8 @@ impl Workbook {
             recomputed_dependents,
             stats: RecalcStats {
                 cells_evaluated: self.model.chisel_formulas_run() - runs,
-                full_recalc_fallback: recalc.fallback,
-                reason: recalc.fallback.then(|| "spill_shape_change".to_string()),
+                full_recalc_fallback: recalc.fallback.is_some(),
+                reason: recalc.fallback.map(str::to_string),
             },
         }
     }
@@ -722,7 +857,7 @@ mod batch_tests {
     }
 
     #[test]
-    fn inactive_back_edge_runs_each_formula_once() {
+    fn inactive_back_edge_is_a_disclosed_cycle_pass() {
         let mut wb = Workbook::new().unwrap();
         let mut chain: Vec<Edit> = (1..65)
             .map(|r| set(r, 1, &format!("=A{}+1", r + 1)))
@@ -731,7 +866,8 @@ mod batch_tests {
         apply(&mut wb, chain);
         let stats = apply(&mut wb, vec![set(1, 2, "1")]);
         assert_eq!(value(&wb, 1, 1), CellValue::Number(65.0));
-        assert_eq!(stats.cells_evaluated, 65);
+        assert!(stats.full_recalc_fallback);
+        assert_eq!(stats.reason.as_deref(), Some("cycle"));
     }
 
     #[test]
@@ -828,7 +964,7 @@ mod batch_tests {
     }
 
     #[test]
-    fn stable_circular_footprint_needs_no_full_pass() {
+    fn stable_circular_footprint_is_a_disclosed_cycle_pass() {
         let mut wb = Workbook::new().unwrap();
         apply(
             &mut wb,
@@ -839,8 +975,65 @@ mod batch_tests {
         );
         apply(&mut wb, vec![set(1, 4, "0")]);
         let stats = apply(&mut wb, vec![set(1, 4, "-1")]);
-        assert!(!stats.full_recalc_fallback);
-        assert_eq!(stats.cells_evaluated, 1);
+        assert!(stats.full_recalc_fallback);
+        assert_eq!(stats.reason.as_deref(), Some("cycle"));
         assert_eq!(value(&wb, 1, 1), circ());
+    }
+
+    fn add_sheet(sheet_id: u32, name: &str) -> Edit {
+        Edit::AddSheet {
+            sheet_id,
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn computed_indirect_finds_a_sheet_appended_later() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![set(1, 3, "7"), set(2, 2, "=INDIRECT(\"New!D\"&C1)")],
+        );
+        assert_eq!(value(&wb, 2, 2), CellValue::Error("#REF!".into()));
+        apply(&mut wb, vec![add_sheet(703, "New")]);
+        assert_eq!(value(&wb, 2, 2), CellValue::Number(0.0));
+    }
+
+    #[test]
+    fn reference_to_a_missing_sheet_binds_when_it_is_appended() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![set(1, 3, "3"), set(4, 2, "=SUM(OFFSET(New!B1,0,0,2,C1))")],
+        );
+        apply(&mut wb, vec![add_sheet(703, "New")]);
+        assert_eq!(value(&wb, 4, 2), CellValue::Number(0.0));
+    }
+
+    #[test]
+    fn written_cell_reports_its_value_before_the_batch() {
+        let mut wb = Workbook::new().unwrap();
+        let (diff, _) = wb
+            .apply_batch(
+                vec![set(4, 2, "=A3:D3"), add_sheet(703, "New"), set(4, 4, "1")],
+                0,
+                0,
+            )
+            .unwrap();
+        let d4 = diff
+            .changed_inputs
+            .iter()
+            .find(|c| (c.row, c.col) == (4, 4))
+            .unwrap();
+        assert_eq!(d4.before, CellValue::Blank);
+        assert_eq!(d4.after, CellValue::Number(1.0));
+    }
+
+    #[test]
+    fn write_into_an_unsized_array_blocks_it() {
+        let mut wb = Workbook::new().unwrap();
+        apply(&mut wb, vec![set(3, 2, "=D2:D4"), set(2, 3, "=B3#")]);
+        apply(&mut wb, vec![set(3, 3, "5")]);
+        assert_eq!(value(&wb, 2, 3), CellValue::Error("#SPILL!".into()));
     }
 }

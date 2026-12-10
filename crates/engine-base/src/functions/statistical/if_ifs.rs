@@ -31,6 +31,14 @@ impl<'a> Model<'a> {
     pub(crate) fn fn_countif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() == 2 {
             let arguments = vec![args[0].clone(), args[1].clone()];
+            #[cfg(feature = "chiselkit")]
+            crate::chisel::enter_copy(
+                self,
+                &cell,
+                args,
+                const { crate::chisel::picks(0, 1, crate::chisel::NONE) },
+                &arguments,
+            );
             self.fn_countifs(&arguments, cell)
         } else {
             CalcResult::new_args_number_error(cell)
@@ -42,9 +50,25 @@ impl<'a> Model<'a> {
     pub(crate) fn fn_averageif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() == 2 {
             let arguments = vec![args[0].clone(), args[0].clone(), args[1].clone()];
+            #[cfg(feature = "chiselkit")]
+            crate::chisel::enter_copy(
+                self,
+                &cell,
+                args,
+                const { crate::chisel::picks(0, 0, 1) },
+                &arguments,
+            );
             self.fn_averageifs(&arguments, cell)
         } else if args.len() == 3 {
             let arguments = vec![args[2].clone(), args[0].clone(), args[1].clone()];
+            #[cfg(feature = "chiselkit")]
+            crate::chisel::enter_copy(
+                self,
+                &cell,
+                args,
+                const { crate::chisel::picks(2, 0, 1) },
+                &arguments,
+            );
             self.fn_averageifs(&arguments, cell)
         } else {
             CalcResult::new_args_number_error(cell)
@@ -380,6 +404,15 @@ impl<'a> Model<'a> {
             _ => {
                 // Single criterion: delegate to SUMIFS, which returns a scalar.
                 let arguments = vec![sum_range.clone(), criteria_range.clone(), criteria.clone()];
+                #[cfg(feature = "chiselkit")]
+                crate::chisel::enter_copy_of(
+                    self,
+                    &cell,
+                    sum_range,
+                    criteria_range,
+                    criteria,
+                    &arguments,
+                );
                 return self.fn_sumifs(&arguments, cell);
             }
         };

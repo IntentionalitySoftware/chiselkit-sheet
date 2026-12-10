@@ -965,6 +965,8 @@ impl<'a> Model<'a> {
             })
         };
 
+        #[cfg(feature = "chiselkit")]
+        crate::chisel::note_reference(&mut self.evaluation, &parsed_reference);
         match parsed_reference {
             Ok(ParsedReference::CellReference(reference)) => CalcResult::Range {
                 left: reference,
@@ -1090,6 +1092,8 @@ impl<'a> Model<'a> {
             row: row_end,
             column: column_end,
         };
+        #[cfg(feature = "chiselkit")]
+        crate::chisel::note_range(&mut self.evaluation, &left, &right);
         CalcResult::Range { left, right }
     }
 

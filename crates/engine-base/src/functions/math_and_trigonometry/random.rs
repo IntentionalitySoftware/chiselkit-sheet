@@ -52,6 +52,8 @@ impl<'a> Model<'a> {
                 message: format!("{x}>{y}"),
             };
         }
+        #[cfg(feature = "chiselkit")]
+        crate::chisel::arm_site(self, args, &cell, 1);
         CalcResult::Number((x + random() * (y - x)).floor())
     }
 
@@ -176,6 +178,8 @@ impl<'a> Model<'a> {
             false
         };
 
+        #[cfg(feature = "chiselkit")]
+        crate::chisel::arm_site(self, args, &cell, 2);
         let mut result = Vec::with_capacity(rows);
         for _ in 0..rows {
             let mut row = Vec::with_capacity(columns);

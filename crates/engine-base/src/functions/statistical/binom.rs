@@ -331,6 +331,8 @@ impl<'a> Model<'a> {
         }
         let mut new_args = args.to_vec();
         new_args.push(Node::BooleanKind(false));
+        #[cfg(feature = "chiselkit")]
+        crate::chisel::enter_copy_all(self, &cell, args, &new_args);
         self.fn_negbinom_dist(&new_args, cell)
     }
 }
