@@ -16,7 +16,8 @@ FIRST, LAST = 4, 1003
 
 
 class Workbook:
-    def __init__(self, spec):
+    def __init__(self, spec, last):
+        self.last = last
         self.sheets = [[1, "Sheet1"], [2, "Drivers"], [3, spec.sheet], [4, spec.matrix]]
         self.names = []
         self.cells = {}
@@ -43,11 +44,12 @@ class Workbook:
                 "targets": sorted(self.targets)}
 
 
-def total(sheet, col):
-    return f"SUM({sheet}!{col}{FIRST}:{col}{LAST})"
+    def total(self, sheet, col):
+        return f"SUM({sheet}!{col}{FIRST}:{col}{self.last})"
 
 
 def specialized_statements(book):
+    total = book.total
     book.sheets.extend([[5, "CashFlow"], [6, "BalanceSheet"]])
     book.row(5, 1, "Consolidated cash flow, current year (USD)")
     for r, (label, col) in enumerate((
@@ -70,8 +72,9 @@ def specialized_statements(book):
     book.targets.update([(5, 8, 2), (6, 12, 3)])
 
 
-def fixture(spec):
-    b = Workbook(spec)
+def fixture(spec, last=LAST, seed=None):
+    b = Workbook(spec, last)
+    total = b.total
     b.row(1, 1, spec.title)
     b.summary(3, spec.exposure_label, total(spec.sheet, "B"))
     b.summary(4, spec.total_label, total(spec.sheet, spec.total_col))
@@ -88,8 +91,9 @@ def fixture(spec):
     b.row(3, 3, *spec.columns)
     if len(spec.columns) < 10 or len(spec.ticks) != 12:
         raise ValueError(f"invalid model definition {spec.slug}")
-    for r in range(FIRST, LAST + 1):
-        data = spec.records(Record(spec.slug, r))
+    record_key = spec.slug if seed is None else f"{spec.slug}:{seed}"
+    for r in range(FIRST, last + 1):
+        data = spec.records(Record(record_key, r))
         if len(data) != len(spec.columns):
             raise ValueError(f"header/data mismatch {spec.slug}")
         b.row(3, r, *(v.format(r=r) if isinstance(v, str) else v for v in data))
@@ -118,7 +122,7 @@ def fixture(spec):
 
     b.targets.update([(1, r, 2) for r in range(3, 7)])
     b.targets.update((4, r, c) for r, c in ((4, 2), (9, 7), (19, 13)))
-    for r in (4, 5, 24, 119, 506, 908, 1002, 1003):
+    for r in (4, 5, 24, 119, 506, 908, last - 1, last):
         b.targets.update(((3, r, 6), (3, r, ord(spec.total_col) - ord("A") + 1)))
     return b.as_dict()
 
