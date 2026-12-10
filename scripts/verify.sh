@@ -2,6 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
+profiles=(debug release)
+if (( $# )); then
+    if [[ $# != 2 || $1 != --profile || ! $2 =~ ^(debug|release)$ ]]; then
+        echo 'Usage: scripts/verify.sh [--profile debug|release]' >&2
+        exit 2
+    fi
+    profiles=("$2")
+fi
 
 echo '==> Checking oracle contents'
 if [[ -n $(find oracle ! -type f ! -type d -printf x -quit) ]]; then
@@ -18,22 +26,32 @@ echo '==> Checking commit boundaries'
 scripts/check-boundaries.sh
 
 export CARGO_TARGET_DIR="$PWD/target"
-echo '==> Running pinned upstream base suite'
-cargo test --quiet --locked --manifest-path oracle/ironcalc-upstream/Cargo.toml -p ironcalc_base
+if [[ ${profiles[0]} == debug ]]; then
+    echo '==> Running pinned upstream base suite'
+    cargo test --quiet --locked --manifest-path oracle/ironcalc-upstream/Cargo.toml -p ironcalc_base
 
-echo '==> Running oracle-vs-oracle and perturbation self-checks'
-cargo test -p diff-harness
+    echo '==> Running oracle-vs-oracle and perturbation self-checks'
+    cargo test -p diff-harness
 
-echo '==> Comparing engine-core with the oracle'
-python3 scripts/check-parity-deps.py
-cargo test --manifest-path crates/diff-harness/engine-check/Cargo.toml
+    echo '==> Comparing engine-core with the oracle'
+    python3 scripts/check-parity-deps.py
+    cargo test --manifest-path crates/diff-harness/engine-check/Cargo.toml
+fi
 
-echo '==> Checking M2 transactions, incrementality and SQLite replay'
-debug=0
-python3 -B tests/m2/gate.py || debug=$?
+export M2_SEED="${M2_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
+echo "M2 seed: $M2_SEED"
+failed=0
+results=()
+for profile in "${profiles[@]}"; do
+    echo "==> Checking $profile transactions against the $profile oracle and SQLite replay"
+    rc=0
+    python3 -B tests/m2/gate.py --profile "$profile" || rc=$?
+    results+=("$profile=$rc")
+    if (( rc )); then failed=1; fi
+done
 
-echo '==> Comparing release cycle placement to the release oracle'
-release=0
-python3 -B scripts/m2-stack-audit.py --profile release || release=$?
-printf 'M2 gate exit codes: transactions=%d release-parity=%d\n' "$debug" "$release"
-((debug == 0 && release == 0))
+echo '==> Checking for evaluator and recursion hooks'
+rc=0
+python3 scripts/check-m2-evaluator.py || rc=$?
+echo "M2 gate exit codes: ${results[*]} evaluator=$rc"
+((failed == 0 && rc == 0))
