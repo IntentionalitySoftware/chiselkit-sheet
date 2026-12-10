@@ -13,6 +13,8 @@ pub struct Scenario {
 pub struct Step {
     pub cells: Vec<(u32, i32, i32, String)>,
     pub targets: Vec<Addr>,
+    #[serde(default)]
+    pub rejected_after: Vec<(u32, i32, i32, String)>,
 }
 
 pub fn scenario() -> Scenario {

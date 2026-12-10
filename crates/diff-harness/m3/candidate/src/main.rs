@@ -73,6 +73,22 @@ fn main() {
         if let (None, Some(store)) = (&replay, &mut store) {
             store.append(&delta).unwrap();
         }
+        if replay.is_none() && !step.rejected_after.is_empty() {
+            let ops = step
+                .rejected_after
+                .into_iter()
+                .map(|(sheet_id, row, col, input)| Edit::Set {
+                    sheet_id,
+                    row,
+                    col,
+                    input,
+                })
+                .collect();
+            assert!(
+                book.apply_batch(ops, clock, seed).is_err(),
+                "invalid batch committed"
+            );
+        }
         let mut proofs = Vec::new();
         let mut ns = Vec::new();
         for target in step.targets {

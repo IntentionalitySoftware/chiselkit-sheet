@@ -11,6 +11,10 @@ _TOKEN = re.compile(
     r'''|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[$A-Za-z_][$\w.]*|<=|>=|<>|[()+*/^&,:!<>=-])'''
 )
 _A1 = re.compile(r"(\$?)([A-Z]{1,3})(\$?)([1-9][0-9]*)")
+_CELL_TEXT = r"\$?[A-Za-z]{1,3}\$?[1-9][0-9]*"
+_INDIRECT = re.compile(
+    rf"(?:(?P<sheet>'(?:[^']|'')+'|[\w.]+)!)?(?P<first>{_CELL_TEXT})(?::(?P<end>{_CELL_TEXT}))?"
+)
 _PRECEDENCE = {
     "=": 1, "<>": 1, "<": 1, ">": 1, "<=": 1, ">=": 1,
     "&": 2, "+": 3, "-": 3, "*": 4, "/": 4, "^": 5, ":": 7,
@@ -121,6 +125,7 @@ def members(bounds):
 
 def is_reference(node):
     return (node[0] in ("ref", "name") or node[:2] == ("bin", ":")
+            or (node[:2] == ("un", "+") and is_reference(node[2]))
             or node[:2] in (("call", "OFFSET"), ("call", "INDIRECT")))
 
 
@@ -129,8 +134,10 @@ _ERROR = object()
 
 class Referee:
     def __init__(self, scenario, snapshot):
-        self.sheets = {name.casefold(): s for s, name in scenario["sheets"]}
-        self.names = {name.upper(): parse(expr) for name, expr in scenario["names"]}
+        self.sheets = {name: s for s, name in scenario["sheets"]}
+        self.text_sheets = {name.upper(): s for name, s in self.sheets.items()}
+        self.parse_errors = {tuple(a) for a in snapshot.get("parse_errors", [])}
+        self.names = {name.upper(): expr for name, expr in scenario["names"]}
         self.cells = {(s, r, c): (raw, value, formula)
                       for s, r, c, raw, value, formula in snapshot["cells"]}
         self.spills = {tuple(child): tuple(anchor) for child, anchor in snapshot.get("spills", [])}
@@ -140,47 +147,54 @@ class Referee:
     def cell(self, point):
         return self.cells.get(point, (None, ["blank"], False))
 
-    def resolve(self, node, sheet, reads):
+    def text_area(self, match, sheet):
+        qualifier, first, end = match.groups()
+        if qualifier:
+            if qualifier.startswith("'"):
+                qualifier = qualifier[1:-1].replace("''", "'")
+            sheet = self.text_sheets.get(qualifier.upper())
+        return rectangle((sheet, *coordinates(first.upper())),
+                         (sheet, *coordinates((end or first).upper())))
+
+    def resolve(self, node, sheet, reads, sums):
         """Resolve an address operand. Collect selectors, not the base cell's value."""
         kind = node[0]
         if kind == "ref":
-            sid = self.sheets.get(node[1].casefold()) if node[1] is not None else sheet
+            sid = self.sheets.get(node[1]) if node[1] is not None else sheet
             addr = (sid, *coordinates(node[2]))
             return rectangle(addr, addr)
         if kind == "name":
-            return self.resolve(self.names[node[1]], sheet, reads)
+            expr = self.names[node[1]]
+            match = _INDIRECT.fullmatch(expr.strip())
+            return (self.text_area(match, None) if match
+                    else self.resolve(parse(expr), sheet, reads, sums))
+        if node[:2] == ("un", "+"):
+            return self.resolve(node[2], sheet, reads, sums)
         if node[:2] == ("bin", ":"):
             left, right = node[2:]
-            a = self.resolve(left, sheet, reads)
+            a = self.resolve(left, sheet, reads, sums)
             rhs_sheet = a[0][0] if a and left[0] == right[0] == "ref" else sheet
-            b = self.resolve(right, rhs_sheet, reads)
+            b = self.resolve(right, rhs_sheet, reads, sums)
             return rectangle(a[0], b[1]) if a and b else None
         if node[:2] == ("call", "INDIRECT"):
             (arg,) = node[2]
-            text = self.scalar(arg, sheet, reads)
-            if not isinstance(text, str):
-                return None
-            try:
-                target = parse(text)
-            except ValueError:
-                return None
-            if target[0] == "ref" or (target[:2] == ("bin", ":")
-                                      and target[2][0] == target[3][0] == "ref"):
-                return self.resolve(target, sheet, reads)
-            return None
+            text = self.scalar(arg, sheet, reads, sums)
+            match = _INDIRECT.fullmatch(text.strip()) if isinstance(text, str) else None
+            return self.text_area(match, sheet) if match else None
         if node[:2] == ("call", "OFFSET"):
             base, row, col, *shape = node[2]
-            bounds = self.resolve(base, sheet, reads)
+            bounds = self.resolve(base, sheet, reads, sums)
             if not bounds:
                 return None
             (sid, r1, c1), (_, r2, c2) = bounds
             dims = []
             for arg in (row, col, *shape):
-                n = self.scalar(arg, sheet, reads)
+                n = self.scalar(arg, sheet, reads, sums)
                 if n is _ERROR:
                     return None
-                dims.append(int(n))
-            dr, dc, *size = dims
+                dims.append(n)
+            dr, dc = map(int, dims[:2])
+            size = [1 if 0 < n < 1 else int(n) for n in dims[2:]]
             h = size[0] if size else r2 - r1 + 1
             w = size[1] if len(size) == 2 else c2 - c1 + 1
             if min(h, w) <= 0:
@@ -189,10 +203,10 @@ class Referee:
             return rectangle(start, (sid, start[1] + h - 1, start[2] + w - 1))
         raise ValueError(f"not a reference expression: {node!r}")
 
-    def scalar(self, node, sheet, reads):
+    def scalar(self, node, sheet, reads, sums):
         """Only for scalar selectors. Formula cell values always come from the oracle."""
         if is_reference(node):
-            area = self.resolve(node, sheet, reads)
+            area = self.resolve(node, sheet, reads, sums)
             if not area:
                 return _ERROR
             if area[0] != area[1]:
@@ -207,20 +221,47 @@ class Referee:
             return _ERROR if tag == "error" else v[0]
         if node[0] == "lit":
             return _ERROR if node[1] == "error" else node[2]
+        if node[:2] == ("call", "SUM"):
+            numbers, failed = [], False
+            for arg in node[2]:
+                if not is_reference(arg):
+                    raise ValueError(f"unsupported SUM selector argument: {arg!r}")
+                area = self.resolve(arg, sheet, reads, sums)
+                if area is None:
+                    failed = True
+                    continue
+                sums.append(area)
+                for addr in members(area):
+                    reads.add(addr)
+                    tag, *v = self.cell(addr)[1]
+                    if tag == "number":
+                        numbers.append(struct.unpack(">d", bytes.fromhex(v[0]))[0])
+                    elif tag == "error":
+                        failed = True
+            return _ERROR if failed else sum(numbers, 0.0)
         if node[:2] == ("call", "ABS"):
             (arg,) = node[2]
-            n = self.scalar(arg, sheet, reads)
+            n = self.scalar(arg, sheet, reads, sums)
             return _ERROR if n is _ERROR else abs(n)
         if node[0] == "un":
-            n = self.scalar(node[2], sheet, reads)
+            n = self.scalar(node[2], sheet, reads, sums)
             return n if n is _ERROR or node[1] == "+" else -n
         if node[0] == "bin":
-            a = self.scalar(node[2], sheet, reads)
-            b = self.scalar(node[3], sheet, reads)
+            a = self.scalar(node[2], sheet, reads, sums)
+            b = self.scalar(node[3], sheet, reads, sums)
             if a is _ERROR or b is _ERROR:
                 return _ERROR
             if node[1] == "&":
                 return _text(a) + _text(b)
+            if node[1] == "^":
+                if not b.is_integer():
+                    raise ValueError(f"unsupported noninteger power selector: {node!r}")
+                if a == 0 and b <= 0:
+                    return _ERROR
+                try:
+                    return a ** b
+                except OverflowError:
+                    return _ERROR
             op = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv,
                   "=": operator.eq, "<>": operator.ne, "<": operator.lt, ">": operator.gt,
                   "<=": operator.le, ">=": operator.ge}[node[1]]
@@ -229,7 +270,7 @@ class Referee:
 
     def collect(self, node, sheet, reads, sums, sum_arg=False):
         if is_reference(node):
-            bounds = self.resolve(node, sheet, reads)
+            bounds = self.resolve(node, sheet, reads, sums)
             if bounds:
                 reads.update(members(bounds))
                 if sum_arg:
@@ -237,7 +278,7 @@ class Referee:
         elif node[0] == "call":
             _, name, args = node
             if name == "IF":
-                condition = self.scalar(args[0], sheet, reads)
+                condition = self.scalar(args[0], sheet, reads, sums)
                 if condition is not _ERROR:
                     if not isinstance(condition, (bool, float)):
                         raise ValueError(f"unsupported IF predicate {condition!r}")
@@ -258,7 +299,7 @@ class Referee:
         if addr not in self._edges:
             raw, _, formula = self.cell(addr)
             reads, sums = set(), []
-            if formula:
+            if formula and addr not in self.parse_errors:
                 self.collect(parse(raw), addr[0], reads, sums)
             elif addr in self.spills:
                 reads.add(self.spills[addr])
