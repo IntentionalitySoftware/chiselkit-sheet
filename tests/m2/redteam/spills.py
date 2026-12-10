@@ -84,3 +84,15 @@ def scenarios():
                cone=1, oracle_sines=5),
         _batch([_set("D1", "2")], [("A1", 10), ("A2", 11)], reshape=True),
     )
+    yield _case(
+        "spill-unchanged-blocked-rewrite-changes-next-fallback",
+        _batch([_set("B1", "=SEQUENCE(1,2)"),
+                _set("C1", "=SEQUENCE(1+F4)"),
+                _set("A2", "=IF(C2=0,SEQUENCE(1,3),0)")],
+               [("B1", "#SPILL!"), ("C1", 1), ("A2", "#CIRC!"), ("C2", None)],
+               reshape=True),
+        _batch([_set("B1", "=SEQUENCE(1,2,C2)")],
+               [("B1", "#SPILL!"), ("A2", "#CIRC!"), ("C2", None)]),
+        _batch([_set("F4", "1")],
+               [("B1", "#SPILL!"), ("A2", "#CIRC!"), ("C2", 2)], reshape=True),
+    )
