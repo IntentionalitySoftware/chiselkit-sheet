@@ -8,7 +8,12 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-default = []
+default = ["tier3_full"]
+nogate = []
+tier0_calc = ["engine-core/tier0_calc"]
+tier1_table = ["engine-core/tier1_table"]
+tier2_finance = ["engine-core/tier2_finance"]
+tier3_full = ["engine-core/tier3_full"]
 
 [dependencies]
-engine-core = { path = "../engine-core" }
+engine-core = { path = "../engine-core", default-features = false }
