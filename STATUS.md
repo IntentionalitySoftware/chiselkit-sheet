@@ -413,10 +413,25 @@ Worst candidate tokens, round-four head, over 28 deep release runs (`M4_DEEP=1 M
 | Dispatch manifest 9 / 10 / 18 stops | 223 | 65 / 62 / 64 |
 | Round-four rate cards and shift logs | 113 | n/a |
 
+### Verification round 5 (CHIS-65): text fields and a property test
+
+CHIS-65 (`be1a16c`) found a two-cell column `SKU` over `BK-017` with no route: the round-four coverage pass counted text only as a label beside or above a value. The field definition is now every authored non-empty cell, with three exceptions, all checked against the locked gate:
+
+1. a group of touching cells that is a single cell (a title or a note);
+2. a group with no literal text (an unlabelled computation, such as `=SEQUENCE(Units)` alone, pinned by `red_spill_diff`);
+3. a caption: text in the all-text rows directly above a table's field row and within its columns, each row sparser than the next. The locked round-one catalogues (`multirow_header`, `side_by_side`) are compared exactly and give captions no route; covering them failed 2/17 detection books.
+
+A text cell's route at its own address is a `p`/`k` at the cell, a `t` column whose unique header is the authored input of its header cell, or being the row label of the nearest cell to its right, which must be a `p`/`k` keyed by that text (`Cash`, `Cash / Closing`, `Cash @B4`) or by a schema name. Everything else unrouted gets the round-four fallback (`SKU`/`BK-017` is `[1,4,1,5,["SKU"]]`).
+
+**Property test** (`crates/engine-core/src/coverage.rs`, test-only). Random workbooks of one to three sheets (`Sheet1` plus random IDs) with one to four blocks each (tables, panels, single columns, mixed), random blank gaps, overlapping, adjacent and diagonal placement, and cells drawn from text (codes, labels, look-alike keys such as `Net @B4` and `Cash / B`), numbers, dates, booleans and formulas (cell and range references, clocks, constants, text formulas, cross-sheet references, schema names, `SEQUENCE` spills, errors), sometimes with a fixed single-cell name and a rectangle name. An independent checker reads only the public API and the digest. It asserts that every authored non-empty cell outside the three exceptions has a route at its own address, keys are unique per kind and sheet, every `t` and `k` write rejects as `UndeclaredExtent` with no input change and no transaction consumed, every `p` writes exactly its own cell, `describe(1500)` succeeds and is deterministic. The default run is 3,000 cases plus the kept corpus; `M4_COVERAGE_CASES=200000` passes (85 s, release). At round four (`4225141`) the same checker failed 10,509 of 20,000 cases with 28,244 unrouted cells, all one class (all-text columns, text headers over text, text beside text); twelve of those seeds are kept in `CORPUS`. It found no key collision, no `t`/`k` write and no wrong-cell `p` write. `scripts/verify.sh` does not run `engine-core` unit tests; run `cargo test --release -p engine-core --lib`.
+
+Budgets are unchanged: the regression families' catalogues still match exactly. Worst over this round's runs (full gate, `M4_DEEP=1` seed 73 and fresh 3795278300234930950, debug and release): 90 books + declared mirrors 1,137 / 141.
+
 ### Verify (4 vCPU cloud machine, rustc 1.99.0)
 
 | Run | Result | Wall |
 | --- | --- | --- |
+| `scripts/verify.sh`, round-five fix (M2 seed 1211015332591424912, M4 seed 4547708713572243442) | exit 0, `Semantic gates: M3=0 M4=0` | 1,732 s |
 | `scripts/verify.sh`, round-four fix (M2 seed 1913152915529256732, M4 seed 833259490396016136) | exit 0, `Semantic gates: M3=0 M4=0` | about 1,700 s |
 | `scripts/verify.sh`, round-three fix (M2/M3 seed 2344547671734033085, M4 seed 1077110365918981311) | exit 0, `Semantic gates: M3=0 M4=0` | 1,142 s |
 | `scripts/verify.sh`, round-two fix (M2 seed 4381844527718367262, M4 seed 1950660613360342203) | exit 0, `Semantic gates: M3=0 M4=0` | 1,338 s |
