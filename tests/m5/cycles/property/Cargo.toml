@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "m5-cycle-property"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+proptest = "1.10"
+serde_json = "1"
