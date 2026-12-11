@@ -85,9 +85,9 @@ const READ_CORPUS: &[u64] = &[
     953604618831271506,
     17909439574738852134,
     4686776384682728581,
-    // Round seven (`3592d14`): 2,005 of 20,036 cases had a cell that a
+    // Round seven (`3592d14`): 2,083 of 20,041 cases had a cell that a
     // criteria function reads in the walked range's shape and that had no
-    // route, every one found only by a probe taken from the criterion.
+    // route, every one found only by the counterfactual.
     13917105671847110609,
     6094235306669788960,
     17085912917153415332,
@@ -506,7 +506,10 @@ fn generate_read(seed: u64) -> Case {
     // Criteria functions over ranges of different shapes. IronCalc walks
     // one range and reads the others at the same offsets from their own top
     // left corners, so a criteria range smaller than the walked one reads
-    // cells its text does not span: here, the decoration.
+    // cells its text does not span: here, the decoration. Some ranges are
+    // computed (OFFSET, INDIRECT) and some calls go through a named
+    // function; those choices draw from their own stream.
+    let mut more = Rng(seed ^ 0x3C6E_F372_FE94_F82B);
     for i in 0..rng.range(0, 2) {
         let (ts, tr, tc) = if !targets.is_empty() && rng.chance(80) {
             targets[rng.below(targets.len() as u64) as usize]
@@ -580,6 +583,21 @@ fn generate_read(seed: u64) -> Case {
         let test = rng.pick(&[
             "\"SHIP\"", "\">5\"", "\"<>\"", "\"HOLD\"", "7", "\"S*\"", "\"<>x\"",
         ]);
+        let plain = !range.starts_with("Crit");
+        let (sum, range) = match more.below(8) {
+            0 if plain => (sum, format!("OFFSET({range},0,0)")),
+            1 if plain => (sum, format!("INDIRECT(\"{tab}!{anchor}\")")),
+            2 => (format!("OFFSET({sum},0,0)"), range),
+            3 => {
+                case.names.push((
+                    format!("Tally{i}"),
+                    format!("LAMBDA(a,b,SUMIFS(a,b,{test}))"),
+                ));
+                case.cells.insert(host, format!("=Tally{i}({sum},{range})"));
+                continue;
+            }
+            _ => (sum, range),
+        };
         let input = match rng.below(8) {
             0 => format!("=SUMIFS({sum},{range},{test})"),
             1 => format!("=COUNTIFS({sum},\"<>~none~\",{range},{test})"),

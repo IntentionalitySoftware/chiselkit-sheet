@@ -462,10 +462,56 @@ Budgets are unchanged: every locked and regression catalogue still matches exact
 
 **Not done: zero exemptions.** Routing every authored cell would delete the shape logic from engine and checker alike. It costs 4 `t` rows and about 80 tokens per locked fixture (6 rows and 120 tokens on `three-statement`, 873 to 993), which fits, but it changes every file in `tests/m4/labels/`, the variant generator, `multirow_header` (+1 `t`), `side_by_side` (+2) and `red_spill_diff` (+2). That is a gate re-rule, not a builder change.
 
+### Verification round 7 (CHIS-65): implicit extents of criteria ranges
+
+Round seven found a read that neither the static mentions nor the lineage graph knew: with A2 = 7 and D2 = `HOLD`, `=SUMIFS(A1:A2,D1,"SHIP")` reads D2, and `SHIP` there moves the sum from 0 to 7. D2 had no route. The round-six counterfactual missed it because none of its three probe values satisfies the criterion.
+
+**What IronCalc does** (`functions/statistical/if_ifs.rs`, identical upstream and in engine-base). A criteria function walks one range and reads every other range at the same offsets from that range's own top left corner. The other range's authored size is never used.
+
+| Function | Walked | Read in the walked shape |
+| --- | --- | --- |
+| `SUMIFS`, `AVERAGEIFS`, `MINIFS`, `MAXIFS` | argument 1 | the range of every `range, criterion` pair |
+| `COUNTIFS` | its first range | the range of every later pair |
+| `SUMIF`, `AVERAGEIF` with three arguments | argument 3 | argument 1 |
+| `COUNTIF`, two-argument `SUMIF` and `AVERAGEIF` | their one range | nothing else |
+
+A walked whole column or row stops at the used area of its sheet (`clip_to_used_area`).
+
+**The fix is in the M3 reads code** (`lineage.rs`, `Walk` and `reshape`), so coverage, lineage and integrity all get it:
+
+- **Static mentions.** Each criteria call adds the implicit extent of every following range, for every statically known alternative of both ranges (names, `IF`/`CHOOSE` arms, `LET` bindings). So `verify_integrity` sees it, including the cycle of a formula inside its own implicit extent, which IronCalc does report as `#CIRC!`.
+- **Active graph.** `trace_cell` reads the same extent, clipped as IronCalc clips it, and places computed ranges (`OFFSET`, `INDIRECT`, `CHOOSE`) from IronCalc's probe answers. A range argument computed some other way (`INDEX`, a lambda parameter) makes the formula's reads unbounded.
+- **Named functions.** The active graph does not walk a named function's body. A dynamic read inside one, including a criteria function over its parameters (`G = LAMBDA(a,b,SUMIFS(a,b,"SHIP"))`), marks the calling formula unbounded for coverage: that workbook exempts nothing.
+
+No M1 to M3 test uses a criteria function over ranges of different shapes, and every M3 gate stays green.
+
+**The oracle** (`coverage.rs`):
+
+- **Probes.** The counterfactual now writes every string and number literal of the case's formulas and names, each criterion's operand without its operator and without wildcards, the neighbours of each number, and the authored value of every single cell a formula spells (a criterion kept in a cell), before the number, the text and the clear.
+- **Generator.** A new block emits all seven criteria functions with a walked range of 2 to 4 cells, down, across or square, and a one-cell criteria range (plain, `D1:D1`, or a schema name) placed so that a decoration falls inside the implicit extent, with criteria `"SHIP"`, `">5"`, `"<>"`, `"HOLD"`, `7`, `"S*"`, `"<>x"`. Three in eight compute a range with `OFFSET` or `INDIRECT`, or call through a named `LAMBDA`.
+- **Vacuity.** The run now also counts routed decorations that no formula spells and that the counterfactual finds live, and fails below one per hundred cases.
+- **Black-box sweep.** `round_seven_no_function_reads_an_unrouted_implicit_extent` calls 73 multi-range formulas (criteria, `SUMPRODUCT`, `SUMX2MY2`, lookups, `INDEX`, regression and test statistics, `XNPV`/`XIRR`, `FILTER`, `SORTBY`, array arithmetic, stacking, database functions, set operators) with a long and a short range, down and across, next to notes that only an implicit extent could reach. The checker knows nothing of implicit extents; it probes every unrouted cell. Only the criteria family reshapes. `XLOOKUP` rejects unequal sizes and `LOOKUP` stays inside its result vector.
+
+| Engine | New checker, 20,041 cases |
+| --- | --- |
+| round six (`3592d14`) | 2,083 fail, all by the counterfactual (2,157 cells), with probes such as `"S*"`, `7`, `<>` and `SHIP` |
+| this fix | 0 fail |
+| this fix without the static implicit extent | 991 fail |
+| this fix without the active-graph implicit extent | 566 fail |
+| this fix without the named-function rule | 295 fail |
+
+`M4_COVERAGE_CASES=200000 cargo test --release -p engine-core --lib` passes in about 225 s on 4 threads (200,041 cases: 539,169 inert cells accepted without a route, 66,561 spelled decorations required to have one, 40,985 more found live beyond the formula text). It was about 100 s in round six; the probes account for the difference.
+
+**Left as they are.** `trace_cell` still reads a named function's arguments only, as M3 ruled, so a criteria function inside a named `LAMBDA` is covered by the unbounded rule and not traced cell by cell. A later criteria range is read only where the earlier criteria pass, and the sum range only where all pass; the static rule routes all of them, and the counterfactual cannot confirm the ones that are not live in the committed state.
+
+Catalogues and budgets are unchanged: no locked or regression book uses a criteria function over mismatched shapes.
+
 ### Verify (4 vCPU cloud machine, rustc 1.99.0)
 
 | Run | Result | Wall |
 | --- | --- | --- |
+| `scripts/verify.sh`, round-seven fix `7b731b2` (M2/M3 seed 209566490801331698, M4 seed 1738590278980002530) | exit 0, `M3 red team` debug and release `lineage=0 integrity=0 static=0`, `Semantic gates: M3=0 M4=0` | 1,654 s |
+| `M4_DEEP=1 scripts/verify.sh --m4-only --profile release`, round-seven fix, seeds 73 and 1960265055036459980 | exit 0 each, 90 books, detection 0/17, reducers 0/5, statements 0/9, worst 1,140 / 142 | 790 s, 604 s |
 | `scripts/verify.sh`, round-six fix `0255a0c` (M2 seed 1861344791815281618, M4 seed 1023836161140371076) | exit 0, `Semantic gates: M3=0 M4=0` | 1,608 s |
 | `M4_SEED=73 scripts/verify.sh --m4-only`, round-six fix | exit 0, `original=0 novel-safety=0`, round 4 0/3 | 463 s |
 | `M4_DEEP=1 scripts/verify.sh --m4-only --profile release`, round-six fix, seeds 73 and 3668850477958748006 | exit 0 each, 90 books, detection 0/17, reducers 0/5 | |
