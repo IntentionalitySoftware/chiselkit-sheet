@@ -114,9 +114,15 @@ impl State<'_> {
         holes
     }
 
-    /// Numeric literals just outside a summed rectangle that nothing reads.
+    /// Numeric literals just outside a summed rectangle that nothing reads,
+    /// confirmed or possibly. A cell an unsettled selector or dynamic
+    /// reference may read is not established as unread, and no cell is
+    /// while some formula may read any cell.
     fn orphans(&self) -> BTreeSet<Vec<Key>> {
         let mut groups = BTreeSet::new();
+        if self.graph.has_wild() {
+            return groups;
+        }
         for rect in &self.graph.sums {
             for row in [rect.r1 - 1, rect.r2 + 1] {
                 if !(1..=LAST_ROW).contains(&row) {
@@ -158,14 +164,18 @@ impl State<'_> {
             .into_iter()
             .map(keys)
             .collect();
-        if !g.has_possible() {
+        if !g.has_possible() && !g.has_wild() {
             return (exact, Vec::new());
         }
+        // A vertex that may read any cell may read every formula.
+        let everything: Vec<u32> = (0..g.len() as u32).filter(|v| inner(*v as usize)).collect();
         let union: Vec<Vec<u32>> = (0..g.len())
             .map(|v| {
+                let wild: &[u32] = if g.wild[v] { &everything } else { &[] };
                 g.successors(v)
                     .iter()
                     .chain(g.possible(v))
+                    .chain(wild)
                     .copied()
                     .collect()
             })

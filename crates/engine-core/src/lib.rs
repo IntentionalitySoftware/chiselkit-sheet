@@ -363,8 +363,15 @@ impl Workbook {
                 nodes: vec![exact(&self.blank_node(target, key))],
             });
         };
-        let nodes = graph
-            .closure(start, true)
+        let closure = graph.closure(start, true);
+        if let Some(v) = closure.vertices.iter().find(|v| graph.wild[**v as usize]) {
+            return Err(format!(
+                "the lineage of {target:?} has no enumerable bound: a dynamic reference of {:?} \
+                 may read any cell",
+                graph.nodes[*v as usize].cell
+            ));
+        }
+        let nodes = closure
             .vertices
             .iter()
             .map(|&v| {
@@ -1380,6 +1387,175 @@ mod batch_tests {
         assert_eq!(flags_json(&wb), "[]");
         apply(&mut wb, vec![set(1, 1, 1, "=IF(0^-1,A1,17)")]);
         assert_eq!(flags_json(&wb), "[]");
+    }
+
+    fn possible_of(wb: &Workbook, cell: Addr) -> (Vec<Addr>, Vec<Addr>) {
+        let proof = wb.trace_cell_possible(cell).unwrap();
+        let node = proof.nodes.iter().find(|n| n.cell == cell).unwrap();
+        (node.reads.as_ref().to_vec(), node.possible_reads.clone())
+    }
+
+    #[test]
+    fn formula_identity_is_not_frozen_away() {
+        let mut wb = Workbook::new().unwrap();
+        // Upstream SUBTOTAL skips a cell whose formula is a SUBTOTAL call.
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "=SUBTOTAL(9,7)"),
+                set(1, 1, 10, "701"),
+                set(1, 1, 11, "702"),
+                set(1, 1, 26, "=IF(SUBTOTAL(9,A1)=0,J1,K1)"),
+            ],
+        );
+        assert!(wb.trace_cell((1, 1, 26)).is_err());
+        assert_eq!(
+            possible_of(&wb, (1, 1, 26)),
+            (vec![], vec![(1, 1, 10), (1, 1, 11)])
+        );
+        apply(&mut wb, vec![set(1, 1, 1, "=7")]);
+        assert_eq!(
+            reads_of(&wb, (1, 1, 26), (1, 1, 26)),
+            vec![(1, 1, 1), (1, 1, 11)]
+        );
+        // ISFORMULA reads formula identity: never decided exactly.
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 3, "=SUM(A1)"),
+                set(1, 1, 4, "=IF(ISFORMULA(C1),J1,0)"),
+            ],
+        );
+        assert!(wb.trace_cell((1, 1, 4)).is_err());
+        assert_eq!(
+            possible_of(&wb, (1, 1, 4)),
+            (vec![(1, 1, 3)], vec![(1, 1, 10)])
+        );
+    }
+
+    #[test]
+    fn unsettled_addresses_keep_their_destinations() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "7"),
+                set(1, 1, 3, "13"),
+                set(1, 1, 2, "=INDIRECT(IF(RAND()<2,\"A1\",\"C1\"))"),
+                set(1, 2, 2, "=OFFSET(A1,0,IF(RAND()<2,2,0))"),
+            ],
+        );
+        assert!(wb.trace_cell((1, 1, 2)).is_err());
+        assert_eq!(
+            possible_of(&wb, (1, 1, 2)),
+            (vec![], vec![(1, 1, 1), (1, 1, 3)])
+        );
+        assert_eq!(
+            possible_of(&wb, (1, 2, 2)),
+            (vec![], vec![(1, 1, 1), (1, 1, 3)])
+        );
+        apply(&mut wb, vec![set(1, 1, 1, "=B1")]);
+        let proof = wb.trace_cell_possible((1, 1, 2)).unwrap();
+        let cells: Vec<Addr> = proof.nodes.iter().map(|n| n.cell).collect();
+        assert_eq!(cells, vec![(1, 1, 1), (1, 1, 2), (1, 1, 3)]);
+        // No enumerable bound: the qualified trace declines.
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "1"),
+                set(1, 2, 1, "2"),
+                set(1, 3, 1, "5"),
+                set(1, 1, 3, "=SUM(A1:A2)"),
+                set(1, 1, 2, "=INDIRECT(\"A\"&RANDBETWEEN(1,2))"),
+            ],
+        );
+        assert!(wb.trace_cell((1, 1, 2)).is_err());
+        assert!(wb.trace_cell_possible((1, 1, 2)).is_err());
+        assert_eq!(
+            reads_of(&wb, (1, 1, 3), (1, 1, 3)),
+            vec![(1, 1, 1), (1, 2, 1)]
+        );
+    }
+
+    #[test]
+    fn probe_translation_keeps_what_upstream_inspects() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "=3"),
+                set(1, 1, 10, "71"),
+                set(1, 1, 11, "72"),
+                set(1, 3, 1, "=SEQUENCE(2)"),
+                set(1, 1, 26, "=IF(ISREF(INDIRECT(\"bad\")),J1,K1)"),
+                set(1, 2, 26, "=IF(ISREF(A3#),J1,K1)"),
+                set(1, 3, 26, "=IFERROR(SUM(A1#),K1)"),
+            ],
+        );
+        assert_eq!(reads_of(&wb, (1, 1, 26), (1, 1, 26)), vec![(1, 1, 10)]);
+        assert_eq!(reads_of(&wb, (1, 2, 26), (1, 2, 26)), vec![(1, 1, 11)]);
+        assert_eq!(reads_of(&wb, (1, 3, 26), (1, 3, 26)), vec![(1, 1, 1)]);
+    }
+
+    #[test]
+    fn indirect_converts_its_argument_as_upstream_does() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "=\"J1\""),
+                set(1, 1, 10, "71"),
+                set(1, 1, 2, "=1/0"),
+                set(1, 5, 4, "=INDIRECT(A1:A1)"),
+                set(1, 6, 4, "=INDIRECT(INDIRECT(\"A1\"))"),
+                set(1, 7, 4, "=INDIRECT(\"R[-6]C[6]\",FALSE)"),
+            ],
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 5, 4), (1, 5, 4)),
+            vec![(1, 1, 1), (1, 1, 10)]
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 6, 4), (1, 6, 4)),
+            vec![(1, 1, 1), (1, 1, 10)]
+        );
+        assert_eq!(reads_of(&wb, (1, 7, 4), (1, 7, 4)), vec![(1, 1, 10)]);
+        // A failed conversion returns before the mode is read.
+        apply(
+            &mut wb,
+            vec![set(1, 1, 1, "=NA()"), set(1, 5, 4, "=INDIRECT(A1:A1,B1)")],
+        );
+        assert_eq!(reads_of(&wb, (1, 5, 4), (1, 5, 4)), vec![(1, 1, 1)]);
+        // Nesting depth is not capped.
+        let mut expression = "INDIRECT(\"C1\")".to_string();
+        let mut ops = vec![];
+        for n in 1..=12 {
+            ops.push(set(1, n, 3, &(n + 1).to_string()));
+            expression = format!("INDIRECT(\"C\"&SUM({expression}))");
+        }
+        ops.push(set(1, 1, 5, &format!("=SUM({expression})")));
+        apply(&mut wb, ops);
+        assert_eq!(
+            reads_of(&wb, (1, 1, 5), (1, 1, 5)),
+            (1..=13).map(|n| (1, n, 3)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn rejected_implicit_intersections_read_nothing() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 5, 4, "12"),
+                set(1, 1, 10, "71"),
+                set(1, 5, 6, "=IFERROR(@C5:E5,J1)"),
+                set(1, 2, 4, "=IFERROR(@C5:E5,J1)"),
+            ],
+        );
+        assert_eq!(reads_of(&wb, (1, 5, 6), (1, 5, 6)), vec![(1, 1, 10)]);
+        assert_eq!(reads_of(&wb, (1, 2, 4), (1, 2, 4)), vec![(1, 5, 4)]);
     }
 
     #[test]

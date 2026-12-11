@@ -42,8 +42,15 @@ pub(crate) struct Scratch {
     slots: FxMap<Key, u32>,
     /// Where each probe is planted, by probe id.
     cells: Vec<Key>,
-    next_id: u32,
+    /// Probes before this id were evaluated and removed.
+    retired: usize,
+    /// Sheet IDs taken, real or scratch.
+    used_ids: FxMap<u32, ()>,
 }
+
+/// Scratch sheets are named `[probe N]`: brackets cannot occur in a real
+/// sheet name.
+const SCRATCH_PREFIX: &str = "[probe ";
 
 impl Scratch {
     pub(crate) fn new(model: &Model<'static>) -> Result<Scratch, String> {
@@ -60,9 +67,9 @@ impl Scratch {
                 shared.len() as i32 - 1
             })
         };
-        let mut next_id = 1;
+        let mut used_ids = FxMap::default();
         for ws in &mut workbook.worksheets {
-            next_id = next_id.max(ws.sheet_id + 1);
+            used_ids.insert(ws.sheet_id, ());
             let frozen: Vec<(i32, i32, Cell)> = ws
                 .sheet_data
                 .cells()
@@ -111,29 +118,49 @@ impl Scratch {
             sheets: FxMap::default(),
             slots: FxMap::default(),
             cells: Vec::new(),
-            next_id,
+            retired: 0,
+            used_ids,
         })
     }
 
-    /// Plants `probe` at the position of the formula at `at`; returns its id.
-    pub(crate) fn add(&mut self, at: Key, probe: Node) -> usize {
+    pub(crate) fn is_scratch_name(name: &str) -> bool {
+        name.starts_with(SCRATCH_PREFIX)
+    }
+
+    /// Whether reference text could name a scratch sheet.
+    pub(crate) fn mentions_scratch(text: &str) -> bool {
+        text.to_lowercase().contains(SCRATCH_PREFIX)
+    }
+
+    /// The smallest sheet ID no sheet has, found by checked counting rather
+    /// than past the largest user ID, which may be `u32::MAX`.
+    fn free_id(&mut self) -> Option<u32> {
+        let mut id: u32 = 1;
+        while self.used_ids.contains_key(&id) {
+            id = id.checked_add(1)?;
+        }
+        self.used_ids.insert(id, ());
+        Some(id)
+    }
+
+    /// Plants `probe` at the position of the formula at `at`; returns its
+    /// id, or `None` if no sheet ID is left for a new scratch sheet.
+    pub(crate) fn add(&mut self, at: Key, probe: Node) -> Option<usize> {
         let slot = self.slots.entry(at).or_insert(0);
         let key = (at.0, *slot);
         *slot += 1;
         let sheet = match self.sheets.get(&key) {
             Some(sheet) => *sheet,
             None => {
-                let sheet = self.model.workbook.worksheets.len() as u32;
-                let id = self.next_id;
-                self.next_id += 1;
+                let sheet = u32::try_from(self.model.workbook.worksheets.len()).ok()?;
+                let id = self.free_id()?;
                 self.model.workbook.worksheets.push(Worksheet {
                     cols: vec![],
                     rows: vec![],
                     comments: vec![],
                     dimension: "A1".to_string(),
                     merged_cells: vec![],
-                    // Brackets cannot occur in a real sheet name.
-                    name: format!("[probe {id}]"),
+                    name: format!("{SCRATCH_PREFIX}{id}]"),
                     shared_formulas: vec![],
                     sheet_data: Default::default(),
                     sheet_id: id,
@@ -167,23 +194,28 @@ impl Scratch {
             },
         );
         self.cells.push((sheet, at.1, at.2));
-        self.cells.len() - 1
+        Some(self.cells.len() - 1)
     }
 
-    /// Evaluates every probe planted so far; values by probe id. The thread's
-    /// entropy stream is left as it was.
+    /// Evaluates every probe planted since the last evaluation; values by
+    /// probe id (earlier probes, already answered and removed, read as
+    /// `Other`). The thread's entropy stream is left as it was.
     pub(crate) fn evaluate(&mut self) -> Vec<Pv> {
         let entropy = host_entropy::state();
         self.model.evaluate();
         host_entropy::reset(entropy);
+        let retired = self.retired;
+        self.retired = self.cells.len();
+        let worksheets = &mut self.model.workbook.worksheets;
         self.cells
             .iter()
-            .map(|&(sheet, row, col)| {
-                match self.model.workbook.worksheets[sheet as usize]
-                    .sheet_data
-                    .cell(row, col)
-                    .as_deref()
-                {
+            .enumerate()
+            .map(|(id, &(sheet, row, col))| {
+                if id < retired {
+                    return Pv::Other;
+                }
+                let data = &mut worksheets[sheet as usize].sheet_data;
+                let value = match data.cell(row, col).as_deref() {
                     Some(Cell::CellFormula { v, .. }) => match v {
                         FormulaValue::Number(n) => Pv::Num(*n),
                         FormulaValue::Boolean(b) => Pv::Bool(*b),
@@ -191,8 +223,11 @@ impl Scratch {
                         FormulaValue::Error { ei, d } => Pv::Err(ei.clone(), d.m.clone()),
                         FormulaValue::Unevaluated => Pv::Other,
                     },
-                    _ => Pv::Other,
-                }
+                    _ => return Pv::Other,
+                };
+                // Answered: the next round's evaluation need not run it again.
+                data.remove_cell(row, col);
+                value
             })
             .collect()
     }

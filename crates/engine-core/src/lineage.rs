@@ -131,6 +131,14 @@ fn site(ctx: Ctx, node: &Node) -> Site {
 enum Target {
     Area(Rect),
     Error(Error),
+    /// Every rectangle one of the finitely many values its arguments can
+    /// take resolves to (an error resolves to none), and whether INDIRECT
+    /// reads its mode argument: always, never, or `None` for sometimes.
+    Candidates {
+        rects: Vec<Rect>,
+        mode: Option<bool>,
+    },
+    /// No enumerable set of destinations.
     Unknown,
 }
 
@@ -140,7 +148,9 @@ enum Ref {
     /// A reference, resolved to a rectangle or to nothing (an error).
     /// `possible` when the selector that chose it cannot be trusted.
     Area { rect: Option<Rect>, possible: bool },
-    /// A reference whose target is not known.
+    /// One of these rectangles, or none: every one is only possible.
+    Candidates(Vec<Rect>),
+    /// A reference whose target is not known and cannot be bounded.
     Unknown,
 }
 
@@ -161,6 +171,11 @@ enum Fun {
     Sum,
     Indirect,
     Offset,
+    /// Skips nested SUBTOTAL calls and cells whose formula is one.
+    Subtotal,
+    /// Inspects the syntax of its argument, see [`gives_reference`].
+    IsRef,
+    Index,
     /// Takes references for their coordinates only.
     Coordinates,
     /// Volatile, or depends on the formula's sheet or on formula identity:
@@ -184,6 +199,8 @@ enum Make {
     Columns,
     Min,
     Abs,
+    Hyperlink,
+    Cell,
 }
 
 /// Functions are identified by comparing with exemplars parsed by
@@ -213,11 +230,13 @@ impl Functions {
             ("SUM(1)", Fun::Sum),
             ("INDIRECT(1)", Fun::Indirect),
             ("OFFSET(A1,1,1)", Fun::Offset),
+            ("SUBTOTAL(9,A1)", Fun::Subtotal),
+            ("ISREF(A1)", Fun::IsRef),
+            ("INDEX(A1,1)", Fun::Index),
             ("ROW(A1)", Fun::Coordinates),
             ("COLUMN(A1)", Fun::Coordinates),
             ("ROWS(A1)", Fun::Coordinates),
             ("COLUMNS(A1)", Fun::Coordinates),
-            ("ISREF(A1)", Fun::Coordinates),
             ("RAND()", Fun::Unfaithful),
             ("RANDBETWEEN(1,2)", Fun::Unfaithful),
             ("RANDARRAY(1)", Fun::Unfaithful),
@@ -248,6 +267,8 @@ impl Functions {
             "COLUMNS(A1)",
             "MIN(1)",
             "ABS(1)",
+            "HYPERLINK(\"a\")",
+            "CELL(\"filename\",A1)",
         ]
         .iter()
         .map(|text| parse(text))
@@ -316,14 +337,16 @@ fn equals(left: Node, right: Node) -> Node {
 }
 
 /// Reads collected by a walk: confirmed reads, possible reads, the
-/// rectangles that are direct reference arguments of an active `SUM`, and
-/// whether some read could not be resolved at all.
+/// rectangles that are direct reference arguments of an active `SUM`,
+/// whether some read is only partly known, and whether some read has no
+/// enumerable set of destinations at all (it may read any cell).
 #[derive(Default)]
 pub(crate) struct Sink {
     pub reads: Vec<Key>,
     pub possible: Vec<Key>,
     pub sums: Vec<Rect>,
     pub approximate: bool,
+    pub wild: bool,
 }
 
 impl Sink {
@@ -347,6 +370,12 @@ impl Sink {
         }
         self.possible.extend(other.possible);
         self.approximate |= other.approximate;
+        self.wild |= other.wild;
+    }
+
+    fn unknown(&mut self) {
+        self.approximate = true;
+        self.wild = true;
     }
 }
 
@@ -368,9 +397,23 @@ enum Bad {
     Unfaithful,
 }
 
+/// The probes of one site. `sets` has one set of probes per variant of the
+/// arguments; a site whose arguments IronCalc can evaluate faithfully has
+/// exactly one, and `variants` is false.
+struct Ask {
+    site: Site,
+    ctx: Ctx,
+    fun: Fun,
+    sets: Vec<Vec<Node>>,
+    variants: bool,
+}
+
+/// Most argument variants enumerated for one dynamic reference.
+const MAX_VARIANTS: usize = 64;
+
 #[derive(Default)]
 struct Plan {
-    pending: Vec<(Site, Ctx, bool, Vec<Node>)>,
+    pending: Vec<Ask>,
     /// Calls of each function and argument count, with zeros for arguments.
     arity: Vec<((String, usize), Node)>,
     deferred: usize,
@@ -394,6 +437,9 @@ pub(crate) struct Resolver<'m> {
     /// Whether IronCalc rejects a function called with so many arguments,
     /// by function and argument count; `None` when it could not tell.
     arity: HashMap<(String, usize), Option<bool>>,
+    /// Cells whose stored formula is a SUBTOTAL call, which upstream
+    /// SUBTOTAL skips by formula identity. The frozen copy erases it.
+    subtotals: FxMap<Key, ()>,
 }
 
 /// The positions of a selector's arguments that decide what it reads next.
@@ -421,6 +467,7 @@ impl<'m> Resolver<'m> {
             targets: FxMap::default(),
             cycles: FxMap::default(),
             arity: HashMap::new(),
+            subtotals: FxMap::default(),
         }
     }
 
@@ -524,6 +571,9 @@ impl<'m> Resolver<'m> {
         })
     }
 
+    /// The range upstream's spill operator gives for `anchor`
+    /// (`Worksheet::get_cell_spill`): an array formula's extent, a scalar
+    /// formula as a one-cell source, and nothing (`#REF!`) for any other cell.
     fn spill_range(&self, anchor: Rect) -> Option<Rect> {
         let ws = self.model.workbook.worksheets.get(anchor.sheet as usize)?;
         match ws.cell(anchor.r1, anchor.c1).as_deref() {
@@ -534,8 +584,13 @@ impl<'m> Resolver<'m> {
                 anchor.r1 + h - 1,
                 anchor.c1 + w - 1,
             ),
+            Some(Cell::CellFormula { .. }) => Some(anchor),
             _ => None,
         }
+    }
+
+    fn circular(&self, key: Key) -> bool {
+        matches!(self.values.get(&key), Some(CellValue::Error(e)) if e == "#CIRC!")
     }
 
     // ---- probes ----------------------------------------------------------
@@ -543,7 +598,15 @@ impl<'m> Resolver<'m> {
     /// `node` as a probe subexpression at `ctx`: every nested `INDIRECT` is
     /// replaced by what it resolved to (on a scratch sheet, unqualified text
     /// would name that sheet), formula names are inlined for the same reason
-    /// and a spill operator over a committed anchor becomes its range.
+    /// and a spill operator over a committed formula becomes its range.
+    ///
+    /// A replacement must give what the original gives *and* keep what a
+    /// consumer inspects in the syntax: upstream `ISREF` looks at the kind
+    /// of node, `SUBTOTAL` skips nested SUBTOTAL calls, several aggregates
+    /// treat a `ReferenceKind` argument apart. Where it cannot, the probe is
+    /// unfaithful. So is a probe whose answer depends on formula identity,
+    /// which the frozen copy erases (SUBTOTAL over a cell whose formula is a
+    /// SUBTOTAL call; ISFORMULA, FORMULATEXT and CELL are always unfaithful).
     fn translate(&mut self, node: &Node, ctx: Ctx) -> Result<Node, Bad> {
         use Node::*;
         let boxed = |this: &mut Self, n: &Node| this.translate(n, ctx).map(Box::new);
@@ -554,19 +617,49 @@ impl<'m> Resolver<'m> {
                     return match self.targets.get(&s) {
                         Some(Target::Area(r)) => Ok(r.node(self.sheet_name(r.sheet))),
                         Some(Target::Error(e)) => Ok(ErrorKind(e.clone())),
-                        Some(Target::Unknown) => Err(Bad::Unfaithful),
+                        Some(Target::Candidates { .. } | Target::Unknown) => Err(Bad::Unfaithful),
                         None if self.answers.contains_key(&s) => Err(Bad::Unfaithful),
                         None => Err(Bad::Defer),
                     };
                 }
                 Fun::Unfaithful => return Err(Bad::Unfaithful),
+                Fun::Subtotal if !self.subtotals.is_empty() => return Err(Bad::Unfaithful),
+                Fun::IsRef if args.len() == 1 => {
+                    let arg = if self.inspected_only(&args[0]) {
+                        // Upstream never evaluates it: its kind is the answer.
+                        args[0].clone()
+                    } else {
+                        let translated = self.translate(&args[0], ctx)?;
+                        if translated != args[0] {
+                            return Err(Bad::Unfaithful);
+                        }
+                        translated
+                    };
+                    FunctionKind {
+                        kind: kind.clone(),
+                        args: vec![arg],
+                    }
+                }
                 _ => FunctionKind {
                     kind: kind.clone(),
                     args: self.translate_all(args, ctx)?,
                 },
             },
             DefinedNameKind { formula, scope, .. } => match self.name(formula, *scope) {
-                Some(NameDef::Expr(expr)) => return self.translate(&expr, ctx),
+                Some(NameDef::Expr(expr)) => {
+                    let syntactic = match expr.as_ref() {
+                        ReferenceKind { .. }
+                        | RangeKind { .. }
+                        | OpUnionKind(_)
+                        | OpIntersectKind { .. } => true,
+                        f @ FunctionKind { .. } => self.functions.of(f) == Fun::Subtotal,
+                        _ => false,
+                    };
+                    if syntactic {
+                        return Err(Bad::Unfaithful);
+                    }
+                    return self.translate(&expr, ctx);
+                }
                 _ => node.clone(),
             },
             SpillRangeOperator { child } => {
@@ -579,6 +672,10 @@ impl<'m> Resolver<'m> {
                     }
                     _ => return Err(Bad::Unfaithful),
                 };
+                // Upstream evaluates the anchor first and fails on #CIRC!.
+                if self.circular((anchor.sheet, anchor.r1, anchor.c1)) {
+                    return Err(Bad::Unfaithful);
+                }
                 match self.spill_range(anchor) {
                     Some(range) => range.node(self.sheet_name(range.sheet)),
                     None => node.clone(),
@@ -637,10 +734,180 @@ impl<'m> Resolver<'m> {
         nodes.iter().map(|n| self.translate(n, ctx)).collect()
     }
 
+    /// Whether upstream `ISREF` answers for `node` from its kind alone,
+    /// without evaluating it (`gives_reference` in upstream information
+    /// functions): everything except names, variables, intersections,
+    /// unions and `INDEX`.
+    fn inspected_only(&self, node: &Node) -> bool {
+        match node {
+            Node::DefinedNameKind { .. }
+            | Node::NamedVariableKind { .. }
+            | Node::OpIntersectKind { .. }
+            | Node::OpUnionKind(_) => false,
+            Node::FunctionKind { .. } => self.functions.of(node) != Fun::Index,
+            _ => true,
+        }
+    }
+
+    /// The values an argument of a dynamic reference can take, as probe
+    /// subexpressions, when [`Resolver::translate`] cannot give the one it
+    /// takes: a selector whose decision IronCalc cannot reproduce (a volatile
+    /// predicate, say) becomes each of the values it can return, and a
+    /// nested reference with candidate targets each of those targets.
+    ///
+    /// The selector's error results (an error predicate, an index out of
+    /// range) are left out. That only drops destinations when every
+    /// enclosing expression up to the reference passes an error through to
+    /// it, so a variant is only taken under operators and other enumerated
+    /// selectors: `carry`. Anything else that cannot be translated has no
+    /// enumerable set of values.
+    fn variants(&mut self, node: &Node, ctx: Ctx, carry: bool) -> Result<Vec<Node>, Bad> {
+        use Node::*;
+        match self.translate(node, ctx) {
+            Ok(n) => return Ok(vec![n]),
+            Err(Bad::Defer) => return Err(Bad::Defer),
+            Err(Bad::Unfaithful) => {}
+        }
+        if !carry {
+            return Err(Bad::Unfaithful);
+        }
+        let pair = |this: &mut Self, l: &Node, r: &Node, make: &dyn Fn(Node, Node) -> Node| {
+            let ls = this.variants(l, ctx, true)?;
+            let rs = this.variants(r, ctx, true)?;
+            if ls.len() * rs.len() > MAX_VARIANTS {
+                return Err(Bad::Unfaithful);
+            }
+            Ok(ls
+                .iter()
+                .flat_map(|a| rs.iter().map(move |b| make(a.clone(), b.clone())))
+                .collect())
+        };
+        match node {
+            FunctionKind { args, .. } => {
+                let fun = self.functions.of(node);
+                let len = args.len();
+                let arms: Vec<usize> = match fun {
+                    Fun::If if (2..=3).contains(&len) => (1..len).collect(),
+                    Fun::Choose if len >= 2 => (1..len).collect(),
+                    Fun::IfError | Fun::IfNa if len == 2 => vec![0, 1],
+                    Fun::Switch if len >= 3 => {
+                        let mut arms: Vec<usize> = (0..(len - 1) / 2).map(|k| 2 * k + 2).collect();
+                        if len.is_multiple_of(2) {
+                            arms.push(len - 1);
+                        }
+                        arms
+                    }
+                    Fun::Ifs if len >= 2 && len.is_multiple_of(2) => {
+                        (0..len / 2).map(|k| 2 * k + 1).collect()
+                    }
+                    Fun::Indirect => {
+                        return match self.targets.get(&site(ctx, node)) {
+                            Some(Target::Candidates { rects, .. }) => Ok(rects
+                                .iter()
+                                .map(|r| r.node(self.sheet_name(r.sheet)))
+                                .collect()),
+                            _ => Err(Bad::Unfaithful),
+                        };
+                    }
+                    _ => return Err(Bad::Unfaithful),
+                };
+                let mut out = Vec::new();
+                for i in arms {
+                    out.extend(self.variants(&args[i], ctx, true)?);
+                    if out.len() > MAX_VARIANTS {
+                        return Err(Bad::Unfaithful);
+                    }
+                }
+                if fun == Fun::If && len == 2 {
+                    out.push(BooleanKind(false));
+                }
+                Ok(out)
+            }
+            DefinedNameKind { formula, scope, .. } => match self.name(formula, *scope) {
+                Some(NameDef::Expr(expr)) => self.variants(&expr, ctx, true),
+                _ => Err(Bad::Unfaithful),
+            },
+            OpSumKind { kind, left, right } => pair(self, left, right, &|l, r| OpSumKind {
+                kind: kind.clone(),
+                left: Box::new(l),
+                right: Box::new(r),
+            }),
+            OpProductKind { kind, left, right } => pair(self, left, right, &|l, r| OpProductKind {
+                kind: kind.clone(),
+                left: Box::new(l),
+                right: Box::new(r),
+            }),
+            CompareKind { kind, left, right } => pair(self, left, right, &|l, r| CompareKind {
+                kind: kind.clone(),
+                left: Box::new(l),
+                right: Box::new(r),
+            }),
+            OpPowerKind { left, right } => pair(self, left, right, &|l, r| OpPowerKind {
+                left: Box::new(l),
+                right: Box::new(r),
+            }),
+            OpConcatenateKind { left, right } => {
+                pair(self, left, right, &|l, r| OpConcatenateKind {
+                    left: Box::new(l),
+                    right: Box::new(r),
+                })
+            }
+            OpRangeKind { left, right } => pair(self, left, right, &|l, r| OpRangeKind {
+                left: Box::new(l),
+                right: Box::new(r),
+            }),
+            UnaryKind { kind, right } => Ok(self
+                .variants(right, ctx, true)?
+                .into_iter()
+                .map(|r| UnaryKind {
+                    kind: kind.clone(),
+                    right: Box::new(r),
+                })
+                .collect()),
+            _ => Err(Bad::Unfaithful),
+        }
+    }
+
     /// The probes that let IronCalc answer for the call `node` of `fun`.
     fn probes(&mut self, fun: Fun, node: &Node, args: &[Node], ctx: Ctx) -> Result<Vec<Node>, Bad> {
-        use Make::*;
         let a = self.translate_all(args, ctx)?;
+        self.probes_of(fun, node, a)
+    }
+
+    /// One set of probes per variant of the arguments of a dynamic reference
+    /// that cannot be translated as it is, see [`Resolver::variants`].
+    fn variant_probes(
+        &mut self,
+        fun: Fun,
+        node: &Node,
+        args: &[Node],
+        ctx: Ctx,
+    ) -> Result<Vec<Vec<Node>>, Bad> {
+        let mut sets: Vec<Vec<Node>> = vec![Vec::new()];
+        for arg in args {
+            let values = self.variants(arg, ctx, true)?;
+            if sets.len() * values.len() > MAX_VARIANTS {
+                return Err(Bad::Unfaithful);
+            }
+            sets = sets
+                .iter()
+                .flat_map(|set| {
+                    values.iter().map(move |v| {
+                        let mut set = set.clone();
+                        set.push(v.clone());
+                        set
+                    })
+                })
+                .collect();
+        }
+        sets.into_iter()
+            .map(|a| self.probes_of(fun, node, a))
+            .collect()
+    }
+
+    /// The probes for the call `node` of `fun` with translated arguments.
+    fn probes_of(&self, fun: Fun, node: &Node, a: Vec<Node>) -> Result<Vec<Node>, Bad> {
+        use Make::*;
         let f = &self.functions;
         let call = |m: Make, args: Vec<Node>| f.call(m, args).ok_or(Bad::Unfaithful);
         let type_is = |x: &Node, code: f64| -> Result<Node, Bad> {
@@ -717,16 +984,23 @@ impl<'m> Resolver<'m> {
                 }
                 out
             }
-            // Per condition: 1 true, 0 false, an error stops.
+            // Per condition: 1 true, 0 false, an error stops, -9 an array.
             Fun::Ifs => (0..a.len() / 2)
                 .map(|k| {
                     call(
-                        Ifs,
+                        If,
                         vec![
-                            a[2 * k].clone(),
-                            num(1.0),
-                            Node::BooleanKind(true),
-                            num(0.0),
+                            type_is(&a[2 * k], 64.0)?,
+                            num(-9.0),
+                            call(
+                                Ifs,
+                                vec![
+                                    a[2 * k].clone(),
+                                    num(1.0),
+                                    Node::BooleanKind(true),
+                                    num(0.0),
+                                ],
+                            )?,
                         ],
                     )
                 })
@@ -739,36 +1013,31 @@ impl<'m> Resolver<'m> {
                     kind: kind.clone(),
                     args: a.clone(),
                 };
+                // ROWS fails exactly when the reference does, and reads no
+                // value: TYPE would read a one-cell reference's value.
+                let rows = call(Rows, vec![x.clone()])?;
                 let mut out = vec![
                     call(
                         If,
                         vec![
-                            type_is(&x, 16.0)?,
-                            x.clone(),
+                            type_is(&rows, 16.0)?,
+                            rows.clone(),
                             call(Min, vec![call(Row, vec![x.clone()])?])?,
                         ],
                     )?,
                     call(Min, vec![call(Column, vec![x.clone()])?])?,
-                    call(Rows, vec![x.clone()])?,
+                    rows,
                     call(Columns, vec![x.clone()])?,
+                    // Upstream names the sheet the reference is on.
+                    call(
+                        Cell,
+                        vec![Node::StringKind("filename".to_string()), x.clone()],
+                    )?,
                 ];
                 if fun == Fun::Indirect {
-                    // The reference text, to tell which sheet it names.
-                    out.push(call(
-                        If,
-                        vec![
-                            type_is(&a[0], 16.0)?,
-                            a[0].clone(),
-                            call(
-                                If,
-                                vec![
-                                    type_is(&a[0], 2.0)?,
-                                    a[0].clone(),
-                                    Node::StringKind(String::new()),
-                                ],
-                            )?,
-                        ],
-                    )?);
+                    // INDIRECT's own conversion of its text (`get_string`):
+                    // when it fails, the mode argument is never read.
+                    out.push(call(Hyperlink, vec![a[0].clone()])?);
                 } else {
                     // Which offset or dimension stops OFFSET first.
                     for arg in &a[1..] {
@@ -788,20 +1057,30 @@ impl<'m> Resolver<'m> {
             return;
         }
         let s = site(ctx, node);
-        if self.answers.contains_key(&s) || self.plan.pending.iter().any(|p| p.0 == s) {
+        if self.answers.contains_key(&s) || self.plan.pending.iter().any(|p| p.site == s) {
             return;
         }
+        let ask = |sets, variants| Ask {
+            site: s,
+            ctx,
+            fun,
+            sets,
+            variants,
+        };
+        let dynamic = matches!(fun, Fun::Indirect | Fun::Offset);
         match self.probes(fun, node, args, ctx) {
-            Ok(probes) => self
-                .plan
-                .pending
-                .push((s, ctx, fun == Fun::Indirect, probes)),
+            Ok(probes) => self.plan.pending.push(ask(vec![probes], false)),
             Err(Bad::Defer) => self.plan.deferred += 1,
-            Err(Bad::Unfaithful) => {
-                self.answers.insert(s, None);
-                if fun == Fun::Indirect {
+            Err(Bad::Unfaithful) if dynamic => match self.variant_probes(fun, node, args, ctx) {
+                Ok(sets) => self.plan.pending.push(ask(sets, true)),
+                Err(Bad::Defer) => self.plan.deferred += 1,
+                Err(Bad::Unfaithful) => {
+                    self.answers.insert(s, None);
                     self.targets.insert(s, Target::Unknown);
                 }
+            },
+            Err(Bad::Unfaithful) => {
+                self.answers.insert(s, None);
             }
         }
     }
@@ -810,29 +1089,82 @@ impl<'m> Resolver<'m> {
         self.answers.get(&site(ctx, node))?.as_deref()
     }
 
-    /// Where an `INDIRECT` resolved, from IronCalc's coordinates and its
-    /// reference text: the sheet a scratch probe cannot name. The two must
-    /// agree on the rectangle.
-    fn indirect_target(&self, ctx: Ctx, answers: &[Pv]) -> Target {
+    /// The real sheet IronCalc's `CELL("filename", x)` answer names. The
+    /// scratch sheet a probe was planted on stands for the formula's own
+    /// sheet: only unqualified `INDIRECT` text resolves there, as it
+    /// resolves to the formula's sheet in the workbook. Text that itself
+    /// names a scratch sheet (no real sheet can be so named) is not read.
+    fn answered_sheet(&self, ctx: Ctx, fun: Fun, answers: &[Pv]) -> Option<u32> {
+        let Some(Pv::Text(text)) = answers.get(4) else {
+            return None;
+        };
+        let name = text.strip_prefix(&format!("[{}.xlsx]", self.model.workbook.name))?;
+        let sheets = &self.model.workbook.worksheets;
+        if let Some(i) = sheets.iter().position(|w| w.name == name) {
+            return Some(i as u32);
+        }
+        match answers.get(5) {
+            Some(Pv::Text(t))
+                if fun == Fun::Indirect
+                    && Scratch::is_scratch_name(name)
+                    && !Scratch::mentions_scratch(t) =>
+            {
+                Some(ctx.sheet)
+            }
+            _ => None,
+        }
+    }
+
+    /// Where a dynamic reference's probes say it resolved: `Some(None)` for
+    /// an error, `None` when the answers cannot be read.
+    fn answered_rect(&self, ctx: Ctx, fun: Fun, answers: &[Pv]) -> Option<Option<Rect>> {
+        if let Some(Pv::Err(..)) = answers.get(2) {
+            return Some(None);
+        }
         let n = |i: usize| match answers.get(i) {
             Some(Pv::Num(n)) if n.fract() == 0.0 => Some(*n as i32),
             _ => None,
         };
-        match (&answers[0], n(0), n(1), n(2), n(3), answers.get(4)) {
-            (Pv::Err(e, _), ..) => Target::Error(e.clone()),
-            (_, Some(row), Some(col), Some(h), Some(w), Some(Pv::Text(text))) => {
-                match self.reference_text(text, Some(ctx.sheet)) {
-                    Some(Some(rect))
-                        if Some(rect)
-                            == Rect::new(rect.sheet, row, col, row + h - 1, col + w - 1) =>
-                    {
-                        Target::Area(rect)
-                    }
-                    _ => Target::Unknown,
-                }
-            }
+        let (row, col, h, w) = (n(0)?, n(1)?, n(2)?, n(3)?);
+        let sheet = self.answered_sheet(ctx, fun, answers)?;
+        Some(Some(Rect::new(sheet, row, col, row + h - 1, col + w - 1)?))
+    }
+
+    /// Where an `INDIRECT` resolved.
+    fn indirect_target(&self, ctx: Ctx, answers: &[Pv]) -> Target {
+        match (
+            self.answered_rect(ctx, Fun::Indirect, answers),
+            answers.get(2),
+        ) {
+            (Some(Some(rect)), _) => Target::Area(rect),
+            (Some(None), Some(Pv::Err(e, _))) => Target::Error(e.clone()),
             _ => Target::Unknown,
         }
+    }
+
+    /// Every destination of a dynamic reference over the variants of its
+    /// arguments; `Unknown` if some variant's answers cannot be read.
+    fn candidates(&self, ctx: Ctx, fun: Fun, variants: &[Vec<Pv>]) -> Target {
+        let mut rects = Vec::new();
+        let (mut read, mut unread) = (false, false);
+        for answers in variants {
+            match self.answered_rect(ctx, fun, answers) {
+                None => return Target::Unknown,
+                Some(rect) => rects.extend(rect),
+            }
+            if matches!(answers.get(5), Some(Pv::Err(..))) {
+                unread = true;
+            } else {
+                read = true;
+            }
+        }
+        rects.sort_unstable();
+        rects.dedup();
+        let mode = match (read, unread) {
+            (true, true) => None,
+            (r, _) => Some(r),
+        };
+        Target::Candidates { rects, mode }
     }
 
     /// The arguments IronCalc evaluates for the selector call `node`, from
@@ -953,29 +1285,33 @@ impl<'m> Resolver<'m> {
             Node::OpRangeKind { left, right } | Node::OpIntersectKind { left, right } => {
                 let a = self.endpoint(left, ctx, out, possible);
                 let b = self.endpoint(right, ctx, out, possible);
-                match (a, b) {
-                    (Some((a, pa)), Some((b, pb))) => {
-                        let rect = match (a, b) {
-                            (Some(a), Some(b)) if a.sheet == b.sheet => {
-                                if matches!(node, Node::OpRangeKind { .. }) {
-                                    Rect::new(a.sheet, a.r1, a.c1, b.r2, b.c2)
-                                } else {
-                                    let (r1, c1) = (a.r1.max(b.r1), a.c1.max(b.c1));
-                                    let (r2, c2) = (a.r2.min(b.r2), a.c2.min(b.c2));
-                                    if r1 <= r2 && c1 <= c2 {
-                                        Rect::new(a.sheet, r1, c1, r2, c2)
-                                    } else {
-                                        None
-                                    }
-                                }
+                let range = matches!(node, Node::OpRangeKind { .. });
+                let combine = |a: Option<Rect>, b: Option<Rect>| match (a, b) {
+                    (Some(a), Some(b)) if a.sheet == b.sheet => {
+                        if range {
+                            Rect::new(a.sheet, a.r1, a.c1, b.r2, b.c2)
+                        } else {
+                            let (r1, c1) = (a.r1.max(b.r1), a.c1.max(b.c1));
+                            let (r2, c2) = (a.r2.min(b.r2), a.c2.min(b.c2));
+                            if r1 <= r2 && c1 <= c2 {
+                                Rect::new(a.sheet, r1, c1, r2, c2)
+                            } else {
+                                None
                             }
-                            _ => None,
-                        };
-                        Ref::Area {
-                            rect,
-                            possible: pa || pb,
                         }
                     }
+                    _ => None,
+                };
+                match (a, b) {
+                    (Some((xs, pa, false)), Some((ys, pb, false))) => Ref::Area {
+                        rect: combine(xs[0], ys[0]),
+                        possible: pa || pb,
+                    },
+                    (Some((xs, ..)), Some((ys, ..))) => Ref::Candidates(
+                        xs.iter()
+                            .flat_map(|x| ys.iter().filter_map(move |y| combine(*x, *y)))
+                            .collect(),
+                    ),
                     _ => Ref::Unknown,
                 }
             }
@@ -993,6 +1329,12 @@ impl<'m> Resolver<'m> {
                         rect: intersect(r, ctx),
                         possible,
                     },
+                    Ref::Candidates(rects) => Ref::Candidates(
+                        rects
+                            .into_iter()
+                            .filter_map(|r| intersect(r, ctx))
+                            .collect(),
+                    ),
                     other => other,
                 }
             }
@@ -1008,6 +1350,13 @@ impl<'m> Resolver<'m> {
                     rect: None,
                     possible,
                 },
+                Ref::Candidates(rects) => Ref::Candidates(
+                    rects
+                        .into_iter()
+                        .filter(|r| r.single())
+                        .filter_map(|r| self.spill_range(r))
+                        .collect(),
+                ),
                 other => other,
             },
             Node::FunctionKind { args, .. } => match self.functions.of(node) {
@@ -1020,21 +1369,24 @@ impl<'m> Resolver<'m> {
         }
     }
 
-    /// One end of a range or intersection operator: its rectangle and
-    /// whether it is only possible, or `None` when it is unknown. An
-    /// expression that is not a reference still contributes its reads.
+    /// One end of a range or intersection operator: its rectangle (or its
+    /// candidates), whether it is only possible and whether it has
+    /// candidates, or `None` when it is unknown. An expression that is not
+    /// a reference still contributes its reads.
+    #[allow(clippy::type_complexity)]
     fn endpoint(
         &mut self,
         node: &Node,
         ctx: Ctx,
         out: &mut Sink,
         possible: bool,
-    ) -> Option<(Option<Rect>, bool)> {
+    ) -> Option<(Vec<Option<Rect>>, bool, bool)> {
         match self.area(node, ctx, out, possible) {
-            Ref::Area { rect, possible } => Some((rect, possible)),
+            Ref::Area { rect, possible } => Some((vec![rect], possible, false)),
+            Ref::Candidates(rects) => Some((rects.into_iter().map(Some).collect(), true, true)),
             Ref::No => {
                 self.eval(node, ctx, out, possible, false);
-                Some((None, false))
+                Some((vec![None], false, false))
             }
             Ref::Unknown => None,
         }
@@ -1068,7 +1420,7 @@ impl<'m> Resolver<'m> {
                 rect,
                 possible: p || !trusted,
             },
-            Ref::Unknown => Ref::Unknown,
+            other => other,
         };
         out.merge(index, possible);
         out.merge(arm, possible || !trusted);
@@ -1094,27 +1446,38 @@ impl<'m> Resolver<'m> {
         self.request(Fun::Indirect, node, args, ctx);
         let mut inputs = Sink::default();
         self.eval(&args[0], ctx, &mut inputs, false, false);
-        let text_failed = matches!(
-            self.answer(ctx, node).and_then(|a| a.get(4)),
-            Some(Pv::Err(..))
-        );
-        if args.len() == 2 && !text_failed {
-            self.eval(&args[1], ctx, &mut inputs, false, false);
+        let target = self.targets.get(&site(ctx, node)).cloned();
+        // Upstream converts the text first and returns its error before it
+        // reads the mode argument.
+        let mode = match (&target, self.answer(ctx, node).and_then(|a| a.get(5))) {
+            (Some(Target::Candidates { mode, .. }), _) => *mode,
+            (_, Some(Pv::Err(..))) => Some(false),
+            (_, Some(_)) => Some(true),
+            _ if self.mode != Mode::Exact => Some(true),
+            _ => None,
+        };
+        if args.len() == 2 {
+            match mode {
+                Some(true) => self.eval(&args[1], ctx, &mut inputs, false, false),
+                Some(false) => {}
+                None => self.eval(&args[1], ctx, &mut inputs, true, false),
+            }
         }
         let trusted = self.mode != Mode::Exact
             || (inputs.possible.is_empty()
                 && !inputs.approximate
                 && self.trusted(ctx.key(), &inputs.reads));
         out.merge(inputs, possible);
-        match self.targets.get(&site(ctx, node)) {
+        match target {
             Some(Target::Area(rect)) => Ref::Area {
-                rect: Some(*rect),
+                rect: Some(rect),
                 possible: possible || !trusted,
             },
             Some(Target::Error(_)) => Ref::Area {
                 rect: None,
                 possible,
             },
+            Some(Target::Candidates { rects, .. }) => Ref::Candidates(rects),
             _ if self.mode == Mode::Plan => Ref::Area {
                 rect: None,
                 possible,
@@ -1148,8 +1511,18 @@ impl<'m> Resolver<'m> {
                 self.eval(&args[0], ctx, &mut inputs, false, false);
                 Some((None, false))
             }
-            Ref::Unknown => None,
+            Ref::Candidates(_) | Ref::Unknown => None,
         };
+        if let Some(Target::Candidates { rects, .. }) = self.targets.get(&site(ctx, node)).cloned()
+        {
+            // Which offsets and dimensions IronCalc reads depends on the
+            // variant: every one is possible.
+            for arg in &args[1..] {
+                self.eval(arg, ctx, &mut inputs, true, false);
+            }
+            out.merge(inputs, possible);
+            return Ref::Candidates(rects);
+        }
         let answers = self.answer(ctx, node).map(|a| a.to_vec());
         let int = |v: Option<&Pv>| match v {
             Some(Pv::Num(n)) if n.fract() == 0.0 => Some(*n as i32),
@@ -1173,7 +1546,7 @@ impl<'m> Resolver<'m> {
                         possible,
                     };
                     let mut stop = dims.len();
-                    for (k, v) in a[4..].iter().enumerate() {
+                    for (k, v) in a[5..].iter().enumerate() {
                         match int(Some(v)) {
                             Some(16) => {
                                 stop = k + 1;
@@ -1209,6 +1582,9 @@ impl<'m> Resolver<'m> {
                 rect: None,
                 possible,
             };
+        } else {
+            // No answer: which offsets IronCalc reads is not known.
+            unsure = true;
         }
         let mut rest = Sink::default();
         for arg in dims {
@@ -1243,8 +1619,15 @@ impl<'m> Resolver<'m> {
                 }
                 return;
             }
-            Ref::Unknown => {
+            Ref::Candidates(rects) => {
+                for r in rects {
+                    out.take(r, true, false);
+                }
                 out.approximate = true;
+                return;
+            }
+            Ref::Unknown => {
+                out.unknown();
                 return;
             }
             Ref::No => {}
@@ -1349,6 +1732,51 @@ impl<'m> Resolver<'m> {
                     }
                 }
             }
+            // Upstream ISREF evaluates nothing but names, variables,
+            // intersections, unions and INDEX; for those it wants a
+            // reference, whose coordinates are what it uses.
+            Fun::IsRef => {
+                for arg in args {
+                    if !self.inspected_only(arg) {
+                        if let Ref::No = self.area(arg, ctx, out, possible) {
+                            self.eval(arg, ctx, out, possible, false);
+                        }
+                    }
+                }
+            }
+            // Upstream SUBTOTAL never evaluates an argument that is itself a
+            // SUBTOTAL call, and skips each cell whose formula is one.
+            Fun::Subtotal => {
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 && self.functions.of(arg) == Fun::Subtotal {
+                        continue;
+                    }
+                    if i == 0 {
+                        self.eval(arg, ctx, out, possible, false);
+                        continue;
+                    }
+                    let mut cells = Sink::default();
+                    match self.area(arg, ctx, out, possible) {
+                        Ref::No => self.eval(arg, ctx, out, possible, false),
+                        Ref::Area { rect, possible: p } => {
+                            if let Some(r) = rect {
+                                cells.take(r, possible || p, false);
+                            }
+                        }
+                        Ref::Candidates(rects) => {
+                            for r in rects {
+                                cells.take(r, true, false);
+                            }
+                            cells.approximate = true;
+                        }
+                        Ref::Unknown => cells.unknown(),
+                    }
+                    for list in [&mut cells.reads, &mut cells.possible] {
+                        list.retain(|k| !self.subtotals.contains_key(k));
+                    }
+                    out.merge(cells, false);
+                }
+            }
             _ => {
                 for arg in args {
                     self.eval(arg, ctx, out, possible, false);
@@ -1412,30 +1840,46 @@ impl<'m> Resolver<'m> {
     }
 }
 
-/// Implicit intersection of a range with the formula's row or column.
+/// Implicit intersection of a range with the formula's row or column, as
+/// upstream `implicit_intersection` computes it: a one-cell range always;
+/// else the formula's row is tested first, and a range spanning it must be
+/// one column wide, else the column, and a range spanning it must be one row
+/// high. A rejected intersection reads nothing.
 fn intersect(r: Rect, ctx: Ctx) -> Option<Rect> {
     if r.single() {
         Some(r)
-    } else if r.c1 == r.c2 && (r.r1..=r.r2).contains(&ctx.row) {
-        Rect::new(r.sheet, ctx.row, r.c1, ctx.row, r.c1)
-    } else if r.r1 == r.r2 && (r.c1..=r.c2).contains(&ctx.col) {
-        Rect::new(r.sheet, r.r1, ctx.col, r.r1, ctx.col)
+    } else if (r.r1..=r.r2).contains(&ctx.row) {
+        (r.c1 == r.c2).then_some(Rect::new(r.sheet, ctx.row, r.c1, ctx.row, r.c1))?
+    } else if (r.c1..=r.c2).contains(&ctx.col) {
+        (r.r1 == r.r2).then_some(Rect::new(r.sheet, r.r1, ctx.col, r.r1, ctx.col))?
     } else {
         None
     }
 }
 
-/// Most rounds of probes: each resolves one more level of `INDIRECT`
-/// nested inside the arguments of another probe.
-const PROBE_ROUNDS: usize = 8;
-
 impl Resolver<'_> {
+    /// Notes the cells whose stored formula is a SUBTOTAL call.
+    fn note_subtotals(&mut self, formulas: &[(Key, Arc<Node>)]) {
+        for (key, node) in formulas {
+            if self.functions.of(node) == Fun::Subtotal {
+                self.subtotals.insert(*key, ());
+            }
+        }
+    }
+
     /// Asks IronCalc, on one frozen scratch copy, every question the walk
     /// has. Nothing is copied when no formula has a selector or a dynamic
     /// reference.
+    ///
+    /// Each round answers every site whose probes can be built; a site
+    /// that needs a nested `INDIRECT` resolved first waits for the next.
+    /// A nested site is always asked in the same round as, or before, the
+    /// site that waits for it, so every round answers at least one site
+    /// until none waits: the number of rounds is bounded by the deepest
+    /// nesting plus one, never by a constant.
     fn probe(&mut self, formulas: &[(Key, Arc<Node>)]) {
         let mut scratch: Option<Scratch> = None;
-        for _ in 0..PROBE_ROUNDS {
+        loop {
             self.mode = Mode::Plan;
             self.plan = Plan::default();
             for (key, node) in formulas {
@@ -1443,41 +1887,66 @@ impl Resolver<'_> {
             }
             let plan = std::mem::take(&mut self.plan);
             if plan.pending.is_empty() && plan.arity.is_empty() {
+                // Nothing left to ask; a site still waiting (not expected)
+                // stays unanswered, which reads as unknown.
                 break;
             }
             if scratch.is_none() {
                 scratch = Scratch::new(self.model).ok();
             }
             let Some(scratch) = scratch.as_mut() else {
-                for (site, ..) in plan.pending {
-                    self.answers.insert(site, None);
+                for ask in plan.pending {
+                    self.answers.insert(ask.site, None);
+                    if matches!(ask.fun, Fun::Indirect | Fun::Offset) {
+                        self.targets.insert(ask.site, Target::Unknown);
+                    }
                 }
                 for (key, _) in plan.arity {
                     self.arity.insert(key, None);
                 }
                 break;
             };
-            let calls: Vec<((String, usize), usize)> = plan
+            let calls: Vec<((String, usize), Option<usize>)> = plan
                 .arity
                 .into_iter()
                 .map(|(key, call)| (key, scratch.add((0, 1, 1), call)))
                 .collect();
             let mut asked = Vec::with_capacity(plan.pending.len());
-            for (site, ctx, indirect, probes) in plan.pending {
-                let ids: Vec<usize> = probes
+            for ask in plan.pending {
+                let ids: Vec<Vec<Option<usize>>> = ask
+                    .sets
                     .into_iter()
-                    .map(|p| scratch.add(ctx.key(), p))
+                    .map(|set| {
+                        set.into_iter()
+                            .map(|p| scratch.add(ask.ctx.key(), p))
+                            .collect()
+                    })
                     .collect();
-                asked.push((site, ctx, indirect, ids));
+                asked.push((ask.site, ask.ctx, ask.fun, ask.variants, ids));
             }
             let values = scratch.evaluate();
+            let value = |id: &Option<usize>| id.map_or(Pv::Other, |id| values[id].clone());
             for (key, id) in calls {
-                let rejects = matches!(&values[id], Pv::Err(Error::ERROR, m) if m == "Wrong number of arguments");
-                self.arity.insert(key, Some(rejects));
+                let answer = match value(&id) {
+                    Pv::Other => None,
+                    v => Some(
+                        matches!(&v, Pv::Err(Error::ERROR, m) if m == "Wrong number of arguments"),
+                    ),
+                };
+                self.arity.insert(key, answer);
             }
-            for (site, ctx, indirect, ids) in asked {
-                let answers: Vec<Pv> = ids.iter().map(|id| values[*id].clone()).collect();
-                if indirect {
+            for (site, ctx, fun, variants, ids) in asked {
+                let mut sets: Vec<Vec<Pv>> = ids
+                    .iter()
+                    .map(|set| set.iter().map(value).collect())
+                    .collect();
+                if variants {
+                    self.targets.insert(site, self.candidates(ctx, fun, &sets));
+                    self.answers.insert(site, None);
+                    continue;
+                }
+                let answers = sets.pop().unwrap_or_default();
+                if fun == Fun::Indirect {
                     let target = self.indirect_target(ctx, &answers);
                     self.targets.insert(site, target);
                 }
@@ -1618,7 +2087,10 @@ pub(crate) struct Graph {
     possible_edges: Vec<u32>,
     /// Whether the vertex has possible reads or a read with no known target.
     pub approximate: Vec<bool>,
-    /// Whether any vertex reads this one.
+    /// Whether the vertex has a read with no enumerable set of destinations:
+    /// it may read any cell.
+    pub wild: Vec<bool>,
+    /// Whether any vertex reads this one, confirmed or possibly.
     pub inbound: Vec<bool>,
     /// Distinct direct reference arguments of active `SUM`s.
     pub sums: Vec<Rect>,
@@ -1633,6 +2105,7 @@ struct Interner {
     reads: Vec<Vec<u32>>,
     possible: Vec<Vec<u32>>,
     approximate: Vec<bool>,
+    wild: Vec<bool>,
 }
 
 impl Interner {
@@ -1645,6 +2118,7 @@ impl Interner {
             self.reads.push(Vec::new());
             self.possible.push(Vec::new());
             self.approximate.push(false);
+            self.wild.push(false);
         }
         v
     }
@@ -1700,6 +2174,7 @@ impl Graph {
             }
         }
         let mut resolver = Resolver::new(model, values);
+        resolver.note_subtotals(&formulas);
         resolver.probe(&formulas);
         resolver.static_cycles(&formulas, &spills);
         let mut vertices = Interner::default();
@@ -1725,7 +2200,9 @@ impl Graph {
                 };
                 let v = vertices.intern(key) as usize;
                 vertices.roles[v] = role;
-                vertices.approximate[v] = sink.approximate || !sink.possible.is_empty();
+                vertices.approximate[v] =
+                    sink.approximate || sink.wild || !sink.possible.is_empty();
+                vertices.wild[v] = sink.wild;
                 if !sink.reads.is_empty() {
                     let reads: Vec<u32> = sink.reads.iter().map(|k| vertices.intern(*k)).collect();
                     vertices.reads[v] = reads;
@@ -1745,6 +2222,7 @@ impl Graph {
             reads: unordered_reads,
             possible: unordered_possible,
             approximate: unordered_approximate,
+            wild: unordered_wild,
         } = vertices;
         let n = unordered.len();
         let mut order: Vec<u32> = (0..n as u32).collect();
@@ -1762,6 +2240,7 @@ impl Graph {
             .iter()
             .map(|v| unordered_approximate[*v as usize])
             .collect();
+        let wild: Vec<bool> = order.iter().map(|v| unordered_wild[*v as usize]).collect();
         let mut offsets = Vec::with_capacity(n + 1);
         let mut edges: Vec<u32> = Vec::new();
         let mut possible_offsets = Vec::with_capacity(n + 1);
@@ -1795,6 +2274,9 @@ impl Graph {
                 .collect();
             maybe.sort_unstable();
             maybe.dedup();
+            for w in &maybe {
+                inbound[*w as usize] = true;
+            }
             possible_edges.extend(maybe);
             possible_offsets.push(possible_edges.len() as u32);
             edges.extend(list);
@@ -1837,9 +2319,15 @@ impl Graph {
             possible_offsets,
             possible_edges,
             approximate,
+            wild,
             inbound,
             sums,
         }
+    }
+
+    /// Whether some vertex may read any cell.
+    pub(crate) fn has_wild(&self) -> bool {
+        self.wild.iter().any(|w| *w)
     }
 
     pub(crate) fn vertex(&self, key: Key) -> Option<usize> {
