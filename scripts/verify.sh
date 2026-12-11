@@ -32,6 +32,7 @@ export CARGO_TARGET_DIR="$PWD/target"
 run_m4() {
     echo '==> Checking M4 labels, semantic addressability, oracle parity and token budgets'
     export M4_SEED="${M4_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
+    cargo test --release -p engine-core --lib || return 1
     python3 -B -m unittest discover -s tests/m4 || return 1
     local campaign=0 spills=0 detection=0 patches=0 layouts=0 names=0 novel=0
     python3 -B tests/m4/gate.py || campaign=$?
