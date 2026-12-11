@@ -1,19 +1,20 @@
-//! Exact comparison of JSON numbers, with no binary floating point.
+//! Exact reading of JSON number literals, by parameter type.
 //!
-//! A schema bound or an argument is the decimal number its JSON text
-//! denotes. serde_json decodes an integer literal within 64 bits exactly and
-//! anything else to the nearest binary64, which prints as the shortest
-//! decimal that round-trips. A literal whose own value equals that printed
-//! decimal is *exact*: the [`Decimal`] of its decoded `Number` is the
-//! literal's value, so validation compares it without rounding. Any other
-//! literal (`9007199254740993.0`, `0.1000000000000000000001`,
-//! `18446744073709551616`) has no value a host could keep, so it is refused
-//! where its text is still visible: by generation in `app.facade.json`, and
-//! by both hosts' message router in `tools/call` arguments.
+//! A literal is read from its own text, never through a rounded decode:
+//!
+//! * an **integer** parameter takes any spelling whose exact decimal value is
+//!   an integer within 64 bits (`[-2^63, 2^64-1]`): `9007199254740993.0`,
+//!   `1e3` and `-9.223372036854775808e18` are all integers;
+//! * a **number** parameter is a binary64. It takes a literal whose exact
+//!   decimal value is some binary64 exactly (`0.5`,
+//!   `-9.223372036854775808e18`), or that is the shortest round-trip
+//!   spelling of the binary64 nearest it (`0.1`, `1e-7`, `1e+21`).
+//!
+//! Anything else (`0.1000000000000000000001`, `1e-400`, an integer beyond
+//! 64 bits) denotes no value the host can keep, and is refused. Integers are
+//! compared as `i128`, binary64 values as the exact doubles they denote.
 
 use std::cmp::Ordering;
-
-use serde_json::Number;
 
 /// A finite decimal `± digits × 10^exp`, normalized: no leading or trailing
 /// zero digits, and zero is `+[] × 10^0` (so `-0` equals `0`).
@@ -94,7 +95,11 @@ impl Decimal {
             exp = exp.checked_add(1)?;
         }
         if digits.is_empty() {
-            return Some(Decimal::zero());
+            return Some(Decimal {
+                negative: false,
+                digits,
+                exp: 0,
+            });
         }
         Some(Decimal {
             negative,
@@ -103,22 +108,27 @@ impl Decimal {
         })
     }
 
-    fn zero() -> Decimal {
-        Decimal {
-            negative: false,
-            digits: Vec::new(),
-            exp: 0,
+    /// The exact value of a finite binary64 (at most 767 significant digits).
+    pub fn of_f64(x: f64) -> Decimal {
+        Decimal::parse(&format!("{x:.800e}")).expect("a finite binary64 prints as a number")
+    }
+
+    /// The value as an `i128` when it is an integer that fits.
+    pub fn to_i128(&self) -> Option<i128> {
+        if self.digits.is_empty() {
+            return Some(0);
         }
-    }
-
-    /// The exact value of a decoded number: its integer, or the shortest
-    /// decimal that round-trips its binary64.
-    pub fn of(number: &Number) -> Decimal {
-        Decimal::parse(&number.to_string()).expect("serde_json prints a JSON number")
-    }
-
-    pub fn is_integer(&self) -> bool {
-        self.digits.is_empty() || self.exp >= 0
+        if self.exp < 0 {
+            return None;
+        }
+        let mut n: i128 = 0;
+        for d in &self.digits {
+            n = n.checked_mul(10)?.checked_add(i128::from(*d))?;
+        }
+        for _ in 0..self.exp {
+            n = n.checked_mul(10)?;
+        }
+        Some(if self.negative { -n } else { n })
     }
 
     fn cmp_magnitude(&self, other: &Decimal) -> Ordering {
@@ -152,44 +162,50 @@ impl PartialOrd for Decimal {
     }
 }
 
-/// Whether a JSON number literal decodes to exactly the value it denotes.
-pub fn exact(literal: &str) -> bool {
-    match (
-        Decimal::parse(literal),
-        serde_json::from_str::<Number>(literal),
-    ) {
-        (Some(value), Ok(number)) => value == Decimal::of(&number),
-        _ => false,
-    }
+/// Why a literal was not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unread {
+    /// Not a JSON number.
+    NotNumber,
+    /// A number, but not an integer (an integer parameter's schema failure).
+    NotInteger,
+    /// A number that denotes no value the host can keep: JSON-RPC `-32602`.
+    Inexact(String),
 }
 
-/// The first number literal in valid JSON text that is not [`exact`].
-pub fn first_inexact(json: &str) -> Option<&str> {
-    let bytes = json.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-                i += 1;
-            }
-            b'-' | b'0'..=b'9' => {
-                let start = i;
-                while i < bytes.len()
-                    && matches!(bytes[i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
-                {
-                    i += 1;
-                }
-                let literal = &json[start..i];
-                if !exact(literal) {
-                    return Some(literal);
-                }
-            }
-            _ => i += 1,
-        }
+/// Whether a number literal reads as zero with a leading `-`.
+pub fn negative_zero(text: &str) -> bool {
+    text.starts_with('-') && Decimal::parse(text).is_some_and(|d| d.digits.is_empty())
+}
+
+/// An integer parameter's literal: its exact value within 64 bits.
+pub fn integer(text: &str) -> Result<i128, Unread> {
+    let value = Decimal::parse(text).ok_or(Unread::NotNumber)?;
+    if !(value.digits.is_empty() || value.exp >= 0) {
+        return Err(Unread::NotInteger);
     }
-    None
+    value
+        .to_i128()
+        .filter(|n| (i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(n))
+        .ok_or_else(|| Unread::Inexact(format!("the integer {text} is outside the 64-bit range")))
+}
+
+/// A number parameter's literal: the binary64 it denotes exactly, or of
+/// which it is the shortest round-trip spelling.
+pub fn binary64(text: &str) -> Result<f64, Unread> {
+    let value = Decimal::parse(text).ok_or(Unread::NotNumber)?;
+    let x: f64 = text.parse().map_err(|_| Unread::NotNumber)?;
+    if !x.is_finite() {
+        return Err(Unread::Inexact(format!(
+            "the number {text} is beyond binary64"
+        )));
+    }
+    let shortest = format!("{x:e}");
+    if Decimal::parse(&shortest).as_ref() == Some(&value) || Decimal::of_f64(x) == value {
+        Ok(x)
+    } else {
+        Err(Unread::Inexact(format!(
+            "the number {text} is not a binary64; the nearest is {shortest}"
+        )))
+    }
 }

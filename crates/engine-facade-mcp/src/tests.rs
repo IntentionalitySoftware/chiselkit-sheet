@@ -121,16 +121,18 @@ fn only_the_four_protocol_requests_are_served() {
         panic!()
     };
     assert_eq!(name, "t");
-    assert_eq!(
-        arguments["n"].as_f64().unwrap().to_bits(),
-        (-0.0f64).to_bits()
-    );
-    assert_eq!(arguments["m"].as_u64(), Some(9_007_199_254_740_993));
-    assert_eq!(arguments["s"].as_f64().unwrap().to_bits(), 1);
+    assert_eq!(arguments, r#"{"n":-0.0,"m":9007199254740993,"s":5e-324}"#);
     assert!(canonical["params"].get("_meta").is_none());
+    assert_eq!(
+        canonical_arguments(canonical["params"]["arguments"].as_object()),
+        arguments
+    );
     match route(canonical.to_string().as_bytes()) {
-        Route::Serve { request: again, .. } => {
-            assert_eq!(again, Request::CallTool { name, arguments })
+        Route::Serve {
+            request: Request::CallTool { name: again, .. },
+            ..
+        } => {
+            assert_eq!(again, name)
         }
         other => panic!("{other:?}"),
     }
@@ -180,38 +182,33 @@ fn host_seeds_keep_all_64_bits() {
 }
 
 #[test]
-fn inexact_argument_numbers_are_refused_before_dispatch() {
+fn argument_literals_reach_the_facade_as_written() {
     for literal in [
         "9007199254740993.0",
         "18446744073709551616",
         "1e-400",
         "0.1000000000000000000001",
-    ] {
-        let message = format!(
-            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"t","arguments":{{"u":"9.0e1","v":[{literal}]}}}}}}"#
-        );
-        let error = &replied(&message)["error"];
-        assert_eq!(error["code"], -32602, "{literal}");
-        assert_eq!(
-            error["data"]["detail"],
-            engine_facade::inexact(literal),
-            "{literal}"
-        );
-    }
-    for literal in [
-        "9007199254740993",
-        "9007199254740992.0",
-        "9.007199254740992e15",
+        "-9.223372036854775808e18",
+        "1e+21",
         "-0",
-        "0.1",
-        "5e-324",
     ] {
+        let arguments = format!(r#"{{"u" : "9.0e1","v":[{literal}], "w":{literal} }}"#);
         let message = format!(
-            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"t","arguments":{{"u":{literal}}}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"t","arguments":{arguments}}}}}"#
         );
-        assert!(
-            matches!(route(message.as_bytes()), Route::Serve { .. }),
-            "{literal}"
+        let Route::Serve {
+            request: Request::CallTool { arguments: got, .. },
+            canonical,
+            ..
+        } = route(message.as_bytes())
+        else {
+            panic!("{literal}")
+        };
+        assert_eq!(got, arguments, "{literal}");
+        let canonical: Value = serde_json::from_str(&canonical).unwrap();
+        assert_eq!(
+            canonical_arguments(canonical["params"]["arguments"].as_object()),
+            arguments
         );
     }
 }

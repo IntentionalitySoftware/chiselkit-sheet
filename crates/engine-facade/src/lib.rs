@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use spec::{Binding, Spec, ToolDef, TRACE};
+use serde_json::value::RawValue;
+use spec::{Binding, Refusal, Spec, ToolDef, TRACE};
 
 /// The bundle format this crate writes and runs.
 pub const FORMAT: &str = "chiselkit-facade/1";
@@ -312,16 +313,6 @@ fn parse_book(text: &str) -> Result<Book, FacadeError> {
         .map_err(|e| FacadeError::new("InvalidBook", format!("book.json: {e}")))
 }
 
-/// Why a number literal is refused: it does not read back as itself.
-pub fn inexact(literal: &str) -> String {
-    match serde_json::from_str::<serde_json::Number>(literal) {
-        Ok(decoded) => format!(
-            "the number {literal} reads back as {decoded}; write an integer within 64 bits or the shortest decimal of a binary64"
-        ),
-        Err(_) => format!("the number {literal} is out of range"),
-    }
-}
-
 /// Generates the bundle for an authored workbook and facade, or refuses it.
 ///
 /// Beyond the grammar, generation loads and describes the workbook, resolves
@@ -333,13 +324,8 @@ pub fn generate(book_json: &str, facade_json: &str, budget: usize) -> Result<Str
     let book = parse_book(book_json)?;
     let document: Value = serde_json::from_str(facade_json)
         .map_err(|e| FacadeError::new("InvalidFacade", format!("app.facade.json: {e}")))?;
-    if let Some(literal) = exact::first_inexact(facade_json) {
-        return Err(FacadeError::new(
-            "InvalidFacade",
-            format!("app.facade.json: {}", inexact(literal)),
-        ));
-    }
-    let tools = spec::tools_of(&document)?.to_vec();
+    let mut tools = spec::tools_of(&document)?.to_vec();
+    spec::canonical_tools(facade_json, &mut tools)?;
     let spec = spec::parse(&tools)?;
     let (pristine, _) = load(&book, 0, 0)?;
     let bound = bind(pristine, &spec, Some(budget))?;
@@ -424,6 +410,9 @@ pub enum Outcome {
     Result(Value),
     /// The name is not a tool of this handler: JSON-RPC `-32602`.
     UnknownTool,
+    /// An argument's number literal denotes no value the host can keep (see
+    /// [`exact`]): JSON-RPC `-32602` with this detail.
+    InvalidParams(String),
 }
 
 fn success(structured: Value) -> Outcome {
@@ -555,21 +544,27 @@ impl Facade {
     /// Calls a tool. Updates commit one transaction with the host's edit
     /// clock and seed; reads, traces and refusals commit nothing.
     pub fn call(&mut self, name: &str, arguments: &Value, clock_ms: i64, seed: u64) -> Outcome {
-        let empty = Value::Object(Default::default());
-        let arguments = if arguments.is_null() {
-            &empty
-        } else {
-            arguments
-        };
+        self.call_text(name, &arguments.to_string(), clock_ms, seed)
+    }
+
+    /// [`Facade::call`] with the arguments object as the client wrote it, so
+    /// each number is read exactly from its own literal (see [`exact`]).
+    pub fn call_text(&mut self, name: &str, arguments: &str, clock_ms: i64, seed: u64) -> Outcome {
         if name == TRACE {
-            return self.trace(arguments);
+            return match serde_json::from_str::<Value>(arguments) {
+                Ok(Value::Null) => self.trace(&Value::Object(Default::default())),
+                Ok(arguments) => self.trace(&arguments),
+                Err(_) => failure("invalid arguments: expected an object"),
+            };
         }
         let Some(index) = self.spec.tools.iter().position(|t| t.name == name) else {
             return Outcome::UnknownTool;
         };
         let tool = &self.spec.tools[index];
-        let Some(arguments) = arguments.as_object() else {
-            return failure("invalid arguments: expected an object");
+        let arguments: BTreeMap<String, Box<RawValue>> = match serde_json::from_str(arguments) {
+            Ok(arguments) => arguments,
+            Err(_) if arguments.trim() == "null" => BTreeMap::new(),
+            Err(_) => return failure("invalid arguments: expected an object"),
         };
         if let Some(extra) = arguments.keys().find(|k| !tool.props.contains_key(*k)) {
             return failure(format!("invalid arguments: unexpected '{extra}'"));
@@ -577,20 +572,25 @@ impl Facade {
         if let Some(missing) = tool.required.iter().find(|k| !arguments.contains_key(*k)) {
             return failure(format!("invalid arguments: '{missing}' is required"));
         }
-        for (arg, value) in arguments {
-            if let Err(why) = tool.props[arg].check(value) {
-                return failure(format!("invalid arguments: '{arg}': {why}"));
+        let mut inputs = Vec::new();
+        for (arg, text) in &arguments {
+            match tool.props[arg].check(text.get()) {
+                Ok(input) => inputs.push((arg, input)),
+                Err(Refusal::Schema(why)) => {
+                    return failure(format!("invalid arguments: '{arg}': {why}"))
+                }
+                Err(Refusal::Inexact(why)) => {
+                    return Outcome::InvalidParams(format!("'{arg}': {why}"))
+                }
             }
         }
         if !tool.is_read() {
-            if arguments.is_empty() {
+            if inputs.is_empty() {
                 return failure("invalid arguments: nothing to write");
             }
-            let ops: Vec<Value> = arguments
-                .iter()
-                .map(|(arg, value)| {
-                    self.bound.ops[index][arg].with_input(tool.props[arg].input(value))
-                })
+            let ops: Vec<Value> = inputs
+                .into_iter()
+                .map(|(arg, input)| self.bound.ops[index][arg].with_input(input))
                 .collect();
             match self.bound.book.apply_semantic_patch_journaled(
                 &Value::Array(ops).to_string(),
@@ -610,28 +610,6 @@ impl Facade {
             };
         }
         success(Value::Object(values))
-    }
-
-    /// [`Facade::call`] over JSON text, for hosts across a string boundary:
-    /// the `CallToolResult`, or `{"unknownTool":true}`.
-    pub fn call_json(&mut self, name: &str, arguments: &str, clock_ms: i64, seed: u64) -> String {
-        let outcome = match serde_json::from_str::<Value>(arguments) {
-            Ok(_) if self.knows(name) && exact::first_inexact(arguments).is_some() => {
-                let literal = exact::first_inexact(arguments).unwrap_or_default();
-                failure(format!("invalid arguments: {}", inexact(literal)))
-            }
-            Ok(arguments) => self.call(name, &arguments, clock_ms, seed),
-            Err(e) if self.knows(name) => failure(format!("invalid arguments: {e}")),
-            Err(_) => Outcome::UnknownTool,
-        };
-        match outcome {
-            Outcome::Result(result) => result.to_string(),
-            Outcome::UnknownTool => json!({"unknownTool": true}).to_string(),
-        }
-    }
-
-    fn knows(&self, name: &str) -> bool {
-        name == TRACE || self.spec.tools.iter().any(|t| t.name == name)
     }
 
     fn value(&self, alias: &str) -> Result<Value, String> {

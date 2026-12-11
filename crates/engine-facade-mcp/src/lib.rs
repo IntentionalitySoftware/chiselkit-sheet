@@ -38,7 +38,11 @@ pub enum Request {
     Initialize,
     Ping,
     ListTools,
-    CallTool { name: String, arguments: Value },
+    /// `arguments` is the arguments object exactly as the client wrote it.
+    CallTool {
+        name: String,
+        arguments: String,
+    },
 }
 
 /// What a host does with one message.
@@ -74,18 +78,24 @@ pub fn tools(facade: &Facade) -> Vec<Tool> {
     serde_json::from_value(facade.tools().clone()).expect("facade tools are MCP tools")
 }
 
-/// A `tools/call` through the facade: a result, or the unknown-tool error.
+/// A `tools/call` through the facade, given the client's arguments text: a
+/// result, the unknown-tool error, or `-32602` for an argument literal that
+/// denotes no value of its parameter's type.
 pub fn call_tool(
     facade: &mut Facade,
     name: &str,
-    arguments: &Value,
+    arguments: &str,
     clock_ms: i64,
     seed: u64,
 ) -> Result<CallToolResult, ErrorData> {
-    match facade.call(name, arguments, clock_ms, seed) {
+    match facade.call_text(name, arguments, clock_ms, seed) {
         Outcome::UnknownTool => Err(ErrorData::invalid_params(
             format!("Unknown tool: {name}"),
             None,
+        )),
+        Outcome::InvalidParams(detail) => Err(ErrorData::invalid_params(
+            "invalid parameters for tools/call",
+            Some(json!({"detail": detail})),
         )),
         Outcome::Result(result) => serde_json::from_value(result)
             .map_err(|e| ErrorData::internal_error(format!("invalid tool result: {e}"), None)),
@@ -123,6 +133,22 @@ fn request_id(value: &Value) -> Option<RequestId> {
         Value::String(s) => Some(NumberOrString::String(s.as_str().into())),
         _ => None,
     }
+}
+
+/// The one member of a canonical `tools/call` message's `arguments`: the
+/// client's arguments object as text, so a host that forwards the canonical
+/// message through rmcp's decoder still hands the facade every number
+/// literal as written.
+pub const RAW_ARGUMENTS: &str = "chiselkit.arguments";
+
+/// The client's arguments text from a canonical `tools/call` message's
+/// decoded `arguments`.
+pub fn canonical_arguments(arguments: Option<&Map<String, Value>>) -> String {
+    arguments
+        .and_then(|a| a.get(RAW_ARGUMENTS))
+        .and_then(Value::as_str)
+        .unwrap_or("{}")
+        .to_string()
 }
 
 /// The text of `params.arguments` as the client wrote it (the last of any
@@ -197,20 +223,21 @@ pub fn route(message: &[u8]) -> Route {
                     id,
                 );
             }
-            if let Some(literal) = raw_arguments(message)
-                .as_deref()
-                .and_then(engine_facade::exact::first_inexact)
-            {
-                return invalid_params(&method, engine_facade::inexact(literal), id);
-            }
             match serde_json::from_value::<CallToolRequestParams>(Value::Object(params.clone())) {
-                Ok(call) => Request::CallTool {
-                    name: call.name.into_owned(),
-                    arguments: call
-                        .arguments
-                        .map(Value::Object)
-                        .unwrap_or_else(|| json!({})),
-                },
+                Ok(call) => {
+                    let arguments = match call.arguments {
+                        Some(_) => raw_arguments(message).expect("decoded arguments have text"),
+                        None => "{}".to_string(),
+                    };
+                    params.insert(
+                        "arguments".into(),
+                        json!({ RAW_ARGUMENTS: arguments.clone() }),
+                    );
+                    Request::CallTool {
+                        name: call.name.into_owned(),
+                        arguments,
+                    }
+                }
                 Err(e) => return invalid_params(&method, e.to_string(), id),
             }
         }

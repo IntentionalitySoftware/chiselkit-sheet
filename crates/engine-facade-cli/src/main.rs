@@ -26,7 +26,6 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
-use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const USAGE: &str = "usage: engine-facade-cli generate --book <book.json> --facade <app.facade.json> --out <bundle.json> --budget <tokens>\n       engine-facade-cli stdio --bundle <bundle.json> [--host <host.json>] [--journal <journal.jsonl>]";
@@ -110,13 +109,13 @@ struct Server {
 }
 
 impl Server {
-    fn dispatch(&self, name: &str, arguments: Value) -> Result<CallToolResult, ErrorData> {
+    fn dispatch(&self, name: &str, arguments: &str) -> Result<CallToolResult, ErrorData> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let host = live(self.edit);
         let State { facade, journal } = &mut *state;
         let before = facade.tx();
         let result =
-            engine_facade_mcp::call_tool(facade, name, &arguments, host.clock_ms, host.seed)?;
+            engine_facade_mcp::call_tool(facade, name, arguments, host.clock_ms, host.seed)?;
         if let Some(file) = journal {
             append(file, &facade.journal()[before as usize..]).map_err(|e| {
                 ErrorData::internal_error(format!("journal write failed: {e}"), None)
@@ -161,8 +160,8 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let arguments = Value::Object(request.arguments.unwrap_or_default());
-        self.dispatch(&request.name, arguments)
+        let arguments = engine_facade_mcp::canonical_arguments(request.arguments.as_ref());
+        self.dispatch(&request.name, &arguments)
             .map(CallToolResponse::from)
     }
 }

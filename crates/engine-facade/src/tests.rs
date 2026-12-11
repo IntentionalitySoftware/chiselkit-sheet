@@ -261,40 +261,58 @@ fn text_arguments_never_author_formulas() {
 }
 
 #[test]
-fn generation_refuses_inexact_numbers_and_advertises_exact_bounds() {
+fn generation_reads_bounds_by_type_and_advertises_them_exactly() {
     let text = spec(3).to_string();
     assert!(text.contains("\"maximum\":100"));
-    for inexact in [
+    assert!(text.contains("\"exclusiveMinimum\":0"));
+    let generated = |text: &str| generate(&book().to_string(), text, 1_000_000);
+    for refused in [
         "100.0000000000000000001",
-        "9007199254740993.0",
         "18446744073709551616",
+        "0.5",
+        "-9.223372036854776e18",
     ] {
-        let refused = generate(
-            &book().to_string(),
-            &text.replace("\"maximum\":100", &format!("\"maximum\":{inexact}")),
-            1_000_000,
-        )
+        let error = generated(&text.replace("\"maximum\":100", &format!("\"maximum\":{refused}")))
+            .unwrap_err();
+        assert_eq!(error.code, "InvalidFacade");
+        assert!(error.message.contains("'maximum'"), "{}", error.message);
+    }
+    for refused in ["0.1000000000000000000001", "9007199254740993", "1e-400"] {
+        let error = generated(&text.replace(
+            "\"exclusiveMinimum\":0",
+            &format!("\"exclusiveMinimum\":{refused}"),
+        ))
         .unwrap_err();
-        assert_eq!(refused.code, "InvalidFacade");
         assert!(
-            refused.message.contains(&crate::inexact(inexact)),
+            error.message.contains("'exclusiveMinimum'"),
             "{}",
-            refused.message
+            error.message
         );
     }
-    let wide = text.replace(
-        "\"maximum\":100",
-        "\"maximum\":18446744073709551615,\"exclusiveMaximum\":9007199254740993",
+    let wide = text
+        .replace(
+            "\"maximum\":100",
+            "\"maximum\":9007199254740993.0,\"exclusiveMaximum\":1.8446744073709551615e19",
+        )
+        .replace(
+            "\"exclusiveMinimum\":0",
+            "\"exclusiveMinimum\":1e-7,\"maximum\":-9.223372036854775808e18",
+        );
+    let error = generated(&wide).unwrap_err();
+    assert!(
+        error.message.contains("lower bound exceeds"),
+        "{}",
+        error.message
     );
-    let bundle = generate(&book().to_string(), &wide, 1_000_000).unwrap();
-    let facade = Facade::load(&bundle, 0, 0).unwrap();
+    let wide = wide.replace("\"maximum\":-9.223372036854775808e18", "\"maximum\":1e+21");
+    let facade = Facade::load(&generated(&wide).unwrap(), 0, 0).unwrap();
     let listed = facade.tools().to_string();
-    assert!(
-        listed.contains("\"exclusiveMaximum\":9007199254740993"),
-        "{listed}"
-    );
-    assert!(
-        listed.contains("\"maximum\":18446744073709551615"),
-        "{listed}"
-    );
+    for advertised in [
+        "\"maximum\":9007199254740993",
+        "\"exclusiveMaximum\":18446744073709551615",
+        "\"exclusiveMinimum\":1e-7",
+        "\"maximum\":1e+21",
+    ] {
+        assert!(listed.contains(advertised), "{advertised} in {listed}");
+    }
 }
