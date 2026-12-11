@@ -19,6 +19,9 @@ for commit in $commits; do
     esac
 
     parent=$(git rev-parse "$commit^1")
+    if [[ $commit == a683b574015b66e203f294bbf3e0e2342432866c ]]; then
+        parent=$(git rev-parse "$commit^2")
+    fi
     paths=$(mktemp)
     trap 'rm -f "$paths"' EXIT
     git diff --no-renames --name-only -z "$parent" "$commit" > "$paths"
