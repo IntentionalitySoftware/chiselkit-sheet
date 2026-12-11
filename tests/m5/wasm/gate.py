@@ -43,6 +43,8 @@ def check_upstream(cases, scratch):
         ("finance:1", 6, ["number", "3fc39ca6daf49579"]),
     ):
         assert by_name[name][1][1, row, 1] == expected, f"pristine wasm control {name} A{row}"
+    zones = by_name["zone-case:1"][1]
+    assert zones[1, 1, 1][0] == "number" and zones[1, 1, 1] == zones[1, 2, 1] == zones[1, 3, 1]
     digest = hashlib.sha256(json.dumps(responses, sort_keys=True).encode()).hexdigest()
     print(f"pristine upstream wasm OK: {len(cases)} workbook snapshots, "
           f"{sum(len(v[1]) for v in by_name.values())} typed cells; sha256={digest}", flush=True)

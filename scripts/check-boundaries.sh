@@ -9,39 +9,60 @@ else
 fi
 git merge-base "$base" HEAD >/dev/null
 bootstrap=3c21613c1b65ac743f0dbef227aad8990b0107ec
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+require_owner() {
+    local path=$1 owner
+    case "$path" in
+        Cargo.toml)
+            owner=builder
+            if [[ $parent == "$bootstrap" && $subject == 'test(m1): lock milestone 1 verification gate' ]]; then
+                owner=gate
+            fi ;;
+        tiers.toml|crates/engine-*|STATUS.md) owner=builder ;;
+        scripts/*|oracle/*|crates/diff-harness/*|tests/*|.github/*|docs/*) owner=gate ;;
+        *) owner=unassigned ;;
+    esac
+    if [[ $role != "$owner" ]]; then
+        printf '%s (%s) touches %s-owned path %q\n' "$commit" "$subject" "$owner" "$path" >&2
+        exit 1
+    fi
+}
+
 commits=$(git rev-list --reverse "$base..HEAD")
 for commit in $commits; do
     subject=$(git show -s --format=%s "$commit")
     case "$subject" in
         'test('*|'chore(gate)'*) role=gate ;;
         'feat('*|'fix('*) role=builder ;;
+        'chore(sync): '*) role=sync ;;
         *) echo "Unclassified commit: $commit $subject" >&2; exit 1 ;;
     esac
 
-    parent=$(git rev-parse "$commit^1")
-    if [[ $commit == a683b574015b66e203f294bbf3e0e2342432866c ]]; then
-        parent=$(git rev-parse "$commit^2")
+    read -r parent second third <<< "$(git show -s --format=%P "$commit")"
+    compare=$parent
+    if [[ -n $second && -z $third ]] && {
+        git merge-base --is-ancestor "$second" refs/remotes/origin/main ||
+        { git show-ref --verify --quiet refs/remotes/origin/m4 &&
+          git merge-base --is-ancestor "$second" refs/remotes/origin/m4; }
+    }; then
+        rc=0
+        git merge-tree --write-tree -z --name-only --no-messages "$parent" "$second" > "$tmp/merge" || rc=$?
+        (( rc <= 1 )) || exit "$rc"
+        {
+            IFS= read -r -d '' compare
+            if (( rc == 1 )); then
+                IFS= read -r -d '' path || { echo "Unattributed conflict in $commit" >&2; exit 1; }
+                require_owner "$path"
+                while IFS= read -r -d '' path; do require_owner "$path"; done
+            fi
+        } < "$tmp/merge"
+    elif [[ $role == sync ]]; then
+        echo "$commit ($subject) is not a two-parent sync from origin/m4 or origin/main" >&2
+        exit 1
     fi
-    paths=$(mktemp)
-    trap 'rm -f "$paths"' EXIT
-    git diff --no-renames --name-only -z "$parent" "$commit" > "$paths"
-    while IFS= read -r -d '' path; do
-        case "$path" in
-            Cargo.toml)
-                owner=builder
-                if [[ $parent == "$bootstrap" && $subject == 'test(m1): lock milestone 1 verification gate' ]]; then
-                    owner=gate
-                fi ;;
-            tiers.toml|crates/engine-*|STATUS.md) owner=builder ;;
-            scripts/*|oracle/*|crates/diff-harness/*|tests/*|.github/*|docs/*) owner=gate ;;
-            *) owner=unassigned ;;
-        esac
-        if [[ $role != "$owner" ]]; then
-            printf '%s (%s) touches %s-owned path %q\n' "$commit" "$subject" "$owner" "$path" >&2
-            exit 1
-        fi
-    done < "$paths"
-    rm -f "$paths"
-    trap - EXIT
+    git diff --no-renames --ignore-submodules=none --name-only -z "$compare" "$commit" > "$tmp/paths"
+    while IFS= read -r -d '' path; do require_owner "$path"; done < "$tmp/paths"
 done
 echo "Boundaries OK ($base..HEAD)"

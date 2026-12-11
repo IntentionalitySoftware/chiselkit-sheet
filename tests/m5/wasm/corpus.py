@@ -50,6 +50,8 @@ def corpus(seed):
                         '=NOW("Australia/Lord_Howe")', '=NOW("Europe/London")',
                         '=NOW("America/New_York")', '=NOW("bad/zone")'],
            batch([cell(8, 1, "update")], 1730000000000))
+    column("zone-case", 3, ['=NOW("America/Chicago")', '=NOW("america/chicago")',
+                            '=NOW("aMeRiCa/cHiCaGo")'])
     rng = random.Random(seed)
     for i in range(12):
         ops = [cell(1, 1, str(rng.uniform(-75, 75)))]

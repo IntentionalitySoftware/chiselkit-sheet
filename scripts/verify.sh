@@ -26,6 +26,7 @@ diff -u scripts/oracle.sha256 "$actual"
 echo "Oracle OK ($(wc -l < "$actual") files)"
 
 echo '==> Checking commit boundaries'
+bash tests/boundaries.sh
 scripts/check-boundaries.sh
 
 export CARGO_TARGET_DIR="$PWD/target"

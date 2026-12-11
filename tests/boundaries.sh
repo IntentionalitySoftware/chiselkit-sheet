@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+checker=$(cd "$(dirname "$0")/../scripts" && pwd)/check-boundaries.sh
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+git init -qb main
+git config user.name 'Boundary test fixture'
+git config user.email 'fixture@example.invalid'
+mkdir -p scripts tests crates/engine-core
+cp "$checker" scripts/
+seq 1 20 > tests/gate
+echo base > crates/engine-core/engine
+git add .
+git commit -qm base
+git update-ref refs/remotes/origin/main HEAD
+
+reject() {
+    if bash scripts/check-boundaries.sh > "$tmp/result" 2>&1; then
+        echo "Expected rejection: $1" >&2
+        exit 1
+    fi
+    grep -Fq -- "$1" "$tmp/result" || { cat "$tmp/result" >&2; exit 1; }
+}
+
+git switch -qc m4
+echo upstream >> tests/gate
+git commit -qam 'test(m4): add upstream gate coverage'
+echo upstream > crates/engine-core/engine
+git commit -qam 'feat(m4): implement upstream change'
+upstream=$(git rev-parse HEAD)
+git commit --allow-empty -qm 'test(m4): next milestone checkpoint'
+git update-ref refs/remotes/origin/m4 HEAD
+git switch -qc m5 main
+{ echo downstream; seq 1 20; } > tests/gate
+git commit -qam 'test(m5): keep downstream coverage'
+first=$(git rev-parse HEAD)
+git merge -q --no-ff -m 'feat(m5): sync parent milestone' "$upstream"
+merge=$(git rev-parse HEAD)
+bash scripts/check-boundaries.sh
+git commit --amend -qm 'chore(sync): merge m4 into m5'
+bash scripts/check-boundaries.sh
+chmod +x tests/gate
+git commit -qam 'chore(sync): change imported file mode' --amend
+reject 'gate-owned path tests/gate'
+git reset -q --hard "$merge"
+
+git restore --source="$upstream" -- tests/gate
+git commit -qam 'feat(m5): replace the clean composition' --amend
+reject 'gate-owned path tests/gate'
+git restore --source="$first" -- tests/gate
+git commit -qam 'feat(m5): omit upstream gate change' --amend
+reject 'gate-owned path tests/gate'
+git reset -q --hard "$merge"
+echo manual >> crates/engine-core/engine
+git commit -qam 'chore(gate): edit the engine during sync' --amend
+reject 'builder-owned path crates/engine-core/engine'
+
+git reset -q --hard "$first"
+echo conflicting >> tests/gate
+git commit -qam 'test(m5): conflict with upstream gate'
+if git merge -q --no-ff --no-commit "$upstream" > "$tmp/result" 2>&1; then exit 1; fi
+git restore --source="$upstream" --staged --worktree -- tests/gate
+git commit -qm 'feat(m5): resolve gate conflict to upstream'
+reject 'gate-owned path tests/gate'
+git commit --amend -qm 'chore(gate): resolve conflict on own gate path'
+bash scripts/check-boundaries.sh
+
+git reset -q --hard "$merge"
+git update-ref -d refs/remotes/origin/m4
+reject 'gate-owned path tests/gate'
+git commit --amend -qm 'chore(sync): merge unrelated branch'
+reject 'not a two-parent sync'
+git reset -q --hard "$first"
+git commit --allow-empty -qm 'chore(sync): not a merge'
+reject 'not a two-parent sync'
+echo 'Boundary checker fixtures OK'
