@@ -76,9 +76,11 @@ fn tier_tables() {
     }
     // `Function::Variant => expression,` of the upstream dispatch match.
     let dispatch = source
-        .split("crate::tiers::tier_dispatch!(self, kind, args, cell);")
+        .split("fn evaluate_function(")
         .nth(1)
-        .expect("tier dispatch insertion point");
+        .and_then(|body| body.split_once("match kind {"))
+        .map(|(_, arms)| arms)
+        .expect("upstream dispatch match");
     let dispatch = &dispatch[..dispatch.find("\n        }\n").unwrap()];
     let mut arms: BTreeMap<String, String> = BTreeMap::new();
     for line in dispatch.lines() {

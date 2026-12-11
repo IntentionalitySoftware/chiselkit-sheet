@@ -12,7 +12,7 @@
 
 #![cfg_attr(
     not(all(feature = "tier0_calc", not(feature = "tier3_full"))),
-    allow(dead_code, unused_imports)
+    allow(dead_code, unused_imports, unused_macros)
 )]
 
 use crate::calc_result::CalcResult;

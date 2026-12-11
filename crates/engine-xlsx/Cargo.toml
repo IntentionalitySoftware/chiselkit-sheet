@@ -4,7 +4,7 @@ version = "0.9.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Spike copy of oracle/ironcalc-upstream/xlsx (package ironcalc) pointed at engine-base"
+description = "Copy of oracle/ironcalc-upstream/xlsx (package ironcalc) on engine-base: .xlsx import/export for the tier3_full xlsx_io artifact"
 
 [lib]
 name = "ironcalc"
