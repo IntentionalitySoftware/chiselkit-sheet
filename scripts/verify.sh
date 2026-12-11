@@ -37,14 +37,18 @@ run_m4() {
     export M4_SEED="${M4_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
     python3 -B -m unittest discover -s tests/m4 &&
         python3 -B tests/m4/gate.py || return 1
-    local spills=0 detection=0 patches=0
+    local spills=0 detection=0 patches=0 layouts=0 names=0
     local profile=${M4_PROFILE:-release}
     python3 -B tests/m4/red_spill_diff.py --already-built || spills=$?
     python3 -B tests/m4/red_detection.py --already-built --seed "$M4_SEED" || detection=$?
     cargo test --profile "${profile/debug/dev}" --manifest-path crates/diff-harness/m4/candidate/Cargo.toml \
         --test red_patches || patches=$?
     echo "M4 red team $profile: spill-diff=$spills detection=$detection patches=$patches"
-    ((spills == 0 && detection == 0 && patches == 0))
+    python3 -B tests/m4/round2_detection.py --already-built --seed "$M4_SEED" || layouts=$?
+    cargo test --profile "${profile/debug/dev}" --manifest-path crates/diff-harness/m4/candidate/Cargo.toml \
+        --test round2_names || names=$?
+    echo "M4 round 2 $profile: layouts=$layouts names=$names"
+    ((spills == 0 && detection == 0 && patches == 0 && layouts == 0 && names == 0))
 }
 if [[ $scope == m4-only ]]; then
     run_m4

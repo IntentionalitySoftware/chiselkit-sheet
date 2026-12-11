@@ -82,7 +82,7 @@ def differences(b, digest, family):
     check(isinstance(digest, dict) and digest.keys() == b.expect.keys(), "digest keys")
     for kind, expected in b.expect.items():
         check(isinstance(digest[kind], list), f"{kind} is not an array")
-        if kind == "f" and family in ("template_hole", "penultimate_override"):
+        if kind == "f" and family in ("template_hole", "penultimate_override", "centre_quote"):
             try:
                 tiling(b, digest[kind])
             except AssertionError as err:

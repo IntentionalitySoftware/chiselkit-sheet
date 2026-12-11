@@ -223,14 +223,15 @@ def spill_ledger(b):
     b.put(s, r+1, c+1, f"=SEQUENCE({n},1,12,3)")
 
 
-def template_hole(b, penultimate=False):
+def template_hole(b, penultimate=False, ring=False):
     """Sensitivity grid with a negotiated quote punched into the copied grid.
     Cells on each side of the hole belong to the same translated formula;
     there is deliberately NO canonical partition into rectangles."""
     s, r, c = b.data, b.r, b.c
-    width, height = b.rng.randint(6, 12), b.rng.randint(5, 10)
+    width, height = (3, 3) if ring else (b.rng.randint(6, 12), b.rng.randint(5, 10))
     b.table(r, c, ["Load", *[f"{j}.00" for j in range(1, width+1)]], height)
-    hole = height-1 if penultimate else b.rng.randint(2, height-1), b.rng.randint(3, width-2)
+    hole = (2, 2) if ring else (
+        height-1 if penultimate else b.rng.randint(2, height-1), b.rng.randint(3, width-2))
     for i in range(1, height+1):
         b.put(s, r+i, c, i+3)
         for j in range(1, width+1):
@@ -238,6 +239,9 @@ def template_hole(b, penultimate=False):
                 b.put(s, r+i, c+j, 731)
             else:
                 b.put(s, r+i, c+j, f"=${letters(c)}{r+i}*{letters(c+j)}${r}", "sensitivity")
+    if ring:
+        for i, j, end_i, end_j in ((1, 1, 1, 2), (1, 3, 2, 3), (2, 1, 3, 1), (3, 2, 3, 3)):
+            b.expect["f"].append([s, r+i, c+j, r+end_i, c+end_j, b.cells[s, r+i, c+j]])
 
 
 FAMILIES = {fn.__name__: fn for fn in (
@@ -246,7 +250,8 @@ FAMILIES = {fn.__name__: fn for fn in (
     sparse_inputs, spill_ledger, template_hole)}
 FAMILIES.update(wide_ledger=lambda b: big_ledger(b, True),
                 long_ledger=lambda b: big_ledger(b, False),
-                penultimate_override=lambda b: template_hole(b, penultimate=True))
+                penultimate_override=lambda b: template_hole(b, penultimate=True),
+                centre_quote=lambda b: template_hole(b, ring=True))
 
 
 def freight_history(b):
@@ -271,5 +276,6 @@ def make(seed, family, small=False):
     if not small and len(b.cells) < 10000:
         freight_history(b)
     assert small or len(b.cells) >= 10000
-    b.templates()
+    if not b.expect["f"]:
+        b.templates()
     return b
