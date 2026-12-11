@@ -203,6 +203,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// The o200k_base token count of `text`.
+#[cfg(feature = "exact_tokens")]
 pub fn count_tokens(text: &str) -> usize {
     tiktoken_rs::o200k_base_singleton()
         .encode_ordinary(text)
@@ -605,12 +606,21 @@ impl Workbook {
         .map_err(|e| e.to_string())?;
         // A token spans at least one byte, so a short enough text always fits.
         if text.len() > token_budget {
-            let tokens = count_tokens(&text);
-            if tokens > token_budget {
-                return Err(format!(
-                    "the complete catalogue needs {tokens} o200k_base tokens, over the budget of {token_budget}"
-                ));
+            #[cfg(feature = "exact_tokens")]
+            {
+                let tokens = count_tokens(&text);
+                if tokens > token_budget {
+                    return Err(format!(
+                        "the complete catalogue needs {tokens} o200k_base tokens, over the budget of {token_budget}"
+                    ));
+                }
             }
+            #[cfg(not(feature = "exact_tokens"))]
+            return Err(format!(
+                "the complete catalogue is {} bytes, over the budget of {token_budget}, and this build \
+                 cannot count o200k_base tokens exactly (feature exact_tokens)",
+                text.len()
+            ));
         }
         *self.handles.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(catalogue));
         Ok(text)

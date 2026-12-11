@@ -1,0 +1,29 @@
+[package]
+name = "engine-wasm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Import-free WebAssembly C ABI over engine-core, one artifact per capability tier"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["tier3_full"]
+tier0_calc = ["engine-core/tier0_calc"]
+tier1_table = ["tier0_calc", "engine-core/tier1_table"]
+tier2_finance = ["tier1_table", "engine-core/tier2_finance"]
+tier3_full = ["tier2_finance", "engine-core/tier3_full"]
+# .xlsx import/export (ZIP/XML). Only the full product carries it.
+xlsx_io = ["tier3_full", "dep:engine-xlsx"]
+
+[dependencies]
+engine-core = { path = "../engine-core", default-features = false }
+engine-xlsx = { path = "../engine-xlsx", optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+
+[build-dependencies]
+toml = { version = "0.8", default-features = false, features = ["parse"] }

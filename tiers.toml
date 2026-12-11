@@ -1,0 +1,37 @@
+# Capability tiers: the single build driver for engine-base dispatch,
+# engine-core write-time admission and the engine-wasm artifacts.
+# Each table is a Cargo feature. `functions` lists the canonical upstream
+# names a tier adds to its predecessors; tier3_full installs the rest ("*").
+# `xlsx_io` says whether the tier's full product includes .xlsx import/export.
+
+[tier0_calc]
+functions = ["SUM", "AVERAGE", "MIN", "MAX", "IF", "ROUND"]
+xlsx_io = false
+
+[tier1_table]
+functions = [
+    "XLOOKUP", "INDEX", "MATCH", "SUMIFS", "COUNTIFS", "FILTER", "SORT", "UNIQUE",
+    "SUMIF", "COUNTIF", "COUNT", "COUNTA", "AVERAGEIF", "AVERAGEIFS", "VLOOKUP", "HLOOKUP",
+    "AND", "OR", "NOT", "IFERROR", "ABS",
+    "LEN", "LEFT", "RIGHT", "MID", "UPPER", "LOWER", "TRIM", "CONCAT", "CONCATENATE",
+    "TEXT", "FIND", "SEARCH", "SUBSTITUTE", "VALUE",
+    "DATE", "DAY", "MONTH", "YEAR", "EDATE", "EOMONTH", "WEEKDAY",
+]
+xlsx_io = false
+
+[tier2_finance]
+functions = [
+    "ACCRINT", "ACCRINTM", "DISC", "FVSCHEDULE", "INTRATE", "PRICEDISC", "PRICEMAT",
+    "RECEIVED", "YIELDDISC", "YIELDMAT", "CUMIPMT", "CUMPRINC", "DB", "DDB", "DOLLARDE",
+    "DOLLARFR", "EFFECT", "FV", "IPMT", "IRR", "ISPMT", "MIRR", "NOMINAL", "NPER", "NPV",
+    "PDURATION", "PMT", "PPMT", "PV", "RATE", "RRI", "SLN", "SYD", "TBILLEQ", "TBILLPRICE",
+    "TBILLYIELD", "XIRR", "XNPV", "DURATION", "MDURATION", "PRICE", "YIELD", "ODDFPRICE",
+    "ODDFYIELD", "ODDLPRICE", "ODDLYIELD", "COUPDAYBS", "COUPDAYS", "COUPDAYSNC", "COUPNCD",
+    "COUPNUM", "COUPPCD", "AMORDEGRC", "AMORLINC", "VDB",
+    "LET", "LAMBDA",
+]
+xlsx_io = false
+
+[tier3_full]
+functions = ["*"]
+xlsx_io = true
