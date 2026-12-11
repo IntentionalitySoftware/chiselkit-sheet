@@ -6,8 +6,8 @@ import secrets
 from tempfile import TemporaryDirectory
 
 from gate import build, built_executable, count_tokens, session
-from red_detection import compare, freeze, plans, record, semantic, tiling
-from referee import check, compact_diff, parse, wire
+from red_detection import compare, freeze, plans, record_replays, semantic, tiling
+from referee import check, compact_diff, parse
 from round2_detection_books import FAMILIES, SCOPE, make
 
 
@@ -30,6 +30,9 @@ def footnote_check(b, exe, trio, snaps):
         edit = footnote_edit(b)
         result = ask({"patch": semantic(b, digest, edit)})
         if result == {"error": True, "state": snaps[1]["state"]}:
+            noop = ask({"patch": []})
+            check(noop.get("state") == snaps[1]["state"] and
+                  parse(noop["diff"]) == compact_diff(3, [], digest), "footnote rejection consumed tx")
             return
         offset = edit[0][0][-1]
         check(result.get("state") != snaps[2]["state"],
@@ -50,25 +53,26 @@ def run(args, root):
                 batches = plans(b)
                 snaps = freeze(oracle, b, batches)
                 tiling(b, b.expect["f"])
-                record(refs, case, wire(b.expect), wire(compact_diff(2, snaps[1]["moved"], b.expect)))
+                record_replays(refs, case, b, batches, snaps)
                 note = None
                 if family == "ledger_footnote":
                     note = freeze(oracle, b, [batches[0], ("direct note", footnote_edit(b))])
                     check(note[1]["state"] != note[2]["state"], "note probe must change state")
                 cases.append((case, family, seed, snaps, note))
                 print(f"{case}: oracle OK, {len(b.cells)} authored cells; "
-                      f"{sum(len(rows) for _, rows in batches[1:])} grounded n/p/k/t writes", flush=True)
+                      f"{sum(len(rows) for _, rows in batches[1:])} grounded replay edits", flush=True)
     count_tokens(root/"reference")
     if args.oracle_only:
         return 0
     exe = executable("candidate")
-    strict = advisory = 0
+    strict = 0
     with (root/"actual").open("w", encoding="utf-8") as actual:
         for case, family, seed, snaps, note in cases:
             b = make(seed, family, args.small)
             batches = plans(b)
             try:
-                issues = compare(case, family, b, batches, snaps, exe, actual)
+                issues = compare(case, family, b, batches, snaps, exe, actual,
+                                 shape_advisory=family in SCOPE)
             except AssertionError as err:
                 issues = [str(err)]
             if note:
@@ -76,16 +80,11 @@ def run(args, root):
                     footnote_check(b, exe, batches[0][1], note)
                 except AssertionError as err:
                     issues.append(str(err))
-            if family in SCOPE:
-                advisory += bool(issues)
-                status = "ADVISORY"
-            else:
-                strict += bool(issues)
-                status = "GATE"
-            print(f"{status} {case}: {'; '.join(issues) if issues else 'OK'}", flush=True)
+            strict += bool(issues)
+            print(f"GATE {case}: {'; '.join(issues) if issues else 'OK'}", flush=True)
     if (root/"actual").stat().st_size:
         count_tokens(root/"actual")
-    print(f"Round-two detection: {strict} failures; {advisory} advisory layout differences", flush=True)
+    print(f"Round-two detection: {strict} failures (alternative panel/register shape advisory)", flush=True)
     return int(strict != 0)
 
 

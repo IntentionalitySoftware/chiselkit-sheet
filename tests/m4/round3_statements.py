@@ -8,13 +8,12 @@ Large-budget describes after a refusal are diagnostic, never counted as passes.
 import argparse
 from collections import Counter
 import random
-import subprocess
 
 from fixtures import letters
-from gate import CRATES, ENV, PROFILE, PROFILE_ARGS, TARGET, build, built_executable, session
-from red_detection import tiling
+from gate import build, built_executable, session
+from red_detection import counter, declared_replay, reject_issued, snapshots, tiling
 from red_detection_books import Book, freight_history
-from referee import check, parse, wire
+from referee import check, compact_diff, parse, wire
 
 
 FAMILIES = ("cells119", "cells120", "cells121", "short121", "numbered_lines", "footer", "top_total")
@@ -28,12 +27,6 @@ class StatementBook(Book):
         self.sheets = [[1, "Sheet1"], [self.data, "Operating plan"]]
         self.expect = {"s": self.sheets, "n": [], "p": [], "k": [], "t": [], "f": []}
         self.cells, self.groups = {}, {}
-
-
-def counter():
-    subprocess.run(["cargo", "build", "--locked", *PROFILE_ARGS, "--manifest-path",
-                    CRATES/"tokens/Cargo.toml", "--bin", "m4-token-count"], env=ENV, check=True)
-    return TARGET/PROFILE/"m4-token-count"
 
 
 def make(family, seed, small):
@@ -103,8 +96,7 @@ def targets(b, optional):
                 routes.append(("t", head))
                 kind = "k" if b.cells[at].startswith("=") else "p"
                 line = b.cells[s,row,left]
-                for label in [f"{line} / {head}", *([line] if not j else []),
-                              *([head] if last == top+1 else [])]:
+                for label in [f"{line} / {head}", *([head] if last == top+1 else [])]:
                     if (kind, label) not in routes:
                         routes.append((kind, label))
         # An immediately adjacent footer may be reported as the final report row.
@@ -157,11 +149,9 @@ def prepare(b, optional, oracle, count):
     batches = ([[row for row in ground if tuple(row[:3]) not in keys],
                 [row for row in ground if tuple(row[:3]) in keys]]
                if len(keys) == 1 else [ground])
-    result = subprocess.run([oracle], input=wire({**b.book(), "batches": batches}),
-                            capture_output=True, text=True, encoding="utf-8", check=True)
-    snaps = [parse(line) for line in result.stdout.splitlines()]
-    check(len(snaps) == 1+len(batches) and all(not snap["errors"] for snap in snaps),
-          "upstream load or direct edit failed")
+    snaps = snapshots(oracle, b.book(), batches)
+    fixed, _ = declared_replay(b, fields)
+    check(snapshots(oracle, fixed, batches) == snaps, "declarations changed upstream replay")
     states = [snap["state"] for snap in snaps]
     check(len(set(states)) == len(states), "coverage writes left state unchanged")
     tiling(b, b.expect["f"])
@@ -171,14 +161,15 @@ def prepare(b, optional, oracle, count):
     check(len(keys) == len(fields) and not missing and not wrong, "incomplete compact reference")
     ref_n, full_n = count(wire(compact)), count(wire(full))
     check(ref_n <= 1500, f"reference infeasible: {ref_n}")
-    return fields, batches, states, ref_n, full_n
+    return fields, batches, snaps, ref_n, full_n
 
 
 def compare(b, optional, prepared, exe, count):
-    fields, batches, states, ref_n, _ = prepared
+    fields, batches, snaps, ref_n, _ = prepared
     errors = []
     with session(exe) as ask:
-        check(ask(b.book()) == {"state": states[0]}, "load differs from upstream")
+        state = snaps[0]["state"]
+        check(ask(b.book()) == {"state": state}, "load differs from upstream")
         answer = ask({"describe": 1500})
         if "digest" not in answer:
             errors.append(f"describe(1500) refused; complete reference={ref_n}")
@@ -198,16 +189,42 @@ def compare(b, optional, prepared, exe, count):
             errors.append(f"{len(missing)} unreachable; first={missing[0]}")
         if wrong:
             errors.append(f"{len(wrong)} only mislabelled; first={wrong[0]}")
-        grounded = 0
-        for batch, state in zip(batches, states[1:], strict=True):
-            if any(tuple(row[:3]) not in keys for row in batch):
-                break
-            reply = ask({"patch": [keys[tuple(row[:3])]+[row[3]] for row in batch]})
-            check("diff" in reply and reply.get("state") == state,
-                  "issued routes failed the independent direct-write oracle")
-            grounded += len(batch)
+        try:
+            reject_issued(ask, digest, state, [])
+            noop = ask({"patch": []})
+            check(noop.get("state") == state and parse(noop["diff"]) == compact_diff(2, [], digest),
+                  "rejection consumed a transaction")
+        except AssertionError as err:
+            errors.append(str(err))
         sugar = sum(item in digest[k] for k in optional for item in optional[k])
-        print(f"  wire={n} tokens; {grounded}/{len(fields)} oracle-verified routes; "
+    fixed, members = declared_replay(b, fields)
+    with session(exe) as ask:
+        check(ask(fixed) == {"state": state}, "declared replay load differs")
+        answer = ask({"describe": 1500})
+        if "digest" not in answer:
+            errors.append("declared replay refused 1500 tokens")
+            answer = ask({"describe": 500000})
+        elif count(answer["digest"]) > 1500:
+            errors.append("declared replay issued more than 1500 tokens")
+        check("digest" in answer, "no declared replay diagnostic digest")
+        digest = parse(answer["digest"])
+        check(sorted(digest["n"]) == sorted(fixed["names"]), "declared replay names")
+        fixed_keys, missing, wrong = resolve(digest, fields)
+        if missing or wrong:
+            errors.append(f"declared replay: {len(missing)} unreachable, {len(wrong)} mislabelled")
+        grounded = 0
+        for tx, (batch, snap) in enumerate(zip(batches, snaps[1:], strict=True), 2):
+            ops = []
+            for s, r, c, raw in batch:
+                at = (s, r, c)
+                key = fixed_keys.get(at)
+                ops.append([*(key if key and key[0] == "p" else members[at]), raw])
+            reply = ask({"patch": ops})
+            check(reply.get("state") == snap["state"] and
+                  parse(reply["diff"]) == compact_diff(tx, snap["moved"], digest),
+                  "declared/scalar routes failed the independent direct-write oracle")
+            grounded += len(batch)
+        print(f"  wire={n} tokens; {grounded}/{len(fields)} oracle-verified replay writes; "
               f"{sugar}/{sum(map(len, optional.values()))} statement labels (advisory)")
     return errors
 

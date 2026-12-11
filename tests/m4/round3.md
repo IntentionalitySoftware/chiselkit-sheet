@@ -6,6 +6,13 @@ candidate from the matching `M4_PROFILE` (default `release`). All numerical
 comparisons use pristine IronCalc first. Token limits apply to the actual
 wire strings, not an estimate from handle counts.
 
+The [amended contract](../../docs/contracts/m4.md) separates read handles
+from write authority. `t` is never a write route; the positive KPI and column
+replays now use fixed names. The receipt repro tests both the absence and
+presence of the declaration. All four round-three scripts support `--oracle-only`.
+
+## Historical findings and expectations before the amendment
+
 * **Extents.** A one-receipt register has a separately named `ReceiptRows`
   range. After a blank row, a footnote gives the retention period in years.
   With just the note text, updating the last receipt works. With a named

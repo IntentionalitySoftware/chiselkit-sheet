@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 from fixtures import letters
 from gate import build, built_executable, count_tokens, session
-from red_detection import record
+from red_detection import fallback_access, record
 from red_detection_books import Book, freight_history
 from referee import check, compact_diff, parse, wire
 
@@ -89,6 +89,8 @@ def freeze(oracle, b, samples):
 
 
 def check_access(b, digest):
+    problems = fallback_access(b, digest)
+    check(not problems, "; ".join(problems))
     def covered(s, row, col, label):
         return any(tab == s and head < row <= end and keys.count(label) == 1
                    and start+keys.index(label) == col for tab, head, start, end, keys in digest["t"])

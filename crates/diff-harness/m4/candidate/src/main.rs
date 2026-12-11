@@ -34,6 +34,13 @@ fn emit(value: Value) {
     io::stdout().flush().unwrap();
 }
 
+fn failure(request: &Value, message: String, mut response: Value) -> Value {
+    if request["detail"] == true {
+        response["detail"] = Value::String(message);
+    }
+    response
+}
+
 fn empty(data: &Book) -> Workbook {
     Workbook::with_schema(&data.sheets, &data.names).unwrap()
 }
@@ -62,14 +69,18 @@ fn main() {
                 book.describe_model(budget.as_u64().unwrap() as usize);
             emit(match result {
                 Ok(text) => json!({"digest": text}),
-                Err(_) => json!({"error": true}),
+                Err(message) => failure(&request, message, json!({"error": true})),
             });
         } else {
             let ops = serde_json::to_string(&request["patch"]).unwrap();
             let result: Result<String, String> = book.apply_semantic_patch(&ops, CLOCK, 1);
             emit(match result {
                 Ok(text) => json!({"diff": text, "state": state(&book)}),
-                Err(_) => json!({"error": true, "state": state(&book)}),
+                Err(message) => failure(
+                    &request,
+                    message,
+                    json!({"error": true, "state": state(&book)}),
+                ),
             });
         }
     }

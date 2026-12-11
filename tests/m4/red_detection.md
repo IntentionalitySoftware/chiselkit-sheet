@@ -16,11 +16,15 @@ three-driver diff must fit their respective 1,500/200 token ceilings.
 
 The checker compares all six catalogue arrays, including extras, and measures
 the actual returned wire. Its three-driver transaction must move the budget
-KPI. It writes every `n`, `p` and `k` and **every row offset in every table
-column**, including corners and blank separators, using distinct sentinels
-within each batch. Separate transactions for overlapping kinds prevent aliasing
-from hiding a misroute. Complete workbook state hashes and all scoped diffs
-come from the existing M4 independent referee.
+KPI. The original schema is graded first, without helping inference by supplying
+the author’s extents. Every `n` and `p` remains writable. Unbacked `k` and
+both ends of each uniquely issued `t` column must reject a valid prefix plus
+that operation with `UndeclaredExtent`, unchanged state and no consumed tx.
+The same physical sentinel edits to **every KPI and every offset of every
+column** are replayed via fixed `with_schema` ranges on a second book. Both
+schemas must produce identical pristine-oracle snapshots. All within-batch
+sentinels, batch boundaries, whole-state and diff comparisons remain intact;
+both returned catalogues and three-assumption diffs are token-counted.
 
 | Family | Expected catalogue |
 | --- | --- |
@@ -33,7 +37,7 @@ come from the existing M4 independent referee.
 | `transposed_statement` | The two balance periods run down, accounts across. Row/column labels follow the physical layout; no invented row-oriented wire shape. |
 | `sparse_inputs` | Nonadjacent named scalar assumptions, including on unusual tab names. Preserve every schema expression and exact durable label. |
 | `wide_ledger`, `long_ledger` | One table, not a list of thousands of handles. Respect offsets across column `Z` and row 3,300. |
-| `spill_ledger` | Two `SEQUENCE` anchors populate all rows of a two-column register. Spill children count toward its bounds but are not authored formula templates. The destructive table probe replaces anchors before overwriting children, not arbitrary protected children of a live spill. |
+| `spill_ledger` | Two `SEQUENCE` anchors populate all rows of a two-column register. Spill children count toward its bounds but are not authored formula templates. The fixed-name replay replaces anchors before overwriting children, not arbitrary protected children of a live spill. |
 | `template_hole`, `penultimate_override` | One literal negotiated quote in a sensitivity grid. Any disjoint, lossless tiling of the copied cells by non-singleton translated rectangles/runs is accepted; there is no preferred orientation or greedy ordering. Never cover the quote, drop another copied cell, or change an anchor. The penultimate-row override leaves a valid complete tiling but can strand one cell in a greedy partition. |
 | `centre_quote` (round 2) | The centre of a 3×3 price matrix has a negotiated quote. Four dominoes cover all eight translated formulas. Check coverage, not whether the candidate uses those particular dominoes. |
 
