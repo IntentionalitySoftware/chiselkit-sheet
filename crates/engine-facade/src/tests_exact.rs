@@ -474,6 +474,37 @@ fn named_cases() {
     );
     assert!(canonical("number", "9007199254740993").is_err());
     assert!(canonical("integer", "0.5").is_err());
-    assert_eq!(Decimal::parse("1e9223372036854775808"), None);
+    assert!(Decimal::parse("1e99999999999999999999") > Decimal::parse("1.7976931348623157e308"));
+    assert!(Decimal::parse("-1e99999999999999999999") < Decimal::parse("-1.7976931348623157e308"));
+    assert!(Decimal::parse("1e-99999999999999999999") < Decimal::parse("5e-324"));
+    assert!(Decimal::parse("1e-99999999999999999999") > Decimal::parse("0"));
+    assert_eq!(
+        Decimal::parse("0e99999999999999999999"),
+        Decimal::parse("0")
+    );
+    let class = |r: Result<String, Refusal>| match r {
+        Ok(input) => Ok(input),
+        Err(Refusal::Schema(_)) => Err("schema"),
+        Err(Refusal::Inexact(_)) => Err("inexact"),
+    };
+    for (text, as_integer, as_number) in [
+        ("0e99999999999999999999", Ok("0"), Ok("0")),
+        ("-0e-99999999999999999999", Ok("-0"), Ok("-0")),
+        ("0.000e+99999999999999999999", Ok("0"), Ok("0")),
+        ("1e99999999999999999999", Err("inexact"), Err("inexact")),
+        ("1e-99999999999999999999", Err("schema"), Err("inexact")),
+        ("-25e-99999999999999999999", Err("schema"), Err("inexact")),
+    ] {
+        assert_eq!(
+            class(wide.check(text)),
+            as_integer.map(String::from),
+            "integer {text}"
+        );
+        assert_eq!(
+            class(number.check(text)),
+            as_number.map(String::from),
+            "number {text}"
+        );
+    }
     assert!(Decimal::parse("-0") == Decimal::parse("0e7"));
 }

@@ -27,7 +27,9 @@ pub struct Decimal {
 
 impl Decimal {
     /// The value of a JSON number literal, or `None` for text that is not
-    /// one or whose exponent does not fit in an `i64`.
+    /// one. An exponent beyond `±2^58` is clamped there: a nonzero value
+    /// that large or small is still ordered correctly against every finite
+    /// binary64 and 64-bit integer, and zero stays zero.
     pub fn parse(text: &str) -> Option<Decimal> {
         let bytes = text.as_bytes();
         let mut i = 0;
@@ -55,6 +57,7 @@ impl Decimal {
                 return None;
             }
         }
+        const CLAMP: i64 = 1 << 58;
         let mut exp: i64 = 0;
         if matches!(bytes.get(i), Some(b'e' | b'E')) {
             i += 1;
@@ -71,9 +74,7 @@ impl Decimal {
             };
             let start = i;
             while i < bytes.len() && bytes[i].is_ascii_digit() {
-                exp = exp
-                    .checked_mul(10)?
-                    .checked_add(i64::from(bytes[i] - b'0'))?;
+                exp = (exp * 10 + i64::from(bytes[i] - b'0')).min(CLAMP);
                 i += 1;
             }
             if i == start {
