@@ -147,6 +147,22 @@ def signed_zero(directory):
             assert value == ["number", "8000000000000000"], f"{transport}: -0.0 returned {value}"
 
 
+def integer_limit(directory):
+    spec = volatile.spec()
+    limit = 2**53 + 1
+    spec["tools"][0]["inputSchema"]["properties"]["units"]["exclusiveMaximum"] = limit
+    generate(directory, volatile.BOOK, spec)
+    with stdio(directory) as cli, server(directory, directory / "integer-limit", volatile.HOST) as url:
+        results = {}
+        for transport, client in [("stdio", cli), ("workerd", isolated(url, "A"))]:
+            client.initialize()
+            tool = next(t for t in client.tools() if t["name"] == "book_lots")
+            assert tool["inputSchema"]["properties"]["units"]["exclusiveMaximum"] == limit
+            results[transport] = client.call("book_lots", {"units": limit - 1})
+        for transport, result in results.items():
+            assert not result.get("isError"), f"{transport}: {limit - 1} < {limit}: {result['content']}"
+
+
 def volatility(directory, seed):
     book, spec = volatile.BOOK, volatile.spec(8)
     read = f"quote_{seed:016x}"
@@ -217,6 +233,7 @@ def main():
             shutil.copy(WORKER / "dist" / f, directory)
         subprocess.run(["node", HERE / "exports.mjs", directory / "facade.wasm"], check=True)
         signed_zero(directory)
+        integer_limit(directory)
         volatility(directory, seed)
         for case in cases:
             business(directory, case)
