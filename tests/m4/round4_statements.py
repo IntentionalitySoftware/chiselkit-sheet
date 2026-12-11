@@ -82,6 +82,23 @@ def dispatch_status(exe, oracle, _rng):
         check(scalar or table, f"dispatch status B1 drives C3 but has no read route: {digest}")
 
 
+def offset_criterion(exe, oracle, _rng):
+    book = {"sheets": [[1, "Sheet1"]], "names": [],
+            "cells": [[1, 2, 1, "7"], [1, 2, 4, "HOLD"],
+                      [1, 5, 7, '=SUMIFS(A1:A2,D1,"SHIP")']]}
+    before, after = snapshots(oracle, book, [[[1, 2, 4, "SHIP"]]])
+    check(after["moved"] == [[1, 5, 7, ["number", "0000000000000000"],
+                              ["number", "401c000000000000"]]], "upstream must read D2")
+    with session(exe) as ask:
+        check(ask(book) == {"state": before["state"]}, "criterion load parity")
+        digest = catalogue(ask)
+        scalar = any(entry[1:] == [1, 2, 4] for kind in ("p", "k") for entry in digest[kind])
+        table = any(s == 1 and top <= 2 <= bottom and 0 <= 4-left < len(heads)
+                    and heads.count(heads[4-left]) == 1
+                    for s, top, left, bottom, heads in digest["t"])
+        check(scalar or table, f"SUMIFS reads D2 but it has no read route: {digest}")
+
+
 def statement(exe, oracle, rng, copies, text):
     row, col = rng.randint(1, 9), rng.randint(1, 7)
     heading = "=2026+1"
@@ -130,7 +147,7 @@ def main():
              ("repeated", repeated, (False,)),
              ("authored-suffix", repeated, (True,)), ("cash", statement, (1, False)),
              ("status", statement, (1, True)), ("ledger", statement, (9, False)),
-             ("dispatch-status", dispatch_status, ())]
+             ("dispatch-status", dispatch_status, ()), ("offset-criterion", offset_criterion, ())]
     for family, test, params in cases:
         try:
             test(exe, oracle, random.Random(f"{family}/{args.seed}"), *params)
