@@ -45,7 +45,12 @@ run_m4() {
     cargo test --profile "${profile/debug/dev}" --manifest-path crates/diff-harness/m4/candidate/Cargo.toml \
         --test round2_names || names=$?
     echo "M4 round 2 $profile: layouts=$layouts names=$names"
-    ((spills == 0 && detection == 0 && patches == 0 && layouts == 0 && names == 0))
+    local test failures=0
+    for test in extents headers statements freight; do
+        python3 -B "tests/m4/round3_$test.py" --already-built --seed "$M4_SEED" || ((failures+=1))
+    done
+    echo "M4 round 3 $profile: $failures/4 suites failed"
+    ((spills == 0 && detection == 0 && patches == 0 && layouts == 0 && names == 0 && failures == 0))
 }
 if [[ $scope == m4-only ]]; then
     run_m4
