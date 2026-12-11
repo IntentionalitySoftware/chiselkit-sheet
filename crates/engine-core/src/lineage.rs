@@ -2374,6 +2374,10 @@ impl Graph {
 pub(crate) struct Mentions {
     pub areas: Vec<Rect>,
     pub sums: Vec<Rect>,
+    /// Whether the formula, or a name it expands, can read a cell its syntax
+    /// does not name: it calls `INDIRECT` or `OFFSET`, or spans a range
+    /// between endpoints that are not both plain references.
+    pub dynamic: bool,
 }
 
 /// The static mentions of every stored formula, by address. No probe, value
@@ -2444,7 +2448,10 @@ impl Resolver<'_> {
                         out.areas.extend(span);
                         span.into_iter().collect()
                     }
-                    _ => Vec::new(),
+                    _ => {
+                        out.dynamic = true;
+                        Vec::new()
+                    }
                 }
             }
             OpIntersectKind { left, right } => {
@@ -2528,6 +2535,7 @@ impl Resolver<'_> {
                     .iter()
                     .map(|a| self.mention(a, ctx, locals, expanding, out))
                     .collect();
+                out.dynamic |= matches!(fun, Fun::Indirect | Fun::Offset);
                 match fun {
                     Fun::Sum => {
                         out.sums.extend(alternatives.into_iter().flatten());
@@ -2630,6 +2638,7 @@ impl Resolver<'_> {
                 let mut inner = Mentions::default();
                 let areas = self.mention(node, ctx, locals, expanding, &mut inner);
                 out.sums.extend(inner.sums);
+                out.dynamic |= inner.dynamic;
                 out.areas
                     .extend(inner.areas.into_iter().filter(|a| !areas.contains(a)));
                 areas

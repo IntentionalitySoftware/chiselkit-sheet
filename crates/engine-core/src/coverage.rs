@@ -2,14 +2,34 @@
 //!
 //! Each case builds a few sheets of random blocks (text, numbers, dates,
 //! booleans and formulas, with blank gaps, adjacent and diagonal contact),
-//! describes it through the public API and checks the catalogue with an
-//! independent route checker: every authored non-empty cell is readable at
-//! its own address, except in a group of touching cells that is a single
-//! cell (a title or note) or holds no literal text (an unlabelled
-//! computation), and except a caption: text in the all-text rows directly
-//! above a `t` field row and within its columns, each row sparser than the
-//! next, which the locked round-one catalogues leave without a route. Keys are unique, `t` and `k` never write, a `p` writes
-//! exactly its own cell, and the catalogue fits 1,500 tokens.
+//! then titles, notes, captions and status lines above tables, groups with
+//! no text, and formulas that read those cells every way a formula can:
+//! directly, in a branch never taken, in a range, a whole column or row,
+//! through a schema name, across sheets, and through INDIRECT and OFFSET.
+//! It describes the book through the public API and checks the catalogue
+//! with a route checker that shares none of the engine's reasoning.
+//!
+//! The invariant: every authored non-empty cell is readable at its own
+//! address, unless it is **inert** and one of three ruled shapes. The
+//! shapes are what the locked round-one catalogues leave without a route:
+//! a lone literal text touching no other cell (a title or note); a formula
+//! in a group of touching cells with no literal text (an unlabelled
+//! result); and a caption, which is literal text with no occupied cell
+//! directly left or right of it, in rows directly above a `t` field row
+//! and within its columns, each such row all captions and sparser than the
+//! next.
+//!
+//! Inert is established twice, and neither way asks the engine what it
+//! exempted or uses its formula graph. First the checker scans the authored
+//! formula text and the schema names itself: a cell inside any reference,
+//! range or name a formula spells is read. Then it runs the counterfactual
+//! on a fresh workbook: it overwrites the cell with a number, with text,
+//! and clears it, and no other cell may move. A cell that anything reads
+//! therefore needs a route whatever its shape, so an exemption can no longer
+//! hide a live input.
+//!
+//! Keys are unique, `t` and `k` never write, a `p` writes exactly its own
+//! cell, and the catalogue fits 1,500 tokens.
 //!
 //! `CORPUS` keeps every seed that once found a hole. Set
 //! `M4_COVERAGE_CASES` to run more random cases than the default.
@@ -20,10 +40,11 @@ use serde_json::Value;
 
 use crate::{CellValue, Edit, Workbook};
 
-/// Seeds that found holes while the invariant was built. At round four
-/// (`4225141`) 10,509 of 20,000 random cases left 28,244 authored text
-/// cells without a route at their own address: all-text columns, text
-/// headers over text, and text beside text.
+/// Seeds that found holes while the invariant was built, for the base
+/// generator (no overlay). At round four (`4225141`) 10,509 of 20,000
+/// random cases left 28,244 authored text cells without a route at their
+/// own address: all-text columns, text headers over text, and text beside
+/// text.
 const CORPUS: &[u64] = &[
     12593849953128273823,
     12817332590634726143,
@@ -39,7 +60,31 @@ const CORPUS: &[u64] = &[
     5175194756178243167,
 ];
 
+/// Seeds of the reader generator that found a hole at round six
+/// (`54f96a6`): in 7,246 of 20,000 cases a formula read 8,785 cells that had
+/// no route, 7,075 found by the checker's scan of the formula text and 1,710
+/// only by the counterfactual (INDIRECT and OFFSET targets, a formula whose
+/// spilled values are read, a note blocking a spill). They cover a status
+/// line above a table, a blocked spill, INDIRECT, OFFSET, range and computed
+/// names, a read spill, a read lone formula, and read numbers with no text.
+const READ_CORPUS: &[u64] = &[
+    2520789538473440768,
+    14409329555182313651,
+    2777433195108271136,
+    5473089708254357343,
+    5946313096624047142,
+    3364767668661870645,
+    12539764692435159653,
+    5499964892398899799,
+    4830395295379248223,
+    953604618831271506,
+    17909439574738852134,
+    4686776384682728581,
+];
+
 const DEFAULT_CASES: u64 = 3000;
+const LAST_ROW: i32 = 1_048_576;
+const LAST_COLUMN: i32 = 16_384;
 
 struct Rng(u64);
 
@@ -112,10 +157,12 @@ enum Style {
     Mixed,
 }
 
+type Addr = (u32, i32, i32);
+
 struct Case {
     sheets: Vec<(u32, String)>,
     names: Vec<(String, String)>,
-    cells: BTreeMap<(u32, i32, i32), String>,
+    cells: BTreeMap<Addr, String>,
 }
 
 fn text(rng: &mut Rng) -> String {
@@ -179,6 +226,7 @@ fn value(rng: &mut Rng, cx: &Context, at: (i32, i32)) -> String {
     }
 }
 
+/// The base books: random blocks of four styles on one to three sheets.
 fn generate(seed: u64) -> Case {
     let mut rng = Rng(seed);
     let count = rng.range(1, 3) as usize;
@@ -262,6 +310,379 @@ fn generate(seed: u64) -> Case {
     }
 }
 
+/// `generate(seed)` plus decoration-shaped cells and formulas that read
+/// them: the shapes an exemption could swallow.
+fn generate_read(seed: u64) -> Case {
+    let mut case = generate(seed);
+    let mut rng = Rng(seed ^ 0x6A09_E667_F3BC_C908);
+    let mut targets: Vec<Addr> = Vec::new();
+    let sheet =
+        |rng: &mut Rng, case: &Case| case.sheets[rng.below(case.sheets.len() as u64) as usize].0;
+    // Tables under a title, side-by-side titles, a status line or a stack.
+    for _ in 0..rng.range(0, 2) {
+        let s = sheet(&mut rng, &case);
+        let (mut top, left) = (rng.range(1, 26), rng.range(1, 9));
+        let width = rng.range(2, 4);
+        let put = |case: &mut Case, targets: &mut Vec<Addr>, r: i32, dc: i32, input: String| {
+            case.cells.insert((s, r, left + dc), input);
+            targets.push((s, r, left + dc));
+        };
+        let style = rng.below(7);
+        if style == 6 {
+            put(&mut case, &mut targets, top, 0, text(&mut rng));
+            top += 1;
+        }
+        match style {
+            0 => put(&mut case, &mut targets, top, 0, text(&mut rng)),
+            1 => {
+                put(&mut case, &mut targets, top, 0, text(&mut rng));
+                if width > 2 {
+                    put(&mut case, &mut targets, top, 2, text(&mut rng));
+                }
+            }
+            2 | 6 => {
+                put(&mut case, &mut targets, top, 0, "Status".into());
+                put(
+                    &mut case,
+                    &mut targets,
+                    top,
+                    1,
+                    rng.pick(&["HOLD", "OPEN"]).into(),
+                );
+            }
+            3 => {
+                put(&mut case, &mut targets, top, 0, text(&mut rng));
+                put(&mut case, &mut targets, top, 1, number(&mut rng));
+            }
+            4 => put(
+                &mut case,
+                &mut targets,
+                top,
+                rng.range(1, width - 1),
+                text(&mut rng),
+            ),
+            _ => {
+                for dc in 0..width - 1 {
+                    put(&mut case, &mut targets, top, dc, text(&mut rng));
+                }
+            }
+        }
+        for dc in 0..width {
+            case.cells.insert((s, top + 1, left + dc), text(&mut rng));
+        }
+        for dr in 2..rng.range(3, 5) {
+            case.cells.insert((s, top + dr, left), text(&mut rng));
+            for dc in 1..width {
+                let input = if rng.chance(15) {
+                    format!("={}{}*2", letters(left + dc - 1), top + dr)
+                } else {
+                    number(&mut rng)
+                };
+                case.cells.insert((s, top + dr, left + dc), input);
+            }
+        }
+    }
+    // Notes and lone values.
+    for _ in 0..rng.range(0, 2) {
+        let at = (sheet(&mut rng, &case), rng.range(1, 30), rng.range(1, 12));
+        let input = match rng.below(5) {
+            0 => number(&mut rng),
+            1 => "=40+2".to_string(),
+            2 => {
+                // A reader of the value spilled below reads this formula.
+                targets.push((at.0, at.1 + 1, at.2));
+                "=SEQUENCE(2)".to_string()
+            }
+            _ => text(&mut rng),
+        };
+        case.cells.entry(at).or_insert(input);
+        targets.push(at);
+    }
+    // A group with no text: numbers, sometimes under their own total.
+    if rng.chance(30) {
+        let (s, top, col) = (sheet(&mut rng, &case), rng.range(1, 28), rng.range(1, 12));
+        let n = rng.range(1, 3);
+        for dr in 0..n {
+            case.cells
+                .entry((s, top + dr, col))
+                .or_insert(number(&mut rng));
+            targets.push((s, top + dr, col));
+        }
+        if rng.chance(50) {
+            let c = letters(col);
+            case.cells
+                .entry((s, top + n, col))
+                .or_insert(format!("=SUM({c}{top}:{c}{})", top + n - 1));
+            targets.push((s, top + n, col));
+        }
+    }
+    // Formulas that read a decoration, or any cell.
+    for i in 0..rng.range(0, 3) {
+        let (ts, tr, tc) = if !targets.is_empty() && rng.chance(75) {
+            targets[rng.below(targets.len() as u64) as usize]
+        } else if !case.cells.is_empty() {
+            *case
+                .cells
+                .keys()
+                .nth(rng.below(case.cells.len() as u64) as usize)
+                .unwrap()
+        } else {
+            continue;
+        };
+        let host = (0..8)
+            .map(|_| {
+                let s = if rng.chance(75) {
+                    ts
+                } else {
+                    sheet(&mut rng, &case)
+                };
+                (s, rng.range(1, 32), rng.range(1, 12))
+            })
+            .find(|at| !case.cells.contains_key(at) && *at != (ts, tr, tc));
+        let Some(host) = host else { continue };
+        let name = |id: u32| case.sheets.iter().find(|x| x.0 == id).unwrap().1.clone();
+        let tab = name(ts);
+        let q = if host.0 != ts || rng.chance(20) {
+            format!("{tab}!")
+        } else {
+            String::new()
+        };
+        let (col, dollar) = (letters(tc), rng.pick(&["", "$"]));
+        let a1 = format!("{dollar}{col}{dollar}{tr}");
+        let input = match rng.below(15) {
+            0 => format!("={q}{a1}"),
+            1 => format!("=IF({q}{a1}=\"HOLD\",0,1)"),
+            2 => format!("=IF(1=2,{q}{a1},0)"),
+            3 => format!(
+                "=SUM({q}{}{}:{}{})",
+                letters((tc - 1).max(1)),
+                (tr - 1).max(1),
+                letters(tc + 1),
+                tr + 1
+            ),
+            // Whole columns and rows (`B:B`, `1:1`) take IronCalc a quarter
+            // of a second each to evaluate; the fixed regressions cover them.
+            4 => format!("=COUNTA({q}{col}1:{col}60)"),
+            5 => format!("=COUNTA({q}A{tr}:P{tr})"),
+            6 => {
+                case.names
+                    .push((format!("Ctl{i}"), format!("{tab}!${col}${tr}")));
+                format!("=Ctl{i}&\"\"")
+            }
+            7 => {
+                case.names.push((
+                    format!("Zone{i}"),
+                    format!("{tab}!${col}${tr}:${}${}", letters(tc + 1), tr + 1),
+                ));
+                format!("=COUNTA(Zone{i})")
+            }
+            8 => {
+                case.names
+                    .push((format!("Calc{i}"), format!("{tab}!${col}${tr}&\"\"")));
+                format!("=Calc{i}")
+            }
+            9 => format!("=INDIRECT(\"{tab}!{col}{tr}\")"),
+            10 => format!("=INDIRECT(\"{tab}!{col}\"&{tr})"),
+            11 => format!("=OFFSET({q}{col}{},-1,0)", tr + 1),
+            12 => format!("=INDEX({q}{col}{tr}:{}{},1,1)", letters(tc + 1), tr + 1),
+            13 => format!("=LET(x,{q}{a1},x)"),
+            _ => format!("=IF({q}{a1}=\"\",1,2)"),
+        };
+        case.cells.insert(host, input);
+    }
+    case
+}
+
+/// The checker's own reading of formula text: the rectangles
+/// `(sheet_id, r1, c1, r2, c2)` that the formulas of a case and the schema
+/// names they use spell. It lexes the authored strings and nothing else.
+struct Spelled {
+    rects: Vec<(u32, i32, i32, i32, i32)>,
+}
+
+impl Spelled {
+    fn scan(case: &Case) -> Self {
+        let mut out = Spelled { rects: Vec::new() };
+        for (&(sheet, _, _), input) in &case.cells {
+            if input.starts_with('=') {
+                out.formula(case, sheet, input, 0);
+            }
+        }
+        out
+    }
+
+    fn contains(&self, (s, r, c): Addr) -> bool {
+        self.rects
+            .iter()
+            .any(|&(sheet, r1, c1, r2, c2)| sheet == s && r1 <= r && r <= r2 && c1 <= c && c <= c2)
+    }
+
+    fn formula(&mut self, case: &Case, sheet: u32, text: &str, depth: usize) {
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '"' {
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            }
+            let atom = |c: char| c.is_ascii_alphanumeric() || "_$.!:".contains(c);
+            if !atom(chars[i]) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < chars.len() && atom(chars[i]) {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if chars.get(i) != Some(&'(') {
+                self.atom(case, sheet, &word, depth);
+            }
+        }
+    }
+
+    fn atom(&mut self, case: &Case, sheet: u32, word: &str, depth: usize) {
+        let (sheet, rest) = match word.split_once('!') {
+            Some((tab, rest)) => {
+                let Some(found) = case.sheets.iter().find(|s| s.1.eq_ignore_ascii_case(tab)) else {
+                    return;
+                };
+                (found.0, rest)
+            }
+            None => (sheet, word),
+        };
+        // One end of a reference: (row, column), either absent.
+        let end = |part: &str| -> Option<(Option<i32>, Option<i32>)> {
+            let part = part.strip_prefix('$').unwrap_or(part);
+            let split = part
+                .find(|c: char| !c.is_ascii_alphabetic())
+                .unwrap_or(part.len());
+            let (col, row) = part.split_at(split);
+            let row = row.strip_prefix('$').unwrap_or(row);
+            if col.len() > 3 || !row.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let col = (!col.is_empty()).then(|| {
+                col.chars()
+                    .fold(0, |n, c| n * 26 + (c.to_ascii_uppercase() as i32 - 64))
+            });
+            let row = match row {
+                "" => None,
+                digits => Some(digits.parse().ok()?),
+            };
+            Some((row, col))
+        };
+        let parts: Vec<&str> = rest.split(':').collect();
+        let rect = match parts[..] {
+            [one] => match end(one) {
+                Some((Some(r), Some(c))) => Some((r, c, r, c)),
+                _ => None,
+            },
+            [a, b] => match (end(a), end(b)) {
+                (Some((Some(r1), Some(c1))), Some((Some(r2), Some(c2)))) => Some((r1, c1, r2, c2)),
+                (Some((None, Some(c1))), Some((None, Some(c2)))) => Some((1, c1, LAST_ROW, c2)),
+                (Some((Some(r1), None)), Some((Some(r2), None))) => Some((r1, 1, r2, LAST_COLUMN)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((r1, c1, r2, c2)) = rect {
+            self.rects
+                .push((sheet, r1.min(r2), c1.min(c2), r1.max(r2), c1.max(c2)));
+        } else if depth < 4 && !word.contains('!') {
+            let named = case.names.iter().find(|n| n.0.eq_ignore_ascii_case(word));
+            if let Some((_, expression)) = named {
+                self.formula(case, sheet, expression, depth + 1);
+            }
+        }
+    }
+}
+
+fn load(case: &Case) -> Result<Workbook, String> {
+    let mut book =
+        Workbook::with_schema(&case.sheets, &case.names).map_err(|e| format!("schema: {e}"))?;
+    let ops = case
+        .cells
+        .iter()
+        .map(|(&(sheet_id, row, col), input)| Edit::Set {
+            sheet_id,
+            row,
+            col,
+            input: input.clone(),
+        })
+        .collect();
+    book.apply_batch(ops, 1_700_000_000_000, 7)
+        .map_err(|e| format!("load: {e}"))?;
+    Ok(book)
+}
+
+fn values(book: &Workbook) -> BTreeMap<Addr, CellValue> {
+    let tabs: HashMap<u32, u32> = book
+        .sheet_catalog()
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.0, i as u32))
+        .collect();
+    book.cell_addresses()
+        .into_iter()
+        .filter_map(|(s, r, c)| match book.cell_value(tabs[&s], r, c) {
+            Ok(CellValue::Blank) | Err(_) => None,
+            Ok(value) => Some(((s, r, c), value)),
+        })
+        .collect()
+}
+
+/// The counterfactual: the first other cell that moves when `at` is
+/// overwritten with a number, with text, or cleared, on a fresh workbook.
+/// The values a formula at `at` spills are its own, not another cell's.
+fn moves(case: &Case, at: Addr) -> Option<String> {
+    let mut book = load(case).ok()?;
+    let before = values(&book);
+    let own: BTreeSet<Addr> = before
+        .keys()
+        .filter(|key| !case.cells.contains_key(key))
+        .filter(|key| {
+            book.trace_cell(**key).is_ok_and(|proof| {
+                proof
+                    .nodes
+                    .iter()
+                    .any(|n| n.cell == **key && n.formula.is_none() && n.reads.as_ref() == [at])
+            })
+        })
+        .copied()
+        .collect();
+    for input in ["987654.25", "~probe~", ""] {
+        let op = Edit::Set {
+            sheet_id: at.0,
+            row: at.1,
+            col: at.2,
+            input: input.into(),
+        };
+        if let Err(e) = book.apply_batch(vec![op], 1_700_000_000_000, 7) {
+            return Some(format!("the edit {input:?} was rejected: {e}"));
+        }
+        let after = values(&book);
+        let moved = before
+            .keys()
+            .chain(after.keys())
+            .filter(|key| **key != at && !own.contains(key))
+            .find(|key| before.get(key) != after.get(key));
+        if let Some(&(s, r, c)) = moved {
+            return Some(format!(
+                "setting it to {input:?} moves sheet {s} {}{r} from {:?} to {:?}",
+                letters(c),
+                before.get(&(s, r, c)),
+                after.get(&(s, r, c))
+            ));
+        }
+    }
+    None
+}
+
 fn regions(occupied: &BTreeSet<(i32, i32)>) -> Vec<BTreeSet<(i32, i32)>> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -311,7 +732,7 @@ fn scalars(digest: &Value, problems: &mut Vec<String>) -> Scalars {
 
 /// Whether a `t` locates `(s, r, c)` under the authored input of its header
 /// cell, which is unique in that table.
-fn in_table(tables: &[Value], case: &Case, (s, r, c): (u32, i32, i32)) -> bool {
+fn in_table(tables: &[Value], case: &Case, (s, r, c): Addr) -> bool {
     tables.iter().any(|t| {
         let n = |i: usize| t[i].as_i64().unwrap();
         let (h, left, last) = (n(1), n(2), n(3));
@@ -334,26 +755,23 @@ fn in_table(tables: &[Value], case: &Case, (s, r, c): (u32, i32, i32)) -> bool {
     })
 }
 
+/// What a run exercised, so that a generator that stops producing the
+/// shapes under test fails instead of passing vacuously.
+#[derive(Default)]
+struct Tally {
+    /// Unrouted cells accepted as inert decoration.
+    exempt: u64,
+    /// Routed cells in an exempt shape that a formula spells: without the
+    /// read they would have needed no route.
+    read: u64,
+}
+
 /// Every violation of the invariant in one case, as readable lines.
-fn check(seed: u64) -> Vec<String> {
-    let case = generate(seed);
-    let mut book = match Workbook::with_schema(&case.sheets, &case.names) {
+fn check(case: &Case, tally: &mut Tally) -> Vec<String> {
+    let mut book = match load(case) {
         Ok(book) => book,
-        Err(e) => return vec![format!("SKIP schema: {e}")],
+        Err(e) => return vec![format!("SKIP {e}")],
     };
-    let ops = case
-        .cells
-        .iter()
-        .map(|(&(sheet_id, row, col), input)| Edit::Set {
-            sheet_id,
-            row,
-            col,
-            input: input.clone(),
-        })
-        .collect();
-    if let Err(e) = book.apply_batch(ops, 1_700_000_000_000, 7) {
-        return vec![format!("SKIP load: {e}")];
-    }
     let wire = match book.describe_model(1500) {
         Ok(wire) => wire,
         Err(e) => return vec![format!("describe(1500) failed: {e}")],
@@ -366,6 +784,7 @@ fn check(seed: u64) -> Vec<String> {
     let scalar = scalars(&digest, &mut problems);
     let tables = digest["t"].as_array().unwrap().clone();
     let schema: BTreeSet<&str> = case.names.iter().map(|(n, _)| n.as_str()).collect();
+    let spelled = Spelled::scan(case);
     let addresses = book.cell_addresses();
     for (index, &(sheet_id, _)) in book.sheet_catalog().iter().enumerate() {
         let s = u64::from(sheet_id);
@@ -383,10 +802,13 @@ fn check(seed: u64) -> Vec<String> {
                 )
         };
         for region in regions(&occupied) {
-            if region.len() < 2 || !region.iter().any(|&at| literal_text(at)) {
-                continue;
-            }
+            let labelled = region.iter().any(|&at| literal_text(at));
             let row = |r: i32| region.range((r, i32::MIN)..=(r, i32::MAX));
+            let captions = |(r, c): (i32, i32)| {
+                literal_text((r, c))
+                    && !occupied.contains(&(r, c - 1))
+                    && !occupied.contains(&(r, c + 1))
+            };
             let caption = |(r, c): (i32, i32)| {
                 tables.iter().any(|t| {
                     let n = |i: usize| t[i].as_i64().unwrap() as i32;
@@ -397,16 +819,12 @@ fn check(seed: u64) -> Vec<String> {
                         && (left..=right).contains(&c)
                         && row(h).next().is_some()
                         && (r..h).all(|k| {
-                            row(k).all(|&at| literal_text(at))
-                                && row(k).count() < row(k + 1).count()
+                            row(k).all(|&at| captions(at)) && row(k).count() < row(k + 1).count()
                         })
                 })
             };
             for &(r, c) in &region {
                 let Some(input) = raw((r, c)) else { continue };
-                if caption((r, c)) {
-                    continue;
-                }
                 let at_cell = scalar.contains_key(&(s, i64::from(r), i64::from(c)));
                 let labels = literal_text((r, c))
                     && occupied
@@ -421,23 +839,36 @@ fn check(seed: u64) -> Vec<String> {
                                     || k.starts_with(&format!("{input} @"))
                             })
                         });
-                if !(at_cell || labels || in_table(&tables, &case, (sheet_id, r, c))) {
-                    problems.push(format!(
-                        "no read route for {input:?} at sheet {sheet_id} {}{r}",
-                        letters(c)
-                    ));
+                let routed = at_cell || labels || in_table(&tables, case, (sheet_id, r, c));
+                let shape = if input.starts_with('=') {
+                    !labelled
+                } else {
+                    literal_text((r, c)) && (region.len() == 1 || caption((r, c)))
+                };
+                let read = spelled.contains((sheet_id, r, c));
+                let place = format!("{input:?} at sheet {sheet_id} {}{r}", letters(c));
+                if routed {
+                    tally.read += u64::from(shape && read);
+                } else if !shape {
+                    problems.push(format!("no read route for {place}"));
+                } else if read {
+                    problems.push(format!("a formula reads {place}, which has no read route"));
+                } else if let Some(moved) = moves(case, (sheet_id, r, c)) {
+                    problems.push(format!("{place} has no read route, but {moved}"));
+                } else {
+                    tally.exempt += 1;
                 }
             }
         }
     }
-    authority(&mut book, &case, &digest, &mut problems);
+    authority(&mut book, case, &digest, &mut problems);
     problems
 }
 
 /// `t` and `k` never write or consume a transaction; each `p` writes exactly
 /// its own cell.
 fn authority(book: &mut Workbook, case: &Case, digest: &Value, problems: &mut Vec<String>) {
-    let inputs = |book: &Workbook| -> BTreeMap<(u32, i32, i32), Option<String>> {
+    let inputs = |book: &Workbook| -> BTreeMap<Addr, Option<String>> {
         book.cell_addresses()
             .into_iter()
             .map(|(s, r, c)| ((s, r, c), book.cell_input(s, r, c).unwrap()))
@@ -490,8 +921,7 @@ fn authority(book: &mut Workbook, case: &Case, digest: &Value, problems: &mut Ve
     }
 }
 
-fn show(seed: u64) -> String {
-    let case = generate(seed);
+fn show(case: &Case) -> String {
     format!(
         "sheets={:?} names={:?} cells={:?}",
         case.sheets, case.names, case.cells
@@ -505,44 +935,269 @@ fn every_authored_field_has_a_read_route() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_CASES);
     let mut base = Rng(0x4D34_C0DE);
-    let seeds: Vec<u64> = CORPUS
+    // (seed, with readers)
+    let books: Vec<(u64, bool)> = CORPUS
         .iter()
-        .copied()
-        .chain((0..cases).map(|_| base.next()))
+        .map(|&seed| (seed, false))
+        .chain(CORPUS.iter().chain(READ_CORPUS).map(|&seed| (seed, true)))
+        .chain((0..cases).map(|_| (base.next(), true)))
         .collect();
-    let failures: Vec<String> = seeds
-        .iter()
-        .filter_map(|&seed| {
-            let problems = check(seed);
-            (!problems.is_empty())
-                .then(|| format!("seed {seed}: {}\n  {}", problems.join("; "), show(seed)))
-        })
-        .collect();
-    for failure in &failures {
-        eprintln!("{failure}");
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let run = |books: &[(u64, bool)]| {
+        let mut tally = Tally::default();
+        let mut failures = Vec::new();
+        for &(seed, readers) in books {
+            let case = if readers {
+                generate_read(seed)
+            } else {
+                generate(seed)
+            };
+            let problems = check(&case, &mut tally);
+            if !problems.is_empty() {
+                let failure = format!("seed {seed}: {}\n  {}", problems.join("; "), show(&case));
+                eprintln!("{failure}");
+                failures.push(failure);
+            }
+        }
+        (tally, failures)
+    };
+    let results: Vec<(Tally, Vec<String>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = books
+            .chunks(books.len().div_ceil(workers))
+            .map(|chunk| scope.spawn(move || run(chunk)))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut tally = Tally::default();
+    let mut failures = Vec::new();
+    for (part, failed) in results {
+        tally.exempt += part.exempt;
+        tally.read += part.read;
+        failures.extend(failed);
     }
     assert!(
         failures.is_empty(),
         "{} of {} cases failed:\n{}",
         failures.len(),
-        seeds.len(),
+        books.len(),
         failures[..failures.len().min(8)].join("\n")
     );
+    eprintln!(
+        "{} cases: {} inert cells without a route, {} read decorations with one",
+        books.len(),
+        tally.exempt,
+        tally.read
+    );
+    assert!(
+        cases < 1000 || (tally.exempt > cases / 20 && tally.read > cases / 20),
+        "the generator no longer exercises exemptions: {} exempt, {} read in {cases} cases",
+        tally.exempt,
+        tally.read
+    );
+}
+
+fn book(cells: &[(u32, i32, i32, &str)], names: &[(&str, &str)]) -> Case {
+    let mut sheets = vec![(1, "Sheet1".to_string())];
+    for &(s, ..) in cells {
+        if sheets.iter().all(|x| x.0 != s) {
+            sheets.push((s, format!("S{s}")));
+        }
+    }
+    Case {
+        sheets,
+        names: names
+            .iter()
+            .map(|(n, e)| (n.to_string(), e.to_string()))
+            .collect(),
+        cells: cells
+            .iter()
+            .map(|&(s, r, c, input)| ((s, r, c), input.to_string()))
+            .collect(),
+    }
+}
+
+fn digest(case: &Case) -> Value {
+    serde_json::from_str(&load(case).unwrap().describe_model(1500).unwrap()).unwrap()
 }
 
 #[test]
 fn round_five_text_column_is_a_table() {
-    let mut book = Workbook::with_schema(&[(1, "Sheet1".to_string())], &[]).unwrap();
-    let ops = [(4, "SKU"), (5, "BK-017")]
-        .iter()
-        .map(|&(row, input)| Edit::Set {
-            sheet_id: 1,
-            row,
-            col: 1,
-            input: input.into(),
-        })
-        .collect();
-    book.apply_batch(ops, 0, 1).unwrap();
-    let digest: Value = serde_json::from_str(&book.describe_model(1500).unwrap()).unwrap();
-    assert_eq!(digest["t"], serde_json::json!([[1, 4, 1, 5, ["SKU"]]]));
+    let case = book(&[(1, 4, 1, "SKU"), (1, 5, 1, "BK-017")], &[]);
+    assert_eq!(
+        digest(&case)["t"],
+        serde_json::json!([[1, 4, 1, 5, ["SKU"]]])
+    );
+}
+
+/// The dispatch sheet of round six, with and without the formula that
+/// reads its status.
+const DISPATCH: &[(u32, i32, i32, &str)] = &[
+    (1, 1, 1, "Status"),
+    (1, 1, 2, "HOLD"),
+    (1, 2, 1, "Order ID"),
+    (1, 2, 2, "Units"),
+    (1, 2, 3, "To ship"),
+    (1, 3, 1, "BK-017"),
+    (1, 3, 2, "4"),
+];
+
+#[test]
+fn round_six_a_status_line_above_a_table_is_a_parameter() {
+    let mut cells = DISPATCH.to_vec();
+    cells.push((1, 3, 3, "=IF(B1=\"HOLD\",0,B3)"));
+    let case = book(&cells, &[]);
+    let digest = digest(&case);
+    assert_eq!(digest["p"][0], serde_json::json!(["Status", 1, 1, 2]));
+    assert_eq!(
+        digest["t"],
+        serde_json::json!([[1, 2, 1, 3, ["Order ID", "Units", "To ship"]]])
+    );
+    assert_eq!(check(&case, &mut Tally::default()), Vec::<String>::new());
+    let mut book = load(&case).unwrap();
+    book.describe_model(1500).unwrap();
+    let diff = book
+        .apply_semantic_patch(r#"[["p","Sheet1","Status","OPEN"]]"#, 0, 1)
+        .unwrap();
+    let diff: Value = serde_json::from_str(&diff).unwrap();
+    let moved = diff["k"][0].as_array().unwrap().len() as u64 + diff["other"][0].as_u64().unwrap();
+    assert_eq!(moved, 1, "{diff}");
+    assert_eq!(book.cell_value(0, 3, 3), Ok(CellValue::Number(4.0)));
+}
+
+/// Every way a formula can read a title, a note, a caption or an unlabelled
+/// value gives that cell a route; the same book without the reader leaves
+/// it without one, and the checker accepts both.
+#[test]
+fn round_six_no_read_cell_goes_without_a_route() {
+    // (the decoration, its sheet's other cells, readers that must route it)
+    let title: &[(u32, i32, i32, &str)] = &[
+        (1, 1, 2, "Dispatch board"),
+        (1, 2, 1, "Order ID"),
+        (1, 2, 2, "Units"),
+        (1, 2, 3, "To ship"),
+        (1, 3, 1, "BK-017"),
+        (1, 3, 2, "4"),
+        (1, 3, 3, "9"),
+    ];
+    let note: &[(u32, i32, i32, &str)] = &[(1, 1, 2, "HOLD"), (1, 5, 5, "Qty"), (1, 6, 5, "3")];
+    let lone_formula: &[(u32, i32, i32, &str)] =
+        &[(1, 1, 2, "=40+2"), (1, 5, 5, "Qty"), (1, 6, 5, "3")];
+    let readers: &[(&str, &[(&str, &str)])] = &[
+        ("=B1", &[]),
+        ("=$B$1&\"\"", &[]),
+        ("=IF(1=2,B1,0)", &[]),
+        ("=COUNTA(A1:C1)", &[]),
+        ("=COUNTA(B:B)", &[]),
+        ("=COUNTA(1:1)", &[]),
+        ("=Sheet1!B1", &[]),
+        ("=Ctl&\"\"", &[("Ctl", "Sheet1!$B$1")]),
+        ("=COUNTA(Zone)", &[("Zone", "Sheet1!$A$1:$B$1")]),
+        ("=Calc", &[("Calc", "Sheet1!$B$1&\"\"")]),
+        ("=INDIRECT(\"B1\")", &[]),
+        ("=INDIRECT(\"B\"&1)", &[]),
+        ("=OFFSET(A1,0,1)", &[]),
+        ("=OFFSET(B2,-1,0)", &[]),
+        ("=INDEX(A1:C1,1,2)", &[]),
+        ("=LET(x,B1,x)", &[]),
+    ];
+    let routed = |case: &Case| {
+        let digest = digest(case);
+        let scalar = ["p", "k"]
+            .iter()
+            .flat_map(|kind| digest[*kind].as_array().unwrap().clone())
+            .any(|e| e[1] == 1 && e[2] == 1 && e[3] == 2);
+        scalar || in_table(digest["t"].as_array().unwrap(), case, (1, 1, 2))
+    };
+    for (shape, cells) in [("title", title), ("note", note), ("formula", lone_formula)] {
+        let quiet = book(cells, &[]);
+        assert!(
+            !routed(&quiet),
+            "{shape}: an unread decoration gained a route"
+        );
+        assert_eq!(check(&quiet, &mut Tally::default()), Vec::<String>::new());
+        for (reader, names) in readers {
+            for host in [(1, 9, 9), (7, 2, 2)] {
+                if host.0 != 1 && !reader.contains("Sheet1!") && names.is_empty() {
+                    continue;
+                }
+                let mut cells = cells.to_vec();
+                cells.push((host.0, host.1, host.2, reader));
+                let case = book(&cells, names);
+                assert!(
+                    routed(&case),
+                    "{shape} read by {reader} on sheet {}: no route",
+                    host.0
+                );
+                assert_eq!(
+                    check(&case, &mut Tally::default()),
+                    Vec::<String>::new(),
+                    "{shape} read by {reader}"
+                );
+            }
+        }
+    }
+}
+
+/// A cell in the way of a spill keeps it blocked, and a formula that reads
+/// spilled values reads the formula that spills them.
+#[test]
+fn round_six_spills_read_what_blocks_and_feeds_them() {
+    let routed = |case: &Case, at: Addr| in_table(digest(case)["t"].as_array().unwrap(), case, at);
+    let blocked = book(&[(1, 1, 1, "=SEQUENCE(3)"), (1, 3, 1, "see ops")], &[]);
+    assert_eq!(
+        load(&blocked).unwrap().cell_value(0, 1, 1),
+        Ok(CellValue::Error("#SPILL!".into()))
+    );
+    assert!(
+        routed(&blocked, (1, 3, 1)),
+        "a note blocking a spill has no route"
+    );
+    assert_eq!(check(&blocked, &mut Tally::default()), Vec::<String>::new());
+    let fed = book(&[(1, 1, 1, "=SEQUENCE(3)"), (1, 9, 9, "=SUM(A2:A3)")], &[]);
+    assert!(
+        routed(&fed, (1, 1, 1)),
+        "a formula whose spill is summed has no route"
+    );
+    assert_eq!(check(&fed, &mut Tally::default()), Vec::<String>::new());
+    let free = book(&[(1, 1, 1, "=SEQUENCE(3)"), (1, 9, 9, "=SUM(C2:C3)")], &[]);
+    assert!(!routed(&free, (1, 1, 1)));
+    assert_eq!(check(&free, &mut Tally::default()), Vec::<String>::new());
+}
+
+/// The checker's own scan sees every spelling the generator writes.
+#[test]
+fn the_checker_reads_references_without_the_engine() {
+    for (formula, names) in [
+        ("=B1", vec![]),
+        ("=$B$1+1", vec![]),
+        ("=IF(1=2,b$1,\"A9\")", vec![]),
+        ("=SUM(A1:C2)", vec![]),
+        ("=COUNTA(B:B)", vec![]),
+        ("=COUNTA($1:$1)", vec![]),
+        ("=Sheet1!B1", vec![]),
+        ("=sheet1!$A$1:$B$1", vec![]),
+        ("=Ctl&\"\"", vec![("Ctl", "Sheet1!$B$1")]),
+        ("=COUNTA(zone)", vec![("Zone", "Sheet1!$A$1:$B$2")]),
+        ("=Calc", vec![("Calc", "Sheet1!$B$1&\"\"")]),
+        ("=LET(x,B1,x)", vec![]),
+        ("=INDEX(B1:C2,1,1)", vec![]),
+    ] {
+        let case = book(&[(1, 1, 2, "HOLD"), (7, 5, 5, formula)], &names);
+        let case = Case {
+            cells: [
+                ((1, 1, 2), "HOLD".to_string()),
+                ((1, 5, 5), formula.to_string()),
+            ]
+            .into(),
+            ..case
+        };
+        assert!(Spelled::scan(&case).contains((1, 1, 2)), "{formula}");
+        assert!(!Spelled::scan(&case).contains((1, 2, 4)), "{formula}");
+        assert!(!Spelled::scan(&case).contains((7, 1, 2)), "{formula}");
+    }
+    let quiet = book(
+        &[(1, 1, 2, "HOLD"), (1, 5, 5, "=\"B1\"&LOG10(100)+2026")],
+        &[],
+    );
+    assert!(!Spelled::scan(&quiet).contains((1, 1, 2)));
 }

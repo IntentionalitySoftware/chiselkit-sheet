@@ -5,7 +5,7 @@
 //! inputs, IronCalc's stored formulas (whose per-sheet shared-formula index is
 //! IronCalc's own copy-translation identity) and the immutable schema names.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use engine_base::expressions::lexer::{Lexer, LexerMode};
@@ -19,6 +19,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::lineage;
 use crate::{CellValue, Edit, MutationDiff, RowDelta, Workbook};
 
 /// One labelled cell: `[label,sheet_id,row,col]`.
@@ -423,11 +424,103 @@ fn refers(formula: &str) -> bool {
         )
 }
 
+/// The cells some formula of the committed workbook reads or could read
+/// without an edit to that formula, by tab index.
+#[derive(Default)]
+struct Readers {
+    /// A dynamic reference has no enumerable destination: any cell.
+    anywhere: bool,
+    /// Sheets holding a `#SPILL!` formula, which the content of any cell in
+    /// its way keeps blocked: all of their cells.
+    blocked: BTreeSet<u32>,
+    /// Cells mentioned singly, and the current or possible destinations of
+    /// dynamic references.
+    cells: HashSet<(u32, i32, i32)>,
+    /// Mentioned ranges, by sheet.
+    ranges: HashMap<u32, Vec<lineage::Rect>>,
+}
+
+impl Readers {
+    /// Every formula's static mentions (each reference, range and name it
+    /// spells on any branch, names expanded, as the M3 integrity audit
+    /// reads them), plus, for a formula that can read beyond its own syntax
+    /// (`INDIRECT`, `OFFSET`, a computed range endpoint), the cells the M3
+    /// lineage graph says it reads or may read in the committed state. A
+    /// formula whose spilled values are read is read itself.
+    fn new(book: &Workbook) -> Self {
+        let mut out = Readers::default();
+        let mut dynamic = Vec::new();
+        for (key, mentions) in lineage::static_mentions(&book.model) {
+            for rect in mentions.areas {
+                if (rect.r1, rect.c1) == (rect.r2, rect.c2) {
+                    out.cells.insert((rect.sheet, rect.r1, rect.c1));
+                } else {
+                    out.ranges.entry(rect.sheet).or_default().push(rect);
+                }
+            }
+            if mentions.dynamic {
+                dynamic.push(key);
+            }
+            if book.cell_value(key.0, key.1, key.2) == Ok(CellValue::Error("#SPILL!".into())) {
+                out.blocked.insert(key.0);
+            }
+        }
+        for ranges in out.ranges.values_mut() {
+            ranges.sort_unstable();
+            ranges.dedup();
+        }
+        if !dynamic.is_empty() {
+            let Ok(graph) = book.graph() else {
+                out.anywhere = true;
+                return out;
+            };
+            for key in dynamic {
+                let Some(v) = graph.vertex(key) else {
+                    out.anywhere = true;
+                    continue;
+                };
+                out.anywhere |= graph.wild[v];
+                for w in graph.successors(v).iter().chain(graph.possible(v)) {
+                    let (sheet_id, row, col) = graph.nodes[*w as usize].cell;
+                    match book.index(sheet_id) {
+                        Some(sheet) => drop(out.cells.insert((sheet, row, col))),
+                        None => out.anywhere = true,
+                    }
+                }
+            }
+        }
+        // Reading a spilled value reads the formula that spills it.
+        for (sheet, ws) in book.model.workbook.worksheets.iter().enumerate() {
+            let sheet = sheet as u32;
+            for (row, col, cell) in ws.sheet_data.cells() {
+                if let Cell::SpillCell { a, .. } = &*cell {
+                    if out.reads(sheet, row, col) {
+                        out.cells.insert((sheet, a.0, a.1));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn reads(&self, sheet: u32, row: i32, col: i32) -> bool {
+        self.anywhere
+            || self.blocked.contains(&sheet)
+            || self.cells.contains(&(sheet, row, col))
+            || self.ranges.get(&sheet).is_some_and(|ranges| {
+                ranges
+                    .iter()
+                    .any(|r| r.r1 <= row && row <= r.r2 && r.c1 <= col && col <= r.c2)
+            })
+    }
+}
+
 pub(crate) struct Scan<'a> {
     book: &'a Workbook,
     sheets: Vec<Sheet<'a>>,
     /// The cells, by tab index, that a schema name denotes individually.
     named: BTreeSet<(usize, i32, i32)>,
+    readers: Readers,
 }
 
 impl<'a> Scan<'a> {
@@ -477,7 +570,28 @@ impl<'a> Scan<'a> {
             book,
             sheets,
             named,
+            readers: Readers::new(book),
         }
+    }
+
+    /// Whether no formula reads the cell: editing or clearing it moves no
+    /// other cell of the committed workbook. Only such a cell may go without
+    /// a read route, see [`Scan::fallback`].
+    fn unread(&self, index: usize, (row, col): (i32, i32)) -> bool {
+        !self.readers.reads(index as u32, row, col)
+    }
+
+    /// Whether `(r, c)` is caption text: authored literal text that no
+    /// formula reads, with no occupied cell directly left or right of it. A
+    /// label beside its value (`Status | HOLD`) is a labelled line, not a
+    /// caption, and so is any text a formula reads.
+    fn captions(&self, index: usize, (r, c): (i32, i32)) -> bool {
+        let sheet = &self.sheets[index];
+        sheet.kind((r, c)) == Some(Kind::Literal)
+            && self.is_text(index, (r, c))
+            && !sheet.cells.contains_key(&(r, c - 1))
+            && !sheet.cells.contains_key(&(r, c + 1))
+            && self.unread(index, (r, c))
     }
 
     fn is_text(&self, sheet: usize, (row, col): (i32, i32)) -> bool {
@@ -515,6 +629,8 @@ impl<'a> Scan<'a> {
     /// first row below any captions: a caption row is authored text sparser
     /// than the all-text row under it. Two or more captions above one field
     /// row title side-by-side tables; each owns the columns up to the next.
+    /// A row above the field row that is not all captions (see
+    /// [`Scan::captions`]) is a labelled line of its own.
     fn split(&self, index: usize, region: BTreeSet<(i32, i32)>) -> Vec<Block> {
         let sheet = &self.sheets[index];
         let Some(block) = Block::new(region, None) else {
@@ -613,14 +729,15 @@ impl<'a> Scan<'a> {
             .collect();
         // Lines above the field row that are not all captions are labelled
         // results of their own.
+        let captions = |r: i32| block.row(r).all(|c| self.captions(index, (r, c)));
         let lines: BTreeSet<(i32, i32)> = block
             .cells
             .iter()
-            .filter(|(r, _)| *r < h && !text(*r, true))
+            .filter(|(r, _)| *r < h && !captions(*r))
             .copied()
             .collect();
         let mut out: Vec<Block> = Block::new(lines, None).into_iter().collect();
-        let mut starts: Vec<i32> = if h > block.top && text(h - 1, true) {
+        let mut starts: Vec<i32> = if h > block.top && captions(h - 1) {
             block.row(h - 1).collect()
         } else {
             Vec::new()
@@ -832,12 +949,15 @@ impl<'a> Scan<'a> {
 
     /// Read routes for the fields of one sheet that no table, parameter or
     /// KPI locates, so that no layout rule can lose a field. Every authored
-    /// cell is a field, except in a group of touching cells that is a single
-    /// cell (a title or note) or holds no literal text (an unlabelled
-    /// computation has no authored label to be found under), and except a
-    /// caption: text in the all-text rows directly above a table's field row
-    /// and within its columns, each such row sparser than the next (the
-    /// locked catalogues give captions no route). A field has a
+    /// cell is a field unless no formula reads it ([`Scan::unread`]) and it
+    /// is one of three things the locked catalogues give no route: a lone
+    /// literal text with no touching cell (a title or note); a formula in a
+    /// group of touching cells that holds no literal text (an unlabelled
+    /// result has no authored label to be found under); or a caption
+    /// ([`Scan::captions`]) in the all-caption rows directly above a table's
+    /// field row and within its columns, each such row sparser than the
+    /// next. So a cell without a route is inert by construction: whatever it
+    /// is changed to, no other cell moves. A field has a
     /// route at its own address when it is a `p` or `k` cell, lies in a `t`
     /// column whose header is unique in its table (header row included; a
     /// blank corner over row keys counts), or is literal text that labels the
@@ -897,27 +1017,32 @@ impl<'a> Scan<'a> {
             .collect();
         let mut fields: BTreeSet<(i32, i32)> = BTreeSet::new();
         for region in regions(sheet) {
-            if region.len() < 2 || !region.iter().any(|&at| text(at)) {
-                continue;
-            }
+            let labelled = region.iter().any(|&at| text(at));
             let row = |r: i32| region.range((r, i32::MIN)..=(r, i32::MAX));
-            // A caption: authored text in all-text rows above a table's
-            // field row, each row sparser than the one below it.
             let caption = |(r, c): (i32, i32)| {
                 heads.iter().any(|&(h, left, right)| {
                     h > r
                         && (left..=right).contains(&c)
                         && row(h).next().is_some()
                         && (r..h).all(|k| {
-                            row(k).all(|&at| text(at)) && row(k).count() < row(k + 1).count()
+                            row(k).all(|&at| self.captions(index, at))
+                                && row(k).count() < row(k + 1).count()
                         })
                 })
+            };
+            let exempt = |at: (i32, i32)| {
+                let shape = if sheet.is_formula(at) {
+                    !labelled
+                } else {
+                    text(at) && (region.len() == 1 || caption(at))
+                };
+                shape && self.unread(index, at)
             };
             fields.extend(
                 region
                     .iter()
                     .filter(|&&at| sheet.raw(at).is_some_and(|raw| !raw.is_empty()))
-                    .filter(|&&at| !caption(at)),
+                    .filter(|&&at| !exempt(at)),
             );
         }
         let mut lost: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
