@@ -205,3 +205,64 @@ Deep gate runs on the final engine tree:
 | CHIS-28 Mac seeds (M3 145479413141, M2 91885533062, proptest 190431935), fresh VM | exit 0, same lines | 0.200 / 0.422 ms (cap-table) | 10–23 / 19–40 ms | 1,385 s |
 | CHIS-28 Ubuntu seeds (M3 30481862991, M2 98275031317, proptest 9710136), fresh VM | exit 0, same lines | 0.082 / 0.141 ms (cap-table) | 6–13 / 13–31 ms | 1,012 s |
 | CI on chiselkit-sheet#3 at `8d3f6b3` | green | | | |
+
+### Red-team round 3 (CHIS-31) and static integrity (David, 2026-12-11, "Go static")
+
+`engine-base` is still unchanged (patch table above). There are no evaluator or recursion hooks. `check-m2-evaluator.py` passes. M2 hashes, diffs, journal and replay are unchanged. Two changes, each with its root cause.
+
+**`verify_integrity` is static** (`integrity.rs::StaticGraph`, `lineage.rs::static_mentions`). It no longer touches the probe graph, the scratch copy or committed values, except to check that orphan candidates are numbers. This supersedes the integrity paragraphs above.
+- Each stored formula's parse is walked once. It records every rectangle it mentions: every arm and argument, range interiors, whole rows and columns, union areas, and the geometric overlap for the space operator. `@` keeps its operand area, `A1#` mentions A1, and `INDIRECT`/`OFFSET` mention their arguments (OFFSET's base included) but never a computed destination.
+- Workbook names are expanded recursively. A name repeated on the expansion path is cut. LET bindings and LAMBDA parameters are lexically scoped and shadow workbook names. Named functions are followed into their stored body.
+- It also returns the statically known direct `SUM` rectangles: references, names, unions, overlaps, every reference-valued alternative of `IF`/`CHOOSE`, and LET aliases and results.
+- Cycles are the SCCs (more than one member, or a self-edge) over formula vertices. There is an edge to every formula inside a mentioned rectangle, found through a per-sheet row index. Orphans are the numeric literal groups on the rows bordering each distinct `SUM` rectangle that no mentioned rectangle covers.
+- There is no `certainty:"possible"` integrity flag any more. Previously, cycles, orphans and SUM boundaries came from the active-read graph, which the new contract rejects.
+
+**Probe fixes for `trace_cell` / `trace_cell_possible`** (`lineage.rs`, `probe.rs`), all still "IronCalc decides":
+1. **Formula identity.** Freezing turned formulas into literals, so upstream `cell_is_subtotal` no longer saw nested SUBTOTALs. The complete list of evaluation-time readers of formula identity or metadata in the pinned source is:
+   - `SUBTOTAL`: `cell_is_subtotal` and the syntactic skip of nested SUBTOTAL arguments;
+   - `ISFORMULA` and `FORMULATEXT`: `get_cell_formula` and `get_english_cell_formula`;
+   - the spill operator: `Worksheet::get_cell_spill` and the anchor `#CIRC!` check;
+   - `CELL` and `INFO`.
+
+   Found by grepping `functions/`, `evaluation.rs`, `model.rs` and `cast.rs` for `get_formula`, `get_cell_formula`, `parsed_formulas`, `Cell::*Formula` and `SpillCell`. There is no `AGGREGATE` upstream. How each is handled:
+   - A SUBTOTAL probe is unfaithful when any stored formula is a SUBTOTAL call. SUBTOTAL reads also skip nested SUBTOTAL calls and SUBTOTAL-formula cells, as upstream does.
+   - ISFORMULA, FORMULATEXT, CELL and INFO stay unfaithful.
+2. **Unsettled addresses.** An `INDIRECT`/`OFFSET` whose arguments cannot be translated, such as a volatile selector, is now probed once per variant. Each untranslatable selector becomes each value it can return, and a nested reference becomes each of its candidates. Variants are taken only under operators and other enumerated selectors, so a dropped error variant can only drop destinations, and there are at most 64.
+   - IronCalc resolves every variant. All the rectangles are possible reads (`Target::Candidates`), and `trace_cell_possible` takes its closure over them.
+   - With no enumerable set, the vertex is marked `wild`, and `trace_cell_possible` declines with a diagnostic instead of returning a list that is not a wildcard.
+   - The old `Ref::Unknown` added no destination at all.
+3. **Orphans.** This was dropped from the probe work by the static ruling. A formula that mentions a cell vetoes the orphan, on any branch.
+4. **Syntax-preserving translation.**
+   - `ISREF` (upstream `gives_reference`) is answered from its argument's node kind. An argument it never evaluates is kept verbatim in the probe and has no reads. One it evaluates must translate unchanged, or the probe is unfaithful.
+   - A spill operator over a scalar formula is the one-cell source (`get_cell_spill`). Over a `#CIRC!` anchor it is unfaithful.
+   - An inlined name whose root is a reference, union, intersection or SUBTOTAL call is unfaithful.
+   - `IFS` over an array condition is unanswered instead of spilling on the scratch sheet.
+5. **INDIRECT conversion.** The text probe was `TYPE`-based, so `A1:A1` and a nested INDIRECT read as "". It is now `HYPERLINK(arg)`, the same stock `get_string` that INDIRECT applies: when it errors, the mode argument is never read.
+   - The sheet comes from `CELL("filename", x)`, IronCalc naming the reference's sheet; the probe's scratch sheet stands for the formula's own sheet. The lexer/coordinate cross-check is gone, so R1C1 and A1 text resolve exactly.
+   - Failure is detected with `ROWS(x)`, which reads no value; `TYPE` read a one-cell target's value.
+   - `PROBE_ROUNDS = 8` is replaced by rounds that run until no site waits. Each round answers every site whose nested sites are answered, so the bound is the deepest nesting plus one. A probe is removed from the scratch sheet once answered.
+6. **Implicit intersection.** This now mirrors upstream `implicit_intersection`: a one-cell range, else the formula's row first (the range must then be one column wide), else its column (it must then be one row high). A rejected intersection reads nothing.
+
+The scratch sheet ID is now the smallest ID no sheet has, found by checked counting, independent of the largest user ID. `Scratch::add` returns `None` instead of overflowing.
+
+**First-trace cost** (`scripts/m3-bench` max = the first trace after the commit, locked books, 4 vCPU cloud VM): A back-to-back A/B, run twice in alternation, at `M3_SEED=73`. Both builds use this gate; "before" is the `106c6ef` engine tree.
+
+| Build | Run | first trace per book (min–max) | dcf | worst per-book p99 |
+| --- | --- | --- | --- | --- |
+| before (`106c6ef` engine) | 1 / 2 | 9.29–28.60 / 9.26–31.15 ms | 28.60 / 31.15 ms | 0.253 / 0.139 ms |
+| after (`2f3a5d2`) | 1 / 2 | 9.35–19.56 / 9.02–19.69 ms | 19.56 / 19.69 ms | 0.162 / 0.122 ms |
+
+The first trace after a commit costs no more than before; on dcf it costs about 10 ms less. Answered probes are now removed from the scratch sheet, so each nesting round evaluates only new probes. Variant enumeration adds probes only where a site was unknown before.
+
+Deep runs, larger ledgers: first trace up to 26.8 ms on this VM, and 30.7–75.0 ms on the fresh subagent VMs while both ran concurrently.
+
+**Verification** at engine tree `2f3a5d2` (the final commit only adds this section):
+
+| Run (`M2_CASES=256 PROPTEST_CASES=4096 M3_DEEP=1`, both profiles) | Result | Worst p99 (locked / larger) | Wall |
+| --- | --- | --- | --- |
+| fresh seed 149144705805 (M2 = M3 seed), this VM | exit 0 | 0.175 / 0.279 ms (cap-table) | 1,583 s |
+| CHIS-31 Mac seeds (M3 1942906281961, M2 8745361501237, proptest 71527924), fresh VM | exit 0 | 0.335 / 0.842 ms (cap-table) | 1,711 s |
+| CHIS-31 Ubuntu seeds (M3 5931769301481, M2 4918261447771, proptest 1243931173), fresh VM | exit 0 | 0.124 / 0.518 ms (cap-table) | 2,419 s |
+| CI on chiselkit-sheet#3 at `2f3a5d2` | green (parity debug, parity release, verify) | | |
+
+Every run printed `M2 gate exit codes: debug=0 release=0 evaluator=0`, `M3 red team <p>: lineage=0 integrity=0 static=0`, `M3 round 2 <p>: selectors=0 templates=0 lazy=0` and `M3 round 3 <p>: context=0 metadata=0 isolation=0` for both profiles. The integrity campaign matched the original (`0/0/319/265/319/0/0`) and static (`0/0/411/331/411/0/0`) labels on all ten books.
