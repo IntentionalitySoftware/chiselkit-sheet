@@ -5,11 +5,11 @@ export LC_ALL=C
 profiles=(debug release)
 scope=all
 case ${1:-} in
-    --m5-only|--m5-oracle-only|--m4-only|--through-m3) scope=${1#--}; shift ;;
+    --m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3) scope=${1#--}; shift ;;
 esac
 if (( $# )); then
     if [[ $# != 2 || $1 != --profile || ! $2 =~ ^(debug|release)$ ]]; then
-        echo 'Usage: scripts/verify.sh [--m5-only|--m5-oracle-only|--m4-only|--through-m3] [--profile debug|release]' >&2
+        echo 'Usage: scripts/verify.sh [--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3] [--profile debug|release]' >&2
         exit 2
     fi
     profiles=("$2")
@@ -30,6 +30,13 @@ bash tests/boundaries.sh
 scripts/check-boundaries.sh
 
 export CARGO_TARGET_DIR="$PWD/target"
+if [[ $scope == m2-frames-only ]]; then
+    python3 scripts/check-m2-evaluator.py
+    for profile in "${profiles[@]}"; do
+        python3 scripts/check-m2-native-frames.py --profile "$profile"
+    done
+    exit 0
+fi
 if [[ $scope == m5-only ]]; then exec scripts/verify-m5.sh; fi
 if [[ $scope == m5-oracle-only ]]; then exec scripts/verify-m5.sh --oracle-only; fi
 run_m4() {
