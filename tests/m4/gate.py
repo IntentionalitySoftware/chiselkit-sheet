@@ -17,23 +17,31 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 ENV = {**os.environ, "CARGO_TARGET_DIR": str(TARGET)}
 CRATES = ROOT / "crates/diff-harness/m4"
+PROFILE = os.environ.get("M4_PROFILE", "release")
+if PROFILE not in ("debug", "release"):
+    raise ValueError("M4_PROFILE must be debug or release")
+PROFILE_ARGS = ["--release"] if PROFILE == "release" else []
 
 
 def build(role):
-    subprocess.run(["cargo", "build", "--release", "--manifest-path", CRATES / role / "Cargo.toml"],
+    subprocess.run(["cargo", "build", *PROFILE_ARGS, "--manifest-path", CRATES / role / "Cargo.toml"],
                    check=True, env=ENV)
-    return TARGET / "release" / ("m4-" + role)
+    return built_executable(role)
+
+
+def built_executable(role):
+    return (TARGET / PROFILE / ("m4-" + role)).resolve(strict=True)
 
 
 def count_tokens(transcript):
-    subprocess.run(["cargo", "test", "--release", "--locked", "--manifest-path",
+    subprocess.run(["cargo", "test", *PROFILE_ARGS, "--locked", "--manifest-path",
                     CRATES / "tokens/Cargo.toml", "--", "--nocapture"], check=True,
                    env={**ENV, "M4_TRANSCRIPT": str(transcript)})
 
 
 def prepare(root, seed, deep):
     subprocess.run([ROOT / "scripts/generate-m3-fixtures.py", "--check"], check=True)
-    subprocess.run(["cargo", "test", "--release", "--manifest-path", CRATES / "oracle/Cargo.toml"],
+    subprocess.run(["cargo", "test", *PROFILE_ARGS, "--manifest-path", CRATES / "oracle/Cargo.toml"],
                    check=True, env=ENV)
     oracle = build("oracle")
     ids = []
@@ -137,7 +145,7 @@ def main():
     parser.add_argument("--oracle-only", action="store_true")
     args = parser.parse_args()
     seed = int(os.environ.get("M4_SEED", secrets.randbits(62)))
-    print(f"M4 seed: {seed}", flush=True)
+    print(f"M4 seed: {seed} ({PROFILE})", flush=True)
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
         ids = prepare(root, seed, os.environ.get("M4_DEEP") == "1")
