@@ -132,7 +132,8 @@ fn cell_reference(text: &str) -> Option<(i32, i32)> {
 }
 
 /// Parses `Sheet!$A$1` or `'Sheet name'!$A$1:$B$2`; anything else
-/// (a constant, a formula, a union, a whole row or column) is not an area.
+/// (a constant, a formula, a union) is not an area. Whole columns and rows
+/// span the sheet.
 pub(crate) fn parse_area(expression: &str) -> Option<Area> {
     let text = expression.trim();
     let text = text.strip_prefix('=').unwrap_or(text);
@@ -153,8 +154,26 @@ pub(crate) fn parse_area(expression: &str) -> Option<Area> {
         Some((a, b)) => (a, b),
         None => (area, area),
     };
-    let (r1, c1) = cell_reference(start)?;
-    let (r2, c2) = cell_reference(end)?;
+    let bare = |t: &str| t.strip_prefix('$').unwrap_or(t).to_string();
+    let (start, end) = (bare(start), bare(end));
+    let whole = |f: fn(&u8) -> bool| {
+        area.contains(':')
+            && [&start, &end]
+                .iter()
+                .all(|t| !t.is_empty() && t.as_bytes().iter().all(f))
+    };
+    let ((r1, c1), (r2, c2)) = if whole(u8::is_ascii_alphabetic) {
+        let (c1, c2) = (column_number(&start)?, column_number(&end)?);
+        ((1, c1), (crate::LAST_ROW, c2))
+    } else if whole(u8::is_ascii_digit) {
+        let row = |t: &str| {
+            let r: i32 = t.parse().ok().filter(|_| !t.starts_with('0'))?;
+            (1..=crate::LAST_ROW).contains(&r).then_some(r)
+        };
+        ((row(&start)?, 1), (row(&end)?, crate::LAST_COLUMN))
+    } else {
+        (cell_reference(&start)?, cell_reference(&end)?)
+    };
     Some(Area {
         sheet,
         top: r1.min(r2),
@@ -776,8 +795,14 @@ impl Workbook {
             (Some("n"), 2) => {
                 let name = key[1].as_str().ok_or("expected [\"n\",name]")?;
                 let (sheet, area) = self.named_area(name)?;
-                let writable = (area.top..=area.bottom)
-                    .all(|r| (area.left..=area.right).all(|c| !self.stores_formula((sheet, r, c))));
+                let writable = !self
+                    .occupied()
+                    .filter(|&(s, r, c)| {
+                        s == sheet
+                            && (area.top..=area.bottom).contains(&r)
+                            && (area.left..=area.right).contains(&c)
+                    })
+                    .any(|key| self.stores_formula(key));
                 let canonical = self
                     .names
                     .iter()
@@ -1145,11 +1170,20 @@ mod tests {
             parse_area("='My ''x'''!B7:$A$6"),
             Some(area(6, 1, 7, 2, "My 'x'"))
         );
+        assert_eq!(
+            parse_area("D!$B:$C"),
+            Some(area(1, 2, crate::LAST_ROW, 3, "D"))
+        );
+        assert_eq!(
+            parse_area("D!4:$5"),
+            Some(area(4, 1, 5, crate::LAST_COLUMN, "D"))
+        );
         for bad in [
             "B4",
             "Drivers!B",
             "Drivers!B0",
-            "Drivers!4:5",
+            "D!0:5",
+            "D!B:5",
             "0.5",
             "Drivers!A1,Drivers!B2",
             "S!A1:B",
