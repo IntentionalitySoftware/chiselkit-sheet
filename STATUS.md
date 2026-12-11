@@ -447,3 +447,39 @@ The first build had the tokenizer linked into the WASM (9,966,578 B raw, 2,344,6
 | `M6_DEEP=1 M6_SEED=8675309 scripts/verify.sh --m6-only` | exit 0 (10 oracle stages per model) |
 | `M6_DEEP=1 M6_SEED=8402455938417844 scripts/verify.sh --m6-only` (fresh) | exit 0 (tokenizer-linked WASM build) |
 | `cargo test -p engine-facade` | 4/4 |
+
+## Milestone 7
+
+Exactly-once writes are opt-in, per retained workbook. Put a positive integer
+from 1 through 9007199254740991 in `tools/call.params._meta["chiselkit.dev/requestId"]`.
+Keep that ID when retrying the same operation, even if the JSON-RPC exchange
+ID changes. Use a new key for a new operation. Without a key every successful
+write still allocates a transaction. The mutating tools’ `inputSchema.description`
+and `engine-facade-cli stdio --help` explain the wire convention.
+
+The Durable Object looks up the receipt before sampling edit inputs. A new
+write stores the original MCP `result` bytes and tx in SQLite in the same
+`transactionSync` as the delta and optional digest. A hit returns those bytes
+under the caller's current exchange ID. No JS message parsing, new WASM
+entrypoints, or evaluator changes. On storage failure the object drops its
+speculative workbook and replays the committed journal before serving again.
+
+On stdio, `--journal` retains the receipt in the same newline-terminated
+record as its delta. The host exclusively locks the file, syncs before
+acknowledging, and rebuilds its receipt index on restart. Without `--journal`
+the index lives only for the current process. Neither host expires keys.
+Any future compaction must retain the receipt index and its original bytes.
+
+`HOST.m7_trace=true` (Worker) or `M7_TRACE=1` (stdio) emits protocol actions
+with only the logical ID and tx. The M7 gate checks these traces against the
+bounded receipt model, compares raw replies after a restart and intervening
+edit, races duplicate and distinct DO writes, and recovers committed SQLite
+WAL prefixes. This checks local host behavior, not Cloudflare replication or
+successful delivery of every response.
+
+Local Linux verification: `scripts/verify.sh --m7-only` reported
+`model=0 controls=0 candidate=0`. Both 16-observation traces conformed. Each
+host returned the original 374 result bytes after an intervening edit and
+restart. Concurrent duplicate DO writes produced just load tx 1 and write
+tx 2; distinct writes produced txs 1–3. The M6 raw transport differential
+matched on all 113 messages and all 37 journal rows.
