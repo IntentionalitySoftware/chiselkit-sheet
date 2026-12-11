@@ -28,7 +28,8 @@ def output(*args, **kwargs):
     return cmd(*args, stdout=subprocess.PIPE, text=True, **kwargs).stdout
 
 
-def oracle():
+def oracle(profile="release"):
+    assert profile in ("debug", "release")
     cmd("bash", "scripts/check-oracle-types.sh", "oracle")
     expected = {}
     for line in (ROOT / "scripts/oracle.sha256").read_text().splitlines():
@@ -38,12 +39,13 @@ def oracle():
               for p in (ROOT / "oracle").rglob("*") if p.is_file()}
     assert actual == expected, "pristine upstream manifest mismatch"
     target = BUILD / "oracle-build"
-    cmd("cargo", "build", "--quiet", "--locked", "--release", "--target", TARGET,
-        "--manifest-path", HERE / "oracle/Cargo.toml", "--target-dir", target)
+    cmd("cargo", "build", "--quiet", "--locked", *(["--release"] if profile == "release" else []),
+        "--target", TARGET, "--manifest-path", HERE / "oracle/Cargo.toml", "--target-dir", target,
+        env={**os.environ, "CARGO_PROFILE_DEV_DEBUG": "0"} if profile == "debug" else None)
     assert output("wasm-bindgen", "--version").strip() == "wasm-bindgen 0.2.129"
-    glue = BUILD / "oracle-js"
+    glue = BUILD / ("oracle-js" if profile == "release" else "oracle-debug-js")
     cmd("wasm-bindgen", "--target", "web", "--out-dir", glue,
-        target / TARGET / "release/m5_upstream_wasm.wasm")
+        target / TARGET / profile / "m5_upstream_wasm.wasm")
     (glue / "package.json").write_text('{"type":"module"}\n')
     return glue / "m5_upstream_wasm.js"
 
