@@ -12,7 +12,7 @@ import secrets
 import subprocess
 from tempfile import TemporaryDirectory
 
-from gate import build, count_tokens, session
+from gate import build, built_executable, count_tokens, session
 from red_detection_books import FAMILIES, make
 from referee import check, compact_diff, parse, wire
 
@@ -145,7 +145,8 @@ def compare(case, family, b, batches, snaps, candidate, actual):
 
 
 def run(args, root):
-    oracle = build("oracle")
+    executable = built_executable if args.already_built else build
+    oracle = executable("oracle")
     cases = []
     with (root/"reference").open("w", encoding="utf-8") as refs:
         for seed in range(args.seed, args.seed+args.variants):
@@ -161,7 +162,7 @@ def run(args, root):
     print(f"Reference: {len(cases)} error-free oracle books and feasible wires", flush=True)
     if args.oracle_only:
         return 0
-    candidate = build("candidate")
+    candidate = executable("candidate")
     failed = 0
     with (root/"candidate").open("w", encoding="utf-8") as actual:
         for case, family, seed, snaps in cases:
@@ -185,6 +186,8 @@ if __name__ == "__main__":
     parser.add_argument("--variants", type=int, default=1)
     parser.add_argument("--family", choices=FAMILIES, action="append")
     parser.add_argument("--oracle-only", action="store_true")
+    parser.add_argument("--already-built", action="store_true",
+                        help="reuse the binaries just built by the M4 gate in this profile")
     parser.add_argument("--small", action="store_true",
                         help="omit the unrelated historical ledger for a short reproducer")
     args = parser.parse_args()

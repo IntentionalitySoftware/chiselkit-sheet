@@ -26,7 +26,11 @@ PROFILE_ARGS = ["--release"] if PROFILE == "release" else []
 def build(role):
     subprocess.run(["cargo", "build", *PROFILE_ARGS, "--manifest-path", CRATES / role / "Cargo.toml"],
                    check=True, env=ENV)
-    return TARGET / PROFILE / ("m4-" + role)
+    return built_executable(role)
+
+
+def built_executable(role):
+    return (TARGET / PROFILE / ("m4-" + role)).resolve(strict=True)
 
 
 def count_tokens(transcript):

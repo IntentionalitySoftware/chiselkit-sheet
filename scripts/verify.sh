@@ -36,8 +36,8 @@ run_m4() {
         python3 -B tests/m4/gate.py || return 1
     local spills=0 detection=0 patches=0
     local profile=${M4_PROFILE:-release}
-    python3 -B tests/m4/red_spill_diff.py || spills=$?
-    python3 -B tests/m4/red_detection.py --seed "$M4_SEED" || detection=$?
+    python3 -B tests/m4/red_spill_diff.py --already-built || spills=$?
+    python3 -B tests/m4/red_detection.py --already-built --seed "$M4_SEED" || detection=$?
     cargo test --profile "${profile/debug/dev}" --manifest-path crates/diff-harness/m4/candidate/Cargo.toml \
         --test red_patches || patches=$?
     echo "M4 red team $profile: spill-diff=$spills detection=$detection patches=$patches"
