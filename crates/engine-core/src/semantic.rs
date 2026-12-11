@@ -46,6 +46,15 @@ pub(crate) struct Table {
     pub headers: Vec<String>,
 }
 
+impl Table {
+    /// Whether `(row, col)` is a data cell of the table: below its field row,
+    /// at most its last data row, and under one of its fields.
+    fn encloses(&self, row: i32, col: i32) -> bool {
+        (self.header_row + 1..=self.last_row).contains(&row)
+            && (self.first_col..self.first_col + self.headers.len() as i32).contains(&col)
+    }
+}
+
 impl Serialize for Table {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         (
@@ -330,10 +339,57 @@ impl Block {
     }
 }
 
-/// Whether a row label names a statement line in words, rather than
-/// identifying a record by a number or a code.
-fn names_a_line(label: &str) -> bool {
-    !label.trim().is_empty() && !label.bytes().any(|b| b.is_ascii_digit())
+/// A line label with its digits erased. Statement lines are told apart by
+/// their words; labels that differ only in their numbers, or not at all, are
+/// numbered or repeated records. An all-digit label names no line.
+fn skeleton(label: &str) -> Option<String> {
+    let words: String = label.chars().filter(|c| !c.is_ascii_digit()).collect();
+    let words = words.trim();
+    words
+        .chars()
+        .any(char::is_alphabetic)
+        .then(|| words.to_string())
+}
+
+/// The most cell-by-cell handles one statement may contribute. At about a dozen
+/// tokens per handle, more could never fit the contract's 1,500-token budget,
+/// so a larger block is a ledger, addressed in full through `t` and `f`.
+const STATEMENT_HANDLES: usize = 120;
+
+/// Whether `formula` reads cells of row `row` only, and at least one: every
+/// reference is an unqualified cell or range of that row, and it names no
+/// workbook name, table or other sheet. A constant formula reads no title.
+fn reads_only_row(formula: &str, row: i32) -> bool {
+    let (Ok(locale), Ok(language)) = (get_locale(crate::LOCALE), get_language("en")) else {
+        return false;
+    };
+    let body = formula.strip_prefix('=').unwrap_or(formula);
+    let mut lexer = Lexer::new(body, LexerMode::A1, locale, language);
+    let mut tokens = Vec::new();
+    loop {
+        match lexer.next_token() {
+            TokenType::EOF => break,
+            token => tokens.push(token),
+        }
+        if tokens.len() > 256 {
+            return false;
+        }
+    }
+    let reads = tokens
+        .iter()
+        .any(|token| matches!(token, TokenType::Reference { .. } | TokenType::Range { .. }));
+    reads
+        && tokens.iter().enumerate().all(|(i, token)| match token {
+            TokenType::Reference { sheet, row: r, .. } => sheet.is_none() && *r == row,
+            TokenType::Range { sheet, left, right } => {
+                sheet.is_none() && left.row == row && right.row == row
+            }
+            TokenType::Ident(_) => tokens.get(i + 1) == Some(&TokenType::LeftParenthesis),
+            TokenType::QualifiedIdent { .. }
+            | TokenType::StructuredReference { .. }
+            | TokenType::Illegal(_) => false,
+            _ => true,
+        })
 }
 
 pub(crate) struct Scan<'a> {
@@ -387,11 +443,20 @@ impl<'a> Scan<'a> {
         )
     }
 
-    /// A cell that can title a column: a literal, or a formula computing text.
+    /// A cell that can title a column: a literal, a formula computing text,
+    /// or a computed tick (`=K3+1`) that reads only titles of its own row and
+    /// stands over authored values rather than over more formulas.
     fn titles(&self, index: usize, at: (i32, i32)) -> bool {
-        match self.sheets[index].kind(at) {
+        let sheet = &self.sheets[index];
+        match sheet.kind(at) {
             Some(Kind::Literal) => true,
-            Some(Kind::Formula(..)) => self.is_text(index, at),
+            Some(Kind::Formula(..)) => {
+                self.is_text(index, at)
+                    || (!matches!(
+                        sheet.kind((at.0 + 1, at.1)),
+                        Some(Kind::Formula(..) | Kind::Spill)
+                    ) && sheet.raw(at).is_some_and(|f| reads_only_row(f, at.0)))
+            }
             _ => false,
         }
     }
@@ -427,6 +492,23 @@ impl<'a> Scan<'a> {
             && fields.len() >= 2
             && fields.iter().all(|&c| self.titles(index, (h, c)))
             && (fields[0] != block.left || fields.iter().any(|&c| self.is_text(index, (h, c))));
+        // Fail-safe: a block too large to list as a panel, cell by cell,
+        // whose first row is authored (literals and formulas, some text) is
+        // read as a table under that row, so every record stays addressable
+        // through `t` even when a title is not recognized.
+        let panel = block
+            .cells
+            .iter()
+            .filter(|&&(r, c)| c > block.left && sheet.kind((r, block.left)) == Some(Kind::Literal))
+            .count();
+        let header = header
+            || (h < block.bottom
+                && fields.len() >= 2
+                && panel > STATEMENT_HANDLES
+                && fields.iter().all(|&c| sheet.raw((h, c)).is_some())
+                && fields.iter().any(|&c| {
+                    sheet.kind((h, c)) == Some(Kind::Literal) && self.is_text(index, (h, c))
+                }));
         if !header {
             return vec![block];
         }
@@ -476,10 +558,19 @@ impl<'a> Scan<'a> {
             .collect();
         blocks.sort_by_key(|b| (b.top, b.left));
         // Blank rows inside a table do not end it: a header-less group below,
-        // in its label column and within its span, continues it.
+        // in its label column and within its span, continues it when it is
+        // record-shaped, holding a value under a field beside the label
+        // column. A note or caption below a table is not a record, and every
+        // data offset must resolve inside the records themselves.
+        let record = |block: &Block| {
+            block
+                .cells
+                .iter()
+                .any(|&(r, c)| c > block.left && !self.is_text(index, (r, c)))
+        };
         let mut merged: Vec<Block> = Vec::new();
         for block in blocks {
-            if block.header.is_none() {
+            if block.header.is_none() && record(&block) {
                 if let Some(table) = merged.iter_mut().find(|t| {
                     t.header.is_some()
                         && t.left == block.left
@@ -537,8 +628,11 @@ impl<'a> Scan<'a> {
                 .collect();
             // A statement's lines are named in words and some of its values are
             // calculated; each cell is then addressable by its line and column
-            // titles. Records keyed by identifiers, numbers or spilled series
-            // are a ledger, addressed through `t` alone.
+            // titles. Lines must stay distinct with their digits erased:
+            // repeated or numbered labels, identifiers, numbers and spilled
+            // series key records of a ledger. A ledger, or any block whose
+            // per-cell handles could not fit a catalogue, is addressed in
+            // full through `t` and its templates, so no cell is lost.
             let line = |r: i32| {
                 let at = (r, block.left);
                 (block.cells.contains(&at)
@@ -546,14 +640,24 @@ impl<'a> Scan<'a> {
                     && self.is_text(index, at))
                 .then(|| sheet.raw(at))
                 .flatten()
-                .filter(|label| names_a_line(label))
+                .filter(|label| skeleton(label).is_some())
             };
             let body: Vec<i32> = block.rows().into_iter().filter(|r| *r > h).collect();
+            let mut words = BTreeSet::new();
             let statement = block
                 .cells
                 .iter()
                 .any(|&(r, c)| r > h && sheet.is_formula((r, c)))
-                && body.iter().all(|&r| line(r).is_some());
+                && body.iter().all(|&r| {
+                    line(r)
+                        .and_then(skeleton)
+                        .is_some_and(|word| words.insert(word))
+                })
+                && body
+                    .iter()
+                    .map(|&r| block.row(r).filter(|c| *c > block.left).count())
+                    .sum::<usize>()
+                    <= STATEMENT_HANDLES;
             if statement {
                 for &r in &body {
                     let Some(row_label) = line(r) else { continue };
@@ -675,15 +779,19 @@ fn greedy(cells: &BTreeSet<(i32, i32)>) -> Vec<Rect> {
 }
 
 /// A disjoint tiling of one copy class by rectangles. A singleton is not a
-/// template, so the tiling with the fewest singletons wins: row runs, column
-/// runs, then the two greedy sweeps, in that order of preference.
+/// template and would leave its formula undescribed, so completeness comes
+/// first: the tiling with the fewest singletons wins, then the one with the
+/// fewest rectangles. Row runs, column runs and the two greedy sweeps are
+/// tried in that order of preference; when each strands a cell, a maximum
+/// matching of adjacent cells (merged back into larger rectangles) covers
+/// every cell that any pairing of neighbours can cover.
 fn tile(cells: &BTreeSet<(i32, i32)>) -> Vec<Rect> {
     let transposed: BTreeSet<(i32, i32)> = cells.iter().map(|&(r, c)| (c, r)).collect();
     let back = |rects: Vec<Rect>| -> Vec<Rect> {
         rects.into_iter().map(|(t, l, b, r)| (l, t, r, b)).collect()
     };
     let singles = |rects: &Vec<Rect>| rects.iter().filter(|(t, l, b, r)| (t, l) == (b, r)).count();
-    [
+    let best = [
         stacked_runs(cells),
         back(stacked_runs(&transposed)),
         greedy(cells),
@@ -693,7 +801,126 @@ fn tile(cells: &BTreeSet<(i32, i32)>) -> Vec<Rect> {
     .enumerate()
     .min_by_key(|(i, rects)| (singles(rects), *i))
     .map(|(_, rects)| rects)
-    .unwrap_or_default()
+    .unwrap_or_default();
+    if singles(&best) == 0 {
+        return best;
+    }
+    let paired = coalesce(dominoes(cells));
+    if (singles(&paired), paired.len()) < (singles(&best), best.len()) {
+        paired
+    } else {
+        best
+    }
+}
+
+/// A maximum matching of 4-adjacent cells (the grid is bipartite by the parity
+/// of row + column), as dominoes, with any unmatched cell as a singleton.
+fn dominoes(cells: &BTreeSet<(i32, i32)>) -> Vec<Rect> {
+    let mut mate: BTreeMap<(i32, i32), (i32, i32)> = BTreeMap::new();
+    let near = |(r, c): (i32, i32)| {
+        [(r - 1, c), (r, c - 1), (r, c + 1), (r + 1, c)]
+            .into_iter()
+            .filter(|n| cells.contains(n))
+    };
+    let even: Vec<(i32, i32)> = cells
+        .iter()
+        .copied()
+        .filter(|(r, c)| (r + c).rem_euclid(2) == 0)
+        .collect();
+    for &start in &even {
+        if mate.contains_key(&start) {
+            continue;
+        }
+        // Breadth-first search for an augmenting path from `start`.
+        let mut parent: BTreeMap<(i32, i32), (i32, i32)> = BTreeMap::new();
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut end = None;
+        'search: while let Some(at) = queue.pop_front() {
+            for odd in near(at) {
+                if parent.contains_key(&odd) {
+                    continue;
+                }
+                parent.insert(odd, at);
+                match mate.get(&odd) {
+                    None => {
+                        end = Some(odd);
+                        break 'search;
+                    }
+                    Some(&next) => queue.push_back(next),
+                }
+            }
+        }
+        let Some(mut odd) = end else { continue };
+        loop {
+            let even = parent[&odd];
+            let previous = mate.get(&even).copied();
+            mate.insert(odd, even);
+            mate.insert(even, odd);
+            match previous {
+                Some(p) if even != start => odd = p,
+                _ => break,
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for &cell in cells {
+        match mate.get(&cell) {
+            Some(&other) if other < cell => {}
+            Some(&other) => out.push((cell.0, cell.1, other.0, other.1)),
+            None => out.push((cell.0, cell.1, cell.0, cell.1)),
+        }
+    }
+    out
+}
+
+/// Repeatedly joins two rectangles of a disjoint tiling whose union is one
+/// rectangle, so a matching over a large block keeps few templates.
+fn coalesce(mut rects: Vec<Rect>) -> Vec<Rect> {
+    loop {
+        let before = rects.len();
+        for vertical in [true, false] {
+            // A rectangle by its leading edge, and the leading edge of the one
+            // that would continue it below (or to the right).
+            let key = |&(t, l, b, r): &Rect| if vertical { (t, l, r) } else { (l, t, b) };
+            let next = |&(t, l, b, r): &Rect| {
+                if vertical {
+                    (b + 1, l, r)
+                } else {
+                    (r + 1, t, b)
+                }
+            };
+            let mut by_start: BTreeMap<(i32, i32, i32), usize> =
+                rects.iter().enumerate().map(|(i, x)| (key(x), i)).collect();
+            let mut gone = vec![false; rects.len()];
+            for i in 0..rects.len() {
+                if gone[i] {
+                    continue;
+                }
+                loop {
+                    let x = rects[i];
+                    let want = next(&x);
+                    let Some(&j) = by_start.get(&want) else { break };
+                    if j == i || gone[j] {
+                        break;
+                    }
+                    let y = rects[j];
+                    rects[i] = (x.0, x.1, x.2.max(y.2), x.3.max(y.3));
+                    gone[j] = true;
+                    by_start.remove(&want);
+                }
+            }
+            rects = rects
+                .into_iter()
+                .zip(gone)
+                .filter(|(_, g)| !g)
+                .map(|(x, _)| x)
+                .collect();
+        }
+        if rects.len() == before {
+            rects.sort();
+            return rects;
+        }
+    }
 }
 fn column_letters(mut col: i32) -> String {
     let mut out = Vec::new();
@@ -717,14 +944,28 @@ impl Workbook {
     }
 
     /// The schema name `name`, matched as IronCalc matches names (upper case):
-    /// `(canonical spelling, area)` when it denotes one rectangle.
+    /// `(canonical spelling, area)` when it denotes one rectangle. The area is
+    /// read from the formula IronCalc installed for the name (it normalizes
+    /// `(North!$B2)` to `North!$B2`), so the binding is the rectangle every
+    /// caller of the name actually reads.
     fn named_area(&self, name: &str) -> Result<(String, Area), String> {
         let upper = name.to_uppercase();
         let mut found = self.names.iter().filter(|(n, _)| n.to_uppercase() == upper);
-        let (Some((canonical, expression)), None) = (found.next(), found.next()) else {
+        let (Some((canonical, _)), None) = (found.next(), found.next()) else {
             return Err(format!("no unique workbook name '{name}'"));
         };
-        let area = name_area(expression, &self.tab_names()).ok_or_else(|| {
+        let mut installed = self
+            .model
+            .workbook
+            .defined_names
+            .iter()
+            .filter(|d| d.sheet_id.is_none() && d.name.to_uppercase() == upper);
+        let (Some(installed), None) = (installed.next(), installed.next()) else {
+            return Err(format!(
+                "the name '{canonical}' is not installed as one workbook name"
+            ));
+        };
+        let area = name_area(&installed.formula, &self.tab_names()).ok_or_else(|| {
             format!("the name '{canonical}' is not a single rectangular reference")
         })?;
         Ok((canonical.clone(), area))
@@ -911,16 +1152,14 @@ impl Workbook {
                     let (Some((c, _)), None) = (found.next(), found.next()) else {
                         return Err(fail("no unique column with that header"));
                     };
-                    let rows = (table.last_row - table.header_row) as u64;
-                    if offset >= rows {
-                        return Err(fail("row offset outside the table"));
+                    let row = i32::try_from(offset)
+                        .ok()
+                        .and_then(|o| table.header_row.checked_add(1)?.checked_add(o));
+                    let col = table.first_col + c as i32;
+                    match row {
+                        Some(row) if table.encloses(row, col) => (table.sheet_id, row, col, input),
+                        _ => return Err(fail("row offset outside the table's data rows")),
                     }
-                    (
-                        table.sheet_id,
-                        table.header_row + 1 + offset as i32,
-                        table.first_col + c as i32,
-                        input,
-                    )
                 }
                 ("n", 5) => {
                     let (Some(name), Some(dr), Some(dc), Some(input)) =
@@ -1481,6 +1720,226 @@ mod tests {
                 [1, 26, 2, 26, 3, "=SUM(B21:B22)"]
             ])
         );
+    }
+
+    fn load(
+        sheets: &[(u32, String)],
+        names: &[(String, String)],
+        cells: &[(u32, i32, i32, &str)],
+    ) -> Workbook {
+        let mut book = Workbook::with_schema(sheets, names).unwrap();
+        let ops = cells
+            .iter()
+            .map(|&(sheet_id, row, col, input)| Edit::Set {
+                sheet_id,
+                row,
+                col,
+                input: input.to_string(),
+            })
+            .collect();
+        book.apply_batch(ops, 0, 1).unwrap();
+        book
+    }
+
+    #[test]
+    fn fail_safe_extents_lines_and_computed_ticks() {
+        let sheets = [(1, "Sheet1".to_string()), (7, "Data".to_string())];
+        let mut cells: Vec<(u32, i32, i32, &str)> = vec![
+            // A one-record ledger with a footnote two rows below it.
+            (7, 2, 1, "Receipt number"),
+            (7, 2, 2, "Pallet count"),
+            (7, 3, 1, "RC-802"),
+            (7, 3, 2, "14"),
+            (7, 5, 1, "Note: pallet counts exclude empty containers."),
+            // A statement with a digit in one line.
+            (7, 2, 5, "Account"),
+            (7, 2, 6, "Opening"),
+            (7, 2, 7, "Closing"),
+            (7, 3, 5, "Cash"),
+            (7, 3, 6, "40"),
+            (7, 3, 7, "=F3*2"),
+            (7, 4, 5, "IFRS 16 lease liability"),
+            (7, 4, 6, "70"),
+            (7, 4, 7, "=F4*2"),
+            // A computed year tick over authored records.
+            (7, 10, 1, "SKU"),
+            (7, 10, 2, "2027"),
+            (7, 10, 3, "=B10+1"),
+            (7, 11, 1, "Lot-144"),
+            (7, 11, 2, "2"),
+            (7, 11, 3, "3"),
+            // A calculated ledger whose plain customer names repeat.
+            (7, 20, 1, "Bill to"),
+            (7, 20, 2, "Ticket number"),
+            (7, 20, 3, "Crates"),
+            (7, 20, 4, "Extended freight"),
+            // A header-less panel of results stays a panel.
+            (1, 2, 2, "Gross billings"),
+            (1, 2, 3, "=Data!F3*3"),
+            (1, 3, 2, "Net cash"),
+            (1, 3, 3, "=Data!F4-1"),
+            // A constant result over an input is a panel, not a field row.
+            (1, 6, 2, "Units"),
+            (1, 6, 3, "=2*3"),
+            (1, 7, 2, "Tax rate"),
+            (1, 7, 3, "0.25"),
+        ];
+        let rows: Vec<(i32, String, String)> = (21..=24)
+            .map(|r| (r, format!("{}", 6000 + r), format!("=C{r}*3")))
+            .collect();
+        for (r, ticket, freight) in &rows {
+            let customer = if *r < 23 {
+                "Orchid Mills"
+            } else {
+                "Mesa Ceramics"
+            };
+            cells.extend([
+                (7, *r, 1, customer),
+                (7, *r, 2, ticket.as_str()),
+                (7, *r, 3, "5"),
+                (7, *r, 4, freight.as_str()),
+            ]);
+        }
+        let mut book = load(&sheets, &[], &cells);
+        let digest: Value = serde_json::from_str(&book.describe_model(1500).unwrap()).unwrap();
+        assert_eq!(
+            digest["t"],
+            serde_json::json!([
+                [7, 2, 1, 3, ["Receipt number", "Pallet count"]],
+                [7, 2, 5, 4, ["Account", "Opening", "Closing"]],
+                [7, 10, 1, 11, ["SKU", "2027", "=B10+1"]],
+                [
+                    7,
+                    20,
+                    1,
+                    24,
+                    ["Bill to", "Ticket number", "Crates", "Extended freight"]
+                ]
+            ])
+        );
+        assert_eq!(
+            digest["p"],
+            serde_json::json!([
+                ["Tax rate", 1, 7, 3],
+                ["Cash / Opening", 7, 3, 6],
+                ["IFRS 16 lease liability / Opening", 7, 4, 6]
+            ])
+        );
+        assert_eq!(
+            digest["k"],
+            serde_json::json!([
+                ["Gross billings", 1, 2, 3],
+                ["Net cash", 1, 3, 3],
+                ["Units", 1, 6, 3],
+                ["Cash / Closing", 7, 3, 7],
+                ["IFRS 16 lease liability / Closing", 7, 4, 7]
+            ])
+        );
+        assert_eq!(
+            digest["f"],
+            serde_json::json!([[7, 3, 7, 4, 7, "=F3*2"], [7, 21, 4, 24, 4, "=C21*3"]])
+        );
+        let note = book.cell_input(7, 5, 1).unwrap();
+        for outside in [
+            r#"[["t",0,"Receipt number",0,"RC-1"],["t",0,"Receipt number",2,"RC-999999"]]"#,
+            r#"[["t",0,"Receipt number",1,"RC-999999"]]"#,
+        ] {
+            assert!(
+                book.apply_semantic_patch(outside, 0, 1).is_err(),
+                "{outside}"
+            );
+        }
+        assert_eq!(book.cell_input(7, 5, 1).unwrap(), note);
+        assert_eq!(book.cell_input(7, 3, 1).unwrap().as_deref(), Some("RC-802"));
+        book.apply_semantic_patch(
+            r#"[["p","Data","Cash / Opening","41"],["t",2,"=B10+1",0,"4"],["t",3,"Bill to",3,"Redwood Tea"]]"#,
+            0,
+            1,
+        )
+        .unwrap();
+        assert_eq!(book.cell_input(7, 11, 3).unwrap().as_deref(), Some("4"));
+        assert_eq!(
+            book.cell_input(7, 24, 1).unwrap().as_deref(),
+            Some("Redwood Tea")
+        );
+    }
+
+    #[test]
+    fn an_unrecognized_title_row_over_many_records_still_yields_a_table() {
+        let sheets = [(1, "Sheet1".to_string())];
+        let names = [("StartYear".to_string(), "Sheet1!$H$1".to_string())];
+        let mut cells: Vec<(u32, i32, i32, String)> = vec![
+            (1, 1, 8, "2027".into()),
+            (1, 3, 1, "SKU".into()),
+            (1, 3, 2, "=StartYear".into()),
+            (1, 3, 3, "=StartYear+1".into()),
+        ];
+        for r in 4..=103 {
+            cells.push((1, r, 1, format!("Lot-{r}")));
+            cells.push((1, r, 2, format!("{}", r % 7)));
+            cells.push((1, r, 3, format!("{}", r % 5)));
+        }
+        let cells: Vec<(u32, i32, i32, &str)> = cells
+            .iter()
+            .map(|(s, r, c, x)| (*s, *r, *c, x.as_str()))
+            .collect();
+        let book = load(&sheets, &names, &cells);
+        let digest: Value = serde_json::from_str(&book.describe_model(1500).unwrap()).unwrap();
+        assert_eq!(
+            digest["t"],
+            serde_json::json!([[1, 3, 1, 103, ["SKU", "=StartYear", "=StartYear+1"]]])
+        );
+        assert_eq!(digest["p"], serde_json::json!([["StartYear", 1, 1, 8]]));
+        assert_eq!(digest["k"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn installed_names_with_redundant_parentheses_are_fixed() {
+        let sheets = [(1, "Sheet1".to_string()), (2, "North".to_string())];
+        let names = [
+            ("Driver".to_string(), "(North!$B2)".to_string()),
+            ("Window".to_string(), "(North!B2:D3)".to_string()),
+            ("Caller".to_string(), "=North!B2".to_string()),
+            ("Sum".to_string(), "1+North!$B$2".to_string()),
+        ];
+        let mut book = load(&sheets, &names, &[(2, 2, 2, "23"), (1, 9, 10, "=Driver")]);
+        let digest: Value = serde_json::from_str(&book.describe_model(1500).unwrap()).unwrap();
+        assert_eq!(digest["p"], serde_json::json!([["Driver", 2, 2, 2]]));
+        assert_eq!(
+            book.resolve_binding(r#"["n","Window"]"#).unwrap(),
+            r#"["n","Window",2,3,true]"#
+        );
+        assert!(book.resolve_binding(r#"["n","Caller"]"#).is_err());
+        assert!(book.resolve_binding(r#"["n","Sum"]"#).is_err());
+        book.apply_semantic_patch(r#"[["n","Window",1,2,"9"],["n","Driver",0,0,"123"]]"#, 0, 1)
+            .unwrap();
+        assert_eq!(book.cell_input(2, 3, 4).unwrap().as_deref(), Some("9"));
+        assert_eq!(book.cell_input(2, 2, 2).unwrap().as_deref(), Some("123"));
+        assert!(book
+            .apply_semantic_patch(r#"[["n","Window",2,0,"1"]]"#, 0, 1)
+            .is_err());
+    }
+
+    #[test]
+    fn a_ring_around_a_literal_centre_is_tiled_completely() {
+        let mut ring: BTreeSet<(i32, i32)> =
+            (4..=6).flat_map(|r| (2..=4).map(move |c| (r, c))).collect();
+        ring.remove(&(5, 3));
+        let rects = tile(&ring);
+        assert_eq!(rects.len(), 4, "{rects:?}");
+        let mut covered = BTreeSet::new();
+        for &(t, l, b, r) in &rects {
+            assert!((t, l) != (b, r), "{rects:?}");
+            for row in t..=b {
+                for col in l..=r {
+                    assert!(ring.contains(&(row, col)) && covered.insert((row, col)));
+                }
+            }
+        }
+        assert_eq!(covered, ring);
+        // A T cannot be tiled without a singleton; the fewest are left.
+        let tee: BTreeSet<(i32, i32)> = [(1, 1), (1, 2), (1, 3), (2, 2)].into_iter().collect();
+        assert_eq!(tile(&tee).len(), 2);
     }
 
     #[test]
