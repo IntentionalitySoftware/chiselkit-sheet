@@ -1,7 +1,7 @@
 #[path = "../../wire.rs"]
 mod wire;
 
-use engine_core::{CellValue, Edit, IntegrityFlag, LineageNode, LineageProof, Workbook};
+use engine_core::{CellValue, Edit, IntegrityFlag, LineageNode, PossibleProof, Workbook};
 use engine_store::SqliteStore;
 use serde::Serialize;
 use serde_json::json;
@@ -23,9 +23,28 @@ struct ProofFields<'a> {
     nodes: Vec<NodeFields<'a>>,
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Claim {
+    Exact(String),
+    Declined {
+        declined: String,
+        possible: PossibleProof,
+    },
+    Unavailable {
+        declined: String,
+        possible_error: String,
+    },
+}
+
 fn main() {
     let s = wire::scenario();
     let args: Vec<_> = env::args().collect();
+    let schedule = args.get(3).map(|s| s.as_bytes());
+    if let Some(schedule) = schedule {
+        assert_eq!(schedule.len(), s.steps.len());
+        assert!(schedule.iter().all(|c| b"-tiwv".contains(c)));
+    }
     let mut store = args
         .get(2)
         .map(|p| SqliteStore::open(Path::new(p)).unwrap());
@@ -73,11 +92,66 @@ fn main() {
         if let (None, Some(store)) = (&replay, &mut store) {
             store.append(&delta).unwrap();
         }
+        let query = schedule.map_or(b't', |s| s[i]);
+        if query == b'w' {
+            book.verify_integrity().unwrap();
+        }
+        if replay.is_none() && !step.rejected_after.is_empty() {
+            let ops = step
+                .rejected_after
+                .into_iter()
+                .map(|(sheet_id, row, col, input)| Edit::Set {
+                    sheet_id,
+                    row,
+                    col,
+                    input,
+                })
+                .collect();
+            assert!(
+                book.apply_batch(ops, clock, seed).is_err(),
+                "invalid batch committed"
+            );
+        }
+        if query == b'-' {
+            println!("null");
+            continue;
+        }
+        if query == b'v' {
+            let sheets = book.sheet_catalog();
+            let values = || {
+                step.targets
+                    .iter()
+                    .map(|&(id, r, c)| {
+                        let i = sheets.iter().position(|&(s, _)| s == id).unwrap();
+                        book.cell_value(i as u32, r, c).unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let before = json!(values());
+            let flags = serde_json::to_string(&book.verify_integrity().unwrap()).unwrap();
+            assert_eq!(before, json!(values()));
+            println!("{}", json!({"values":before, "flags":flags}));
+            continue;
+        }
+        let first_flags = (query == b'i').then(|| book.verify_integrity().unwrap());
         let mut proofs = Vec::new();
         let mut ns = Vec::new();
         for target in step.targets {
             let start = Instant::now();
-            let proof: LineageProof = black_box(book.trace_cell(black_box(target)).unwrap());
+            let proof = match black_box(book.trace_cell(black_box(target))) {
+                Ok(proof) => proof,
+                Err(declined) => {
+                    ns.push(start.elapsed().as_nanos() as u64);
+                    proofs.push(match book.trace_cell_possible(target) {
+                        Ok(possible) => Claim::Declined { declined, possible },
+                        Err(possible_error) => Claim::Unavailable {
+                            declined,
+                            possible_error,
+                        },
+                    });
+                    continue;
+                }
+            };
             let nodes: &[LineageNode] = black_box(proof.nodes.as_ref());
             ns.push(start.elapsed().as_nanos() as u64);
             let bytes = serde_json::to_string(&proof).unwrap();
@@ -99,17 +173,23 @@ fn main() {
                 serde_json::to_string(&materialized).unwrap(),
                 "proof fields differ from wire"
             );
-            proofs.push(if args.get(1).is_some_and(|a| a == "fixture") {
-                format!("{:x}", Sha256::digest(bytes.as_bytes()))
-            } else {
-                bytes
-            });
+            proofs.push(Claim::Exact(
+                if args.get(1).is_some_and(|a| a == "fixture") {
+                    format!("{:x}", Sha256::digest(bytes.as_bytes()))
+                } else {
+                    bytes
+                },
+            ));
         }
         for invalid in [(0, 1, 1), (1, 0, 1), (1, 1_048_577, 1), (1, 1, 16_385)] {
             assert!(book.trace_cell(invalid).is_err());
+            assert!(book.trace_cell_possible(invalid).is_err());
         }
         let flags: Vec<IntegrityFlag> = book.verify_integrity().unwrap();
         let flags = serde_json::to_string(&flags).unwrap();
+        if let Some(first) = first_flags {
+            assert_eq!(serde_json::to_string(&first).unwrap(), flags);
+        }
         assert_eq!(
             flags,
             serde_json::to_string(&book.verify_integrity().unwrap()).unwrap()

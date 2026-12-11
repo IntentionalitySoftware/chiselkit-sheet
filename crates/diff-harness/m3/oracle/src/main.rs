@@ -1,6 +1,7 @@
 #[path = "../../wire.rs"]
 mod wire;
 
+use ironcalc_base::expressions::parser::Node;
 use ironcalc_base::{cell::CellValue, mock_time, DefinedNameEntry, Model};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +41,16 @@ fn main() {
     }
     let mut raw = BTreeMap::new();
     for step in scenario.steps {
+        if !step.rejected_after.is_empty() {
+            assert!(
+                step.rejected_after.iter().any(|(id, row, col, _)| {
+                    !indexes.contains_key(id)
+                        || !(1..=1_048_576).contains(row)
+                        || !(1..=16_384).contains(col)
+                }),
+                "rejected batch needs an invalid sheet or coordinate"
+            );
+        }
         for (id, row, col, input) in step.cells {
             book.set_user_input(indexes[&id], row, col, input.clone())
                 .unwrap();
@@ -59,24 +70,31 @@ fn main() {
         addrs.extend(step.targets);
         let mut cells = Vec::new();
         let mut spills = Vec::new();
+        let mut parse_errors = Vec::new();
         for addr @ (id, row, col) in addrs {
             let index = indexes[&id];
             let input = raw.get(&addr);
             let v = value(&book, index, row, col);
             let formula = book.get_cell_formula(index, row, col).unwrap().is_some();
-            if let Some(ironcalc_base::types::Cell::SpillCell { a, .. }) = book
-                .workbook
-                .worksheet(index)
-                .unwrap()
-                .cell(row, col)
-                .as_deref()
-            {
+            let cell = book.workbook.worksheet(index).unwrap().cell(row, col);
+            if let Some(f) = cell.as_deref().and_then(|c| c.get_formula()) {
+                if matches!(
+                    &*book.parsed_formulas[index as usize][f as usize].0,
+                    Node::ParseErrorKind { .. }
+                ) {
+                    parse_errors.push(addr);
+                }
+            }
+            if let Some(ironcalc_base::types::Cell::SpillCell { a, .. }) = cell.as_deref() {
                 spills.push((addr, (id, a.0, a.1)));
             }
             if input.is_some() || v != json!(["blank"]) || formula {
                 cells.push(json!([id, row, col, input, v, formula]));
             }
         }
-        println!("{}", json!({"cells":cells,"spills":spills}));
+        println!(
+            "{}",
+            json!({"cells":cells,"spills":spills,"parse_errors":parse_errors})
+        );
     }
 }

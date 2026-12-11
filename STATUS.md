@@ -49,7 +49,7 @@ How a batch runs (`crates/engine-core/src/lib.rs`):
 5. All stored cells are snapshotted again. `changed_inputs` holds each distinct set address, from its pre-batch to its committed value. `recomputed_dependents` holds every other address in the union whose typed value moved (numbers compared by bits), with absent cells counting as blank. Both are sorted by `(sheet_id, row, col)`. `formula_hash` is FNV-1a-64 of the post-batch authored input when that input starts with `=` and IronCalc stored the cell as a formula, else `null`. The literal `=` is stored as text, so it has no hash; neither do `'=…`, a leading space, or `+`/`-` input, which is not `=`-prefixed even when IronCalc parses it as a formula.
 6. The canonical JSON has exactly `tx_id`, `changed_inputs` and `recomputed_dependents`; there is no `stats` member. The `RowDelta` journals the ops as submitted, with clock and seed.
 
-Nothing in `engine-core` inspects formulas or decides what to evaluate. Reads never evaluate.
+Nothing in `engine-core` decides what to evaluate. Reads never evaluate. (M3 reads stored formula parses after a batch commits, for lineage only.)
 
 ### Single-edit latency (`scripts/m2-bench`)
 
@@ -71,3 +71,198 @@ For comparison, CHIS-14 measured the old incremental engine at `9022294` with th
 | `M2_SEED=146606 PROPTEST_CASES=512 PROPTEST_RNG_SEED=146606 scripts/verify.sh` (CI size, both profiles) | exit 0; 128 histories per profile; evaluator source check OK | 279 s |
 | `M2_SEED=s M2_CASES=256 PROPTEST_RNG_SEED=s PROPTEST_CASES=4096 scripts/verify.sh`, s = 146606 / 942073 / 31337 | exit 0 each; 616 / 615 / 616 histories per profile | 359 / 359 / 365 s |
 | `tests/m2/gate.py --profile release --history three-cell-cycle`, `abs-iferror-chain`; `--profile debug --history lazy-reader-walk-942073` | OK each | |
+
+## Milestone 3
+
+Done at `feat(m3): complete milestone 3` against `docs/contracts/m3.md`, `m3-lineage.md` and `m3-integrity.md` (gate `80b06f0`). `engine-base` is unchanged: the patch table above is still exactly the M2 entropy leaf. There is no new accessor and nothing in the evaluation or recursion path. `scripts/check-m2-evaluator.py` reports OK.
+
+`engine-core` adds `Workbook::{with_schema, trace_cell, verify_integrity}` and the public types `Addr`, `LineageProof`, `LineageNode`, `Reads`, `IntegrityFlag` and `IntegrityKind`. `LineageNode.formula` is `Option<Arc<str>>` and `reads` is `Reads` (shared `Arc<[Addr]>`, `as_ref() -> &[Addr]`). Proofs and flags serialize to the canonical wire bytes. M2 hashes, diffs and journal bytes are unchanged.
+
+How it works:
+
+1. **Schema.** `with_schema` builds an empty book, appends the catalog with upstream `insert_sheet(name, end, Some(id))`, and installs workbook names with `new_defined_name`. This is setup, not a batch: the first `apply_batch` is tx 1.
+2. **Journal state** (`apply_batch`, after a successful commit):
+   - Each set address records the committing tx (`last_tx`), including clears and same-value writes.
+   - An override witness is added when a set address's **pre-batch** stored cell was a formula and its post-batch input is a literal (IronCalc's formula identity, `Cell::get_formula`). Witnesses that are no longer literals are dropped.
+   - Replaying the journal through `apply_batch` rebuilds the same state.
+3. **Lineage graph** (`crates/engine-core/src/lineage.rs`). Built lazily by the first `trace_cell` or `verify_integrity` after a commit (a `OnceLock` that every commit resets), from the stored parses IronCalc already keeps in `Model::parsed_formulas` (relative axes are offsets from the cell). It is outside the evaluator, from formula structure and committed values:
+   - References are coordinates until a value consumes them. A consumed rectangle expands to every coordinate, blanks included.
+   - Workbook names resolve through their own expression and are not nodes.
+   - Selectors read only what IronCalc evaluates on the committed state, and **IronCalc decides it** (red-team round 2, below): `IF` its predicate and the selected arm (both arms for an array predicate); `CHOOSE` its index and the chosen argument (as a reference when that argument is one); `IFERROR`/`IFNA` the value, and the fallback when the value is a handled error or an array; `SWITCH` the subject and cases up to the first match or error, then that result or the default; `IFS` the conditions up to the first true or failing one and its value. A call IronCalc rejects for its number of arguments reads nothing. When IronCalc's answer cannot be trusted the first argument is still read and every other one is a *possible* read (see below).
+   - `INDIRECT` reads its text inputs plus the rectangle IronCalc resolved it to (coordinates from IronCalc; the sheet from the text through IronCalc's lexer, and the two must agree).
+   - `OFFSET` reads its offsets and dimensions until the first one IronCalc rejects, plus the rectangle IronCalc computed on the base's sheet, never the base.
+   - Range and intersection operators accept expression endpoints. `ROW`/`COLUMN`/`ROWS`/`COLUMNS`/`ISREF` take coordinates only.
+   - An occupied `SpillCell` reads its anchor.
+   - The walk (`Resolver::eval`) computes no values. Every question it has (which arguments a selector evaluates, where a dynamic reference points, whether a call has a valid number of arguments) is a probe formula that IronCalc evaluates on a frozen scratch copy (`probe.rs`), so predicates, offsets and address expressions read and contribute active `SUM` rectangles exactly as a top-level formula does. Nested in a predicate or offset they are evaluated by IronCalc as written.
+   - Every vertex's proof node (typed value, verbatim authored formula, sorted deduplicated reads, `last_tx`) is materialized when the graph is built, in address order, with a CSR edge list.
+4. **`trace_cell`.** Validates the address, then runs a DFS with a visited bitset over the CSR. It emits the closure in address order by scanning the bitset and clones the prebuilt nodes (Arc refcounts only). An address with no stored cell and no reader is a single blank leaf carrying its journal stamp.
+5. **`verify_integrity`.** Every flag is computed from the current committed state; sorted, deduplicated wire flags.
+   - **FormulaOverrideDetected:** journal witnesses, plus literals whose two immediate neighbors on one axis are stored formulas with the same copy-relative template. The template is the authored operator tree in canonical form: grouping parentheses and whitespace are gone, sheet qualifiers and names compare without case, each A1 axis is absolute or relative to the cell, and a compact range token equals the range operator over the same authored endpoints (`A1:B1` = `A1 : B1` = `(A1):B1`). IronCalc's parser drops a unary plus and reorders compact corners, so the formula is parsed again with each unary plus spelled as a minus (kept as a node over exactly its operand) and the pre-order walk restores each sign and each range token's authored corners. A formula that does not parse compares by its copy-relative token stream.
+   - **OrphanNumericRow:** for each distinct rectangle that is a direct reference argument of an active `SUM`, the numeric literals on the rows just above and below within its columns, when none of them has an inbound read.
+   - **CircularReference:** iterative Tarjan SCCs over formula and spill vertices: every nontrivial component and every self-loop. Values such as `#CIRC!` are never consulted.
+
+### Trace latency (`scripts/m3-bench` timing, dedicated runs)
+
+Machine: Capy cloud VM, 4 vCPU AMD EPYC (x86_64), Ubuntu 24.04, rustc 1.99.0, Cargo default `--release`. Workload as gated: `M3_SEED=73`, every nominated KPI target plus 384 random formulas and 128 random literals per book, shuffled, no warm-up. Each sample spans the `trace_cell` call to the materialized proof. Percentiles are nearest rank. p50 comes from a scratch copy of `tests/m3/gate.py` that also prints the median; the gate itself prints `n`, p99 and max. Two consecutive runs on an otherwise idle machine, at `1800d1c` (same trace code as the final commit).
+
+| Book | n | p50 ms (run 1 / 2) | p99 ms (run 1 / 2) | max ms (run 1 / 2) |
+| --- | --- | --- | --- | --- |
+| budget-vs-actuals | 531 | 0.0016 / 0.0012 | 0.0087 / 0.0029 | 0.93 / 0.72 |
+| cap-table-waterfall | 529 | 0.0886 / 0.1719 | 0.3114 / 0.3089 | 0.34 / 0.33 |
+| dcf | 534 | 0.0016 / 0.0020 | 0.0055 / 0.0059 | 1.98 / 2.15 |
+| freight-tariff | 533 | 0.0010 / 0.0011 | 0.0032 / 0.0037 | 0.73 / 0.70 |
+| inventory-ledger | 533 | 0.0010 / 0.0016 | 0.0040 / 0.0084 | 0.71 / 0.86 |
+| loan-amortization | 528 | 0.0014 / 0.0016 | 0.0075 / 0.0112 | 1.27 / 1.34 |
+| payroll-register | 534 | 0.0014 / 0.0011 | 0.0079 / 0.0066 | 0.62 / 0.60 |
+| pricing-calculator | 533 | 0.0014 / 0.0014 | 0.0051 / 0.0066 | 1.05 / 1.10 |
+| saas-cohort | 535 | 0.0011 / 0.0010 | 0.0035 / 0.0042 | 0.81 / 0.85 |
+| three-statement | 537 | 0.0014 / 0.0014 | 0.0583 / 0.0496 | 0.93 / 0.85 |
+
+The cap table is the slow book. Almost every lot formula reads the portfolio totals, so typical proofs carry about 4,000 nodes and the largest 8,009. The other books' maxima are a handful of KPI targets with up to 17,006 nodes (dcf `Sheet1!B4`, about 0.56 ms warm) or the first cold call. The gate is nearest-rank p99 < 1 ms per book.
+
+Graph cost: at `f6b82f3` `apply_batch` rebuilt the lineage graph on every commit. Since red-team round 1 the graph is built by the first `trace_cell` or `verify_integrity` after a commit, so edits that are never traced pay nothing for lineage and the first query pays the build once (on `dcf`, 18,267 cells, roughly the 10 ms difference below). Replay is unchanged: the graph is a pure function of the committed state, so a lazily built graph is identical to an eagerly built one. `verify_integrity` takes 5–12 ms on these books.
+
+### Integrity results
+
+- Locked fixtures: zero flags on all 10 clean books. After the gate's tamper transaction (vertical and horizontal same-bit formula-to-literal overrides, an orphan numeric entry past the records sum, a two-member cycle), each book reports exactly its 4 labels: 40/40, no extras, live and after fresh-process replay.
+- The five hand-labeled integrity histories (journal witnesses, copy templates on both axes, orphan bounds at the first/last rows, structural cycles including a cross-tab dynamic cycle and a self-loop, SCC merge/split) match on every transaction.
+- Builder self-red-team: a scratch fuzzer that generates random multi-step histories within the referee grammar. It ran about 24,600 debug and 6,000 release scenarios, checking oracle, referee and candidate, live and replayed. Two candidate bugs were found and fixed (`f12928c`, `c6aff31`). The remaining divergences are constructs where the referee disagrees with IronCalc's own values. The candidate follows IronCalc: `INDIRECT` of text starting with `=`, a direct reference whose sheet name differs in case, `$`-anchored left endpoints before `:OFFSET(` (an IronCalc parse error), and `SUM(+ref)`.
+
+### Verify (4 vCPU cloud machine, rustc 1.99.0)
+
+| Run | Result | Wall |
+| --- | --- | --- |
+| `M3_SEED=73 M2_SEED=146606 PROPTEST_CASES=512 PROPTEST_RNG_SEED=146606 scripts/verify.sh` (CI size, both profiles), at `1800d1c` | exit 0; M2 138 histories per profile; M3 25 histories per profile; per-book p99 ≤ 0.355 ms | 814 s |
+| `M2_SEED=s M2_CASES=256 PROPTEST_RNG_SEED=s PROPTEST_CASES=4096 M3_DEEP=1 M3_SEED=s scripts/verify.sh` (deep), s = 73 / 942073 / 31337, at `c6aff31` (engine tree identical to the final commit) | exit 0 each; M2 626 / 625 / 626 histories per profile; M3 83 histories per profile, n ≈ 1,040 per book; worst per-book p99 0.182 / 0.141 / 0.071 ms (cap-table) | 861 / 933 / 630 s |
+
+### Red-team round 1 (CHIS-26)
+
+Fixed at `493b856` and `9273394`; the engine tree is unchanged by the STATUS-only commit `fix(m3): pass red-team round 1`. `engine-base` is still untouched and `scripts/check-m2-evaluator.py` reports OK.
+
+| Failure | Root cause | Fix |
+| --- | --- | --- |
+| `IF(SUM(A1)>0,B1,C1)` cited C1; `INDIRECT("B"&SUM(A1))` and `SUM(OFFSET(B1,SUM(A1),0))` lost their destination; the orphan beside `SUM(A1)` was missed | The selector interpreter returned `Unknown` for `SUM`, the comparison then returned its *known* operand, and scalar collection discarded `SUM` rectangles | One value walk collects reads and rectangles and computes values; `Unknown` always propagates; `SUM`, `MIN`, `MAX`, `AVERAGE`, `ROUND`, `ABS`, `AND`, `OR`, `NOT`, `SWITCH` and `IFS` follow IronCalc |
+| `A1=IF(0^0,A1,17)` flagged as a cycle | `^` used Rust `powf` (`0^0 = 1`), so the interpreter chose the self-reading arm; IronCalc returns `#NUM!` and evaluates no arm | IronCalc's `power` semantics; an error predicate still selects nothing, so the SCC is over active edges only |
+| 260/4,110 structural overrides missed (`SUM(A3 : B3)`, `SUM((A3):B3)`) | Templates compared IronCalc's node kinds, where a compact range token and the range operator over the same endpoints differ | Canonical authored template: both spellings are one range node over the authored endpoints |
+| False override between `=+(1+2)` and `=+1+2` | Unary plus was compared by token position after IronCalc dropped it, losing its operand | Reparse with each unary plus spelled as a minus; the pre-order walk restores the sign over exactly its operand |
+
+Edit latency (`scripts/m3-edit-bench`, release, `dcf`, 100 timed single-input edits after 10 warm-ups, same machine, back-to-back runs; the M2 base `80b06f0` column is that run's own baseline):
+
+| Build | M2 base p50 / p95 ms | M3 bound names p50 / p95 ms | M3 original schema p50 / p95 ms |
+| --- | --- | --- | --- |
+| eager graph in `apply_batch` (these fixes) | 12.710 / 15.970 | 21.822 / 30.572 | 24.780 / 33.904 |
+| lazy graph (final) | 11.352 / 11.492 | 10.828 / 15.262 | 13.295 / 14.602 |
+
+The diff stream SHA-256 is identical in all four M3 runs. The graph build moved to the first query after a commit, so in the gate's bench the first timed `trace_cell` of each book now includes it (`max` 5–57 ms); every other sample is a warm walk, and per-book p99 is unchanged.
+
+| Run (at `9273394`) | Result | Wall |
+| --- | --- | --- |
+| `M2_SEED=s M2_CASES=256 PROPTEST_RNG_SEED=s PROPTEST_CASES=4096 M3_DEEP=1 M3_SEED=s scripts/verify.sh`, s = 73173 (this VM) / 582413 / 73 (fresh 4 vCPU VMs) | exit 0 each; M2 626 histories per profile; M3 83 histories per profile; red team `lineage=0 integrity=0` in both profiles; integrity campaign "All integrity reports exact" (411/411 planted flags per book, zero on clean variants); locked-book p99 ≤ 0.226 ms, larger seeded ledgers p99 ≤ 0.664 ms (cap-table) | 1,119 / 1,257 / 1,241 s |
+| `scripts/m3-integrity-campaign.py --profile release --seed 73173` (CHIS-26's failing run) | "All integrity reports exact" | 96 s |
+| CI on chiselkit-sheet#3 at `493b856` and `9273394` (push and pull_request) | green | |
+
+### Red-team round 2 (CHIS-28): IronCalc decides
+
+David's ruling (2026-12-10): stop re-deriving IronCalc's values to work out which branch a selector took. Fixed at `8d3f6b3`; this STATUS-only commit leaves the engine tree unchanged. `engine-base` is untouched (the patch table above is still only the M2 entropy leaf), there is no hook in evaluation or recursion, and `scripts/check-m2-evaluator.py` reports OK. M2 hashes, diffs, journal bytes, SQLite deltas and replay are unchanged: nothing below runs at commit time or touches the real model.
+
+| Failure | Root cause | Fix |
+| --- | --- | --- |
+| `Z1=IF(1E200*1E200,Z1,17)` claimed a read of Z1 and a cycle (and `+`, `/`, `SUM`, `AVERAGE` overflow alike) | The lineage interpreter let infinity through as a truthy number; IronCalc turns a nonfinite node result into `#NUM!` | No interpreter: IronCalc evaluates the predicate |
+| `IFERROR(IFNA(INDIRECT(A1),J1),Z1)` with `A1=#N/A` cited Z1 (also via `OFFSET`, and `OFFSET(CHOOSE(..))`) | A failed reference became an absent rectangle, read as `#REF!`, losing the `#N/A` IronCalc propagates | IronCalc evaluates the `IFNA` test itself |
+| `IFERROR(MIN(),Z1)` / `MAX()` invented a cycle | The interpreter treated zero arguments as an arity error; IronCalc returns 0 | IronCalc evaluates it |
+| Text/boolean `AVERAGE`, invalid numeric text in `SUM`/`MIN`/`ABS`, and the five out-of-grammar predicates (`ISNUMBER`, `LEN`, `MATCH`, `SUM(SEQUENCE())`, `ABS("$1,200")`) read both arms unlabelled | Each was a rule the copy missed or could not know | IronCalc evaluates every predicate, whatever its functions |
+| Templates: `=Data!A4` vs `=dAtA!A6`, `LAMBDA` parameter case, opaque tails | The comparator kept the parser's resolution wrapper, compared parameters case-sensitively, and appended the whole formula after a lex failure | Compare the authored qualifier case-folded for resolved and unresolved references alike; fold parameter case; keep only the unlexable suffix as opaque text |
+
+How it works (`crates/engine-core/src/probe.rs`, `lineage.rs`), on the first `trace_cell` or `verify_integrity` after a commit, cached until the next:
+
+1. **A frozen scratch copy.** The workbook is cloned and every formula, array anchor and spill cell becomes the constant IronCalc last computed for it (number, boolean, text, error). The copy has no real formula left, so `Model::evaluate` on it computes only the probes, and every probe reads exactly the committed values. Clock and entropy state are restored afterwards. Nothing is copied when no formula has a selector, a dynamic reference or a function call.
+2. **Probes are IronCalc ASTs.** Each question is built from the formula's own stored parse (no re-parse, no stringify), planted on a scratch sheet at the formula's row and column so relative references, `ROW()`, `COLUMN()` and implicit intersection see the same position:
+   - `IF(p,..)`: `IF(TYPE(p)=64,0,IF(p,1,2))`; 0 is IronCalc's array path, which evaluates both arms.
+   - `CHOOSE(i,..)`: `IF(TYPE(i)=64,0,CHOOSE(i,1,..,n))`.
+   - `IFERROR(x,..)` / `IFNA(x,..)`: whether `x` is an array, a handled error or a value, using `TYPE` and `IFNA` itself.
+   - `SWITCH`, `IFS`: one probe per case or condition, so IronCalc says where it matched or failed.
+   - `INDIRECT` / `OFFSET`: the error or `MIN(ROW())`, `MIN(COLUMN())`, `ROWS`, `COLUMNS` of the reference; for `INDIRECT` also its text, which names the sheet (IronCalc's lexer; it must agree with IronCalc's coordinates); for `OFFSET`, which argument IronCalc rejects first.
+   - Arity: one call per function and argument count over zeros; IronCalc's "Wrong number of arguments" error means the call reads nothing.
+   - Nested `INDIRECT` inside a probe is replaced by what it resolved to in an earlier round (on a scratch sheet unqualified text would name that sheet); formula names are inlined for the same reason.
+3. **Exact vs possible.** An answer is not trusted when its probe contains a volatile or sheet/formula-identity function (`RAND`, `RANDBETWEEN`, `RANDARRAY`, `NOW`, `TODAY`, `SHEET`, `SHEETS`, `CELL`, `INFO`, `ISFORMULA`, `FORMULATEXT`, `HYPERLINK`), a `LET`/`LAMBDA` variable, a table or a dynamic spill operator, when its deciding arguments read a member of the cell's own static cycle (the graph with every arm; such a value may have been unfinished when IronCalc read it) or a `#CIRC!` value, or when the probe answers outside its expected set. Then the deciding argument is read and every other one is a **possible** read. Possible reads never confirm a `CircularReference`, never suppress an orphan and add no `SUM` rectangle.
+4. **API.** `trace_cell` stays exact and its bytes are unchanged; when the closure contains a node with possible reads it declines with an error naming `trace_cell_possible`. `trace_cell_possible` returns `PossibleProof`: per node `reads` (confirmed), `possible_reads` and `certainty` (`"exact"` / `"conservative"`). `IntegrityFlag` gains `certainty: Certainty`; exact flags serialize exactly as before, and a cycle that exists only through possible reads is reported with `"certainty":"possible"`.
+5. **Removed:** the value interpreter (`Sv`, IronCalc's `^`, `ROUND`, comparison and coercion copies, `SUM`/`MIN`/`MAX`/`AVERAGE`/`ABS`/`AND`/`OR`/`NOT` evaluation and the hand-written arity table). The only IronCalc rules lineage still applies itself are structural: reference geometry, implicit intersection, spill ranges from the stored anchor, the range operator's span (contract), and that a selector's control arguments are its first (and `SWITCH` cases / `IFS` conditions).
+
+Trace latency on the locked books, same 4 vCPU VM, `M3_SEED=73`, `scripts/m3-bench` back to back. Per-book p99 is unchanged; **max is the first trace after the commit**, which now pays for the scratch copy and its probe evaluation once:
+
+| Build | worst per-book p99 | max = first trace after the commit, per book | dcf first trace |
+| --- | --- | --- | --- |
+| `d3c6c54` (interpreter) | 0.145 ms (three-statement) | 5.3–12.5 ms | 12.5 ms |
+| `8d3f6b3` (IronCalc decides) | 0.171 ms (three-statement) | 9.5–28.7 ms (an earlier solo run: 8.9–19.1 ms) | 28.7 ms (19.1) |
+
+So the first query after a commit costs about 4–16 ms more on these 10k–18k-cell books; every later query is a warm walk.
+
+Deep gate runs on the final engine tree:
+
+| Run (`M2_CASES=256 PROPTEST_CASES=4096 M3_DEEP=1`) | Result | Worst p99 (locked / larger) | First trace (max) | Wall |
+| --- | --- | --- | --- | --- |
+| fresh seed 269629049 (all three seeds), this VM | exit 0; M2 debug=0 release=0 evaluator=0; red team 0/0 both profiles; round 2 `selectors=0 templates=0 lazy=0` both profiles | ≤ 0.2 ms | ≤ 40 ms | 1,303 s |
+| CHIS-28 Mac seeds (M3 145479413141, M2 91885533062, proptest 190431935), fresh VM | exit 0, same lines | 0.200 / 0.422 ms (cap-table) | 10–23 / 19–40 ms | 1,385 s |
+| CHIS-28 Ubuntu seeds (M3 30481862991, M2 98275031317, proptest 9710136), fresh VM | exit 0, same lines | 0.082 / 0.141 ms (cap-table) | 6–13 / 13–31 ms | 1,012 s |
+| CI on chiselkit-sheet#3 at `8d3f6b3` | green | | | |
+
+### Red-team round 3 (CHIS-31) and static integrity (David, 2026-12-11, "Go static")
+
+`engine-base` is still unchanged (patch table above). There are no evaluator or recursion hooks. `check-m2-evaluator.py` passes. M2 hashes, diffs, journal and replay are unchanged. Two changes, each with its root cause.
+
+**`verify_integrity` is static** (`integrity.rs::StaticGraph`, `lineage.rs::static_mentions`). It no longer touches the probe graph, the scratch copy or committed values, except to check that orphan candidates are numbers. This supersedes the integrity paragraphs above.
+- Each stored formula's parse is walked once. It records every rectangle it mentions: every arm and argument, range interiors, whole rows and columns, union areas, and the geometric overlap for the space operator. `@` keeps its operand area, `A1#` mentions A1, and `INDIRECT`/`OFFSET` mention their arguments (OFFSET's base included) but never a computed destination.
+- Workbook names are expanded recursively. A name repeated on the expansion path is cut. LET bindings and LAMBDA parameters are lexically scoped and shadow workbook names. Named functions are followed into their stored body.
+- It also returns the statically known direct `SUM` rectangles: references, names, unions, overlaps, every reference-valued alternative of `IF`/`CHOOSE`, and LET aliases and results.
+- Cycles are the SCCs (more than one member, or a self-edge) over formula vertices. There is an edge to every formula inside a mentioned rectangle, found through a per-sheet row index. Orphans are the numeric literal groups on the rows bordering each distinct `SUM` rectangle that no mentioned rectangle covers.
+- There is no `certainty:"possible"` integrity flag any more. Previously, cycles, orphans and SUM boundaries came from the active-read graph, which the new contract rejects.
+
+**Probe fixes for `trace_cell` / `trace_cell_possible`** (`lineage.rs`, `probe.rs`), all still "IronCalc decides":
+1. **Formula identity.** Freezing turned formulas into literals, so upstream `cell_is_subtotal` no longer saw nested SUBTOTALs. The complete list of evaluation-time readers of formula identity or metadata in the pinned source is:
+   - `SUBTOTAL`: `cell_is_subtotal` and the syntactic skip of nested SUBTOTAL arguments;
+   - `ISFORMULA` and `FORMULATEXT`: `get_cell_formula` and `get_english_cell_formula`;
+   - the spill operator: `Worksheet::get_cell_spill` and the anchor `#CIRC!` check;
+   - `CELL` and `INFO`.
+
+   Found by grepping `functions/`, `evaluation.rs`, `model.rs` and `cast.rs` for `get_formula`, `get_cell_formula`, `parsed_formulas`, `Cell::*Formula` and `SpillCell`. There is no `AGGREGATE` upstream. How each is handled:
+   - A SUBTOTAL probe is unfaithful when any stored formula is a SUBTOTAL call. SUBTOTAL reads also skip nested SUBTOTAL calls and SUBTOTAL-formula cells, as upstream does.
+   - ISFORMULA, FORMULATEXT, CELL and INFO stay unfaithful.
+2. **Unsettled addresses.** An `INDIRECT`/`OFFSET` whose arguments cannot be translated, such as a volatile selector, is now probed once per variant. Each untranslatable selector becomes each value it can return, and a nested reference becomes each of its candidates. Variants are taken only under operators and other enumerated selectors, so a dropped error variant can only drop destinations, and there are at most 64.
+   - IronCalc resolves every variant. All the rectangles are possible reads (`Target::Candidates`), and `trace_cell_possible` takes its closure over them.
+   - With no enumerable set, the vertex is marked `wild`, and `trace_cell_possible` declines with a diagnostic instead of returning a list that is not a wildcard.
+   - The old `Ref::Unknown` added no destination at all.
+3. **Orphans.** This was dropped from the probe work by the static ruling. A formula that mentions a cell vetoes the orphan, on any branch.
+4. **Syntax-preserving translation.**
+   - `ISREF` (upstream `gives_reference`) is answered from its argument's node kind. An argument it never evaluates is kept verbatim in the probe and has no reads. One it evaluates must translate unchanged, or the probe is unfaithful.
+   - A spill operator over a scalar formula is the one-cell source (`get_cell_spill`). Over a `#CIRC!` anchor it is unfaithful.
+   - An inlined name whose root is a reference, union, intersection or SUBTOTAL call is unfaithful.
+   - `IFS` over an array condition is unanswered instead of spilling on the scratch sheet.
+5. **INDIRECT conversion.** The text probe was `TYPE`-based, so `A1:A1` and a nested INDIRECT read as "". It is now `HYPERLINK(arg)`, the same stock `get_string` that INDIRECT applies: when it errors, the mode argument is never read.
+   - The sheet comes from `CELL("filename", x)`, IronCalc naming the reference's sheet; the probe's scratch sheet stands for the formula's own sheet. The lexer/coordinate cross-check is gone, so R1C1 and A1 text resolve exactly.
+   - Failure is detected with `ROWS(x)`, which reads no value; `TYPE` read a one-cell target's value.
+   - `PROBE_ROUNDS = 8` is replaced by rounds that run until no site waits. Each round answers every site whose nested sites are answered, so the bound is the deepest nesting plus one. A probe is removed from the scratch sheet once answered.
+6. **Implicit intersection.** This now mirrors upstream `implicit_intersection`: a one-cell range, else the formula's row first (the range must then be one column wide), else its column (it must then be one row high). A rejected intersection reads nothing.
+
+The scratch sheet ID is now the smallest ID no sheet has, found by checked counting, independent of the largest user ID. `Scratch::add` returns `None` instead of overflowing.
+
+**First-trace cost** (`scripts/m3-bench` max = the first trace after the commit, locked books, 4 vCPU cloud VM): A back-to-back A/B, run twice in alternation, at `M3_SEED=73`. Both builds use this gate; "before" is the `106c6ef` engine tree.
+
+| Build | Run | first trace per book (min–max) | dcf | worst per-book p99 |
+| --- | --- | --- | --- | --- |
+| before (`106c6ef` engine) | 1 / 2 | 9.29–28.60 / 9.26–31.15 ms | 28.60 / 31.15 ms | 0.253 / 0.139 ms |
+| after (`2f3a5d2`) | 1 / 2 | 9.35–19.56 / 9.02–19.69 ms | 19.56 / 19.69 ms | 0.162 / 0.122 ms |
+
+The first trace after a commit costs no more than before; on dcf it costs about 10 ms less. Answered probes are now removed from the scratch sheet, so each nesting round evaluates only new probes. Variant enumeration adds probes only where a site was unknown before.
+
+Deep runs, larger ledgers: first trace up to 26.8 ms on this VM, and 30.7–75.0 ms on the fresh subagent VMs while both ran concurrently.
+
+**Verification** at engine tree `2f3a5d2` (the final commit only adds this section):
+
+| Run (`M2_CASES=256 PROPTEST_CASES=4096 M3_DEEP=1`, both profiles) | Result | Worst p99 (locked / larger) | Wall |
+| --- | --- | --- | --- |
+| fresh seed 149144705805 (M2 = M3 seed), this VM | exit 0 | 0.175 / 0.279 ms (cap-table) | 1,583 s |
+| CHIS-31 Mac seeds (M3 1942906281961, M2 8745361501237, proptest 71527924), fresh VM | exit 0 | 0.335 / 0.842 ms (cap-table) | 1,711 s |
+| CHIS-31 Ubuntu seeds (M3 5931769301481, M2 4918261447771, proptest 1243931173), fresh VM | exit 0 | 0.124 / 0.518 ms (cap-table) | 2,419 s |
+| CI on chiselkit-sheet#3 at `2f3a5d2` | green (parity debug, parity release, verify) | | |
+
+Every run printed `M2 gate exit codes: debug=0 release=0 evaluator=0`, `M3 red team <p>: lineage=0 integrity=0 static=0`, `M3 round 2 <p>: selectors=0 templates=0 lazy=0` and `M3 round 3 <p>: context=0 metadata=0 isolation=0` for both profiles. The integrity campaign matched the original (`0/0/319/265/319/0/0`) and static (`0/0/411/331/411/0/0`) labels on all ten books.

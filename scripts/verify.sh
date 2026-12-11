@@ -16,10 +16,8 @@ if (( $# )); then
 fi
 
 echo '==> Checking oracle contents'
-if [[ -n $(find oracle ! -type f ! -type d -printf x -quit) ]]; then
-    echo 'Oracle must contain only regular files and directories' >&2
-    exit 1
-fi
+bash tests/oracle-types.sh
+bash scripts/check-oracle-types.sh oracle
 actual=$(mktemp)
 trap 'rm -f "$actual"' EXIT
 find oracle -type f -print0 | sort -z | xargs -0 -r sha256sum > "$actual"
@@ -71,10 +69,46 @@ echo "M2 gate exit codes: ${results[*]} evaluator=$rc"
 
 echo '==> Checking M3 referee controls, lineage, integrity and release latency'
 python3 -B -m unittest discover -s tests/m3
-m3=0
-python3 -B tests/m3/gate.py --profile "${profiles[@]}" || m3=$?
-if [[ $scope == through-m3 ]]; then exit "$m3"; fi
+failed=0
+python3 -B tests/m3/gate.py --profile "${profiles[@]}" || failed=1
+
+echo '==> Checking M3 red-team regressions'
+for profile in "${profiles[@]}"; do
+    campaign=(--micro-only)
+    if [[ ${M3_DEEP:-0} == 1 ]]; then
+        campaign=(--seed "${M3_SEED:-$M2_SEED}")
+    fi
+    a=0; b=0; static=0
+    python3 -B tests/m3/redteam_lineage.py --profile "$profile" || a=$?
+    python3 -B scripts/m3-integrity-campaign.py --profile "$profile" "${campaign[@]}" || b=$?
+    python3 -B tests/m3/static_integrity.py --profile "$profile" || static=$?
+    echo "M3 red team $profile: lineage=$a integrity=$b static=$static"
+    if (( a || b || static )); then failed=1; fi
+done
+if [[ ${M3_DEEP:-0} == 1 && " ${profiles[*]} " == *" release "* ]]; then
+    python3 -B tests/m3/large_bench.py --seed "${M3_SEED:-$M2_SEED}" || failed=1
+fi
+echo '==> Checking final M3 selector, template and lazy-query regressions'
+for profile in "${profiles[@]}"; do
+    selectors=0; templates=0; lazy=0
+    python3 -B tests/m3/round2_selectors.py --profile "$profile" || selectors=$?
+    python3 -B scripts/m3-template-round2.py --profile "$profile" || templates=$?
+    python3 -B tests/m3/lazy_schedule.py --profile "$profile" || lazy=$?
+    echo "M3 round 2 $profile: selectors=$selectors templates=$templates lazy=$lazy"
+    if (( selectors || templates || lazy )); then failed=1; fi
+done
+echo '==> Checking M3 probe context, formula metadata and query isolation'
+for profile in "${profiles[@]}"; do
+    context=0; metadata=0; isolation=0
+    python3 -B tests/m3/round3_context.py --profile "$profile" || context=$?
+    python3 -B tests/m3/round3_metadata.py --profile "$profile" || metadata=$?
+    cargo test --quiet --manifest-path crates/diff-harness/m3/candidate/Cargo.toml \
+        --profile "${profile/debug/dev}" --test isolation || isolation=$?
+    echo "M3 round 3 $profile: context=$context metadata=$metadata isolation=$isolation"
+    if (( context || metadata || isolation )); then failed=1; fi
+done
+if [[ $scope == through-m3 ]]; then exit "$failed"; fi
 m4=0
 run_m4 || m4=$?
-echo "Semantic gates: M3=$m3 M4=$m4"
-((m3 == 0 && m4 == 0))
+echo "Semantic gates: M3=$failed M4=$m4"
+((failed == 0 && m4 == 0))

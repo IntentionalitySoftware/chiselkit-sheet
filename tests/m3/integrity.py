@@ -4,7 +4,8 @@ import hashlib
 import math
 import struct
 
-from lineage import Referee, coordinates, parse
+from lineage import coordinates, parse
+from static_graph import static_graph
 
 
 OVERRIDE = "FormulaOverrideDetected"
@@ -136,12 +137,11 @@ def expected_flags(scenario, snapshots):
             addr = tuple(edit[:3])
             if addr in previous and previous[addr][2] and _literal(entries.get(addr)):
                 overrides.add(addr)
-        ref = Referee(scenario, snapshot)
-        graph = ref.graph()
+        graph, sums = static_graph(scenario, snapshot)
         holes = _holes(entries, lambda a: _template(entries[a][0], a))
         reports.append(_ordered([
             *(_flag(OVERRIDE, a) for a in overrides | holes),
-            *(_flag(ORPHAN, *row) for row in _orphan_rows(entries, graph, ref.sum_ranges)),
+            *(_flag(ORPHAN, *row) for row in _orphan_rows(entries, graph, sums)),
             *(_flag(CYCLE, *scc) for scc in _components(graph)),
         ]))
         previous = entries
@@ -211,7 +211,7 @@ def _cases():
         _step([(*a(1, 2), "Ledger!A1"), (*self_edge, "=OFFSET(C5,0,0)")]),
         _step([(*a(1, 2), "Ledger!A2"), (*self_edge, "=A2")]),
         sheets=sheets,
-    ), [[], [_flag(CYCLE, root, back), _flag(CYCLE, self_edge)], []]
+    ), [[], [_flag(CYCLE, self_edge)], []]
 
     p, q, r, t = [a(10, c) for c in range(1, 5)]
     yield "integrity-scc-merge-and-split", _scenario(

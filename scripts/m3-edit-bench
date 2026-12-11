@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+bench=crates/diff-harness/m3/edit-bench
+base=80b06f0
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git archive "$base" crates/engine-{base,core} | tar -x -C "$tmp"
+mkdir -p "$tmp/$bench"
+cp -R "$bench/Cargo.toml" "$bench/src" "$tmp/$bench/"
+python3 -B tests/m3/dcf_bound.py > "$tmp/bound.json"
+run() {
+    local path=$1 input=$2
+    shift 2
+    cargo run --quiet --release --manifest-path "$path/Cargo.toml" "$@" < "$input"
+}
+old=$(run "$tmp/$bench" "$tmp/bound.json")
+new=$(run "$bench" "$tmp/bound.json")
+printf 'M2 bound names: %s\nM3 bound names: %s\n' "$old" "$new"
+[[ ${old##*diff_sha256=} == "${new##*diff_sha256=}" ]]
+printf 'M3 original schema: '
+run "$bench" tests/fixtures/dcf.json --features named-schema
