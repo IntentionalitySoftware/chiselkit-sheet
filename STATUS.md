@@ -17,6 +17,12 @@ Verify with `diff -r oracle/ironcalc-upstream/base crates/engine-base` and `pyth
 | `src/lib.rs` | Appends `pub mod host_entropy;`. | The module the random leaf draws from. |
 | `src/host_entropy.rs` (new) | A thread-local SplitMix64 stream: `reset(seed)`, `state()` and `draw()` (high 53 output bits as a binary64 in `[0,1)`), plus a unit test of the contract's seed-0 reference bits. | Host-injected, deterministic entropy, identical natively and on `wasm32-unknown-unknown`. |
 | `src/functions/math_and_trigonometry/random.rs` | The two target-specific `random()` leaves (`rand::random()` natively, `js_sys::Math::random()` on wasm32) become one `#[inline(never)] fn random() -> f64 { crate::host_entropy::draw() }`. `fn_rand`, `fn_randbetween` and `fn_randarray` are unchanged. | The only entropy source; the layout is the reference one in `scripts/check-m2-evaluator.py`. |
+| `Cargo.toml` (M5) | Features `tz_db` (default) and `tier0_calc` → `tier1_table` → `tier2_finance` → `tier3_full` (includes `tz_db`); `chrono` without default features; `chrono-tz` is the workspace crate `engine-tz` under a Cargo rename; native targets enable `num-traits/std`. Build dependency `toml`. | Tiers are Cargo features. `num-traits/std` makes statrs use std float math natively, as the referee's pristine native build does (GAMMA differed by one ULP through the libm crate). |
+| `build.rs` (M5) | Also reads `tiers.toml` and generates the tier dispatch table and the name table into `OUT_DIR`, from the upstream dispatch `match` in `functions/mod.rs`. | One manifest drives dispatch, admission and artifacts. |
+| `src/lib.rs`, `src/tiers.rs` (new, M5) | `mod tiers;` and the `tier_dispatch!` macro: in a lower tier every function outside it goes to one cold `#N/IMPL` stub, so the linker drops its body; in `tier3_full` the macro is a no-op. | Code size only. Capability is enforced at write time in `engine-core`. |
+| `src/functions/mod.rs` (M5) | One line `crate::tiers::tier_dispatch!(self, kind, args, cell);` immediately before the original dispatch `match`. | The permitted dispatch point. |
+| `src/tz/mod.rs`, `src/tz/utc_tz.rs` (new, M5) | The selector: `os_tz` with `tz_db`, the spike's UTC-only backend without it. | Lower tiers carry no timezone database (NOW/TODAY are tier3 only). |
+| `src/host_entropy.rs`, `random.rs` (M5) | `random(cell)` calls `host_entropy::draw_for(cell)`: with a key installed, a SplitMix64 stream keyed by (seed, transaction, stable sheet ID, row, col) with a per-cell draw ordinal; otherwise the M2 sequential stream. | Per-cell keyed draws: unrelated formulas cannot move a cell's stream. |
 
 The clock is not patched: `engine-core` enables upstream's existing `mock_time` feature and installs the batch clock with `mock_time::set_mock_time`. Timezone code is upstream's (`UTC` workbook; on wasm32 the inline-JS module runs on Node's built-in `Intl`).
 
@@ -330,3 +336,39 @@ Before the fix (engine tree `46d69b3`), the original population's worst was 989/
 | `M4_DEEP=1 M4_SEED=8675309 scripts/verify.sh --m4-only` | exit 0, 90 books | 176 s |
 | `M4_DEEP=1 M4_SEED=3524036786510909159 scripts/verify.sh --m4-only` | exit 0, 90 books | 177 s |
 | CI on chiselkit-sheet#4 at `46d69b3` | green (parity debug, parity release, semantic, verify) | |
+
+## Milestone 5
+
+Done under `docs/contracts/m5.md`. `tiers.toml` is the single build driver: `tier0_calc` (6 functions), `tier1_table` (+42), `tier2_finance` (+57: all 55 upstream financial functions, LET and LAMBDA), `tier3_full` (`"*"`, every remaining function including NOW/TODAY/INFO and the random functions). Only `tier3_full` has `xlsx_io = true`.
+
+- **Admission** (`engine-core/src/capability.rs`). Before IronCalc parses anything, the direct setter, batch validation, schema names and signed writes lex each formula with IronCalc's lexer: nesting above 64 is `FormulaNestingExceeded`; the first function outside the installed tier, in input order, is `CapabilityNotInstalled { required_tier: tierN_name }`. A rejected batch changes nothing (no cell, catalogue entry, tx number, diff, delta or draw). Unknown names and text are left to IronCalc.
+- **Cycles** (`engine-core/src/recalc.rs`, `integrity.rs`). Static members are M3's integrity graph (`StaticGraph::cycles()`, shared with M3, dormant branches included). Their formulas are swapped for a `#CIRC!` formula for the pass and restored after it. A real value read that re-enters an active formula pins every formula on that loop, not downstream consumers. Pins are derived again on every successful transaction.
+- **Depth.** The recursion depth is a count of formulas (level budget 500 over the deepest admitted nesting + 2, at most 512), the same on every build and host, set through upstream's `Model::set_max_evaluation_depth`. Native evaluation runs on its own thread with a 1 GiB stack. No result depends on stack bytes.
+- **Draws and clock.** RAND, RANDBETWEEN and RANDARRAY use the per-cell keyed stream above. NOW/TODAY read `clock_ms` and the named zone from the embedded database, never the process clock or host. On wasm32, `engine-tz` matches zone names in any ASCII case, as pristine wasm's `Intl` does; native stays exact-case like pristine native (ruled necessary by CHIS-42).
+- **Published default.** `engine-core` defaults to `tier3_full` + `exact_tokens` (tiktoken `o200k_base` for `describe_model`). `tiktoken-rs` is optional; no wasm tier links it. Without `exact_tokens`, `describe_model` admits a catalogue only if its UTF-8 byte length fits the budget. A build with no tier feature replays the M1–M3 contracts.
+- **WebAssembly** (`crates/engine-wasm`). An import-free C ABI (`ck_alloc`, `ck_run`, `ck_out_ptr`; `ck_xlsx_roundtrip` with `xlsx_io`) over a hand-written JSON codec. One artifact per tier plus `tier3_full + xlsx_io` (`crates/engine-xlsx`, upstream's xlsx crate on `engine-base`). 16 MiB linear-memory stack.
+
+### Artifacts (gate-measured, `tests/m5/wasm/gate.py`)
+
+| Artifact | raw B | `.br` B | ceiling B | imports |
+| --- | --- | --- | --- | --- |
+| `tier0_calc` | 789,344 | 230,838 | 248,000 | none |
+| `tier1_table` | 949,560 | 269,582 | 291,000 | none |
+| `tier2_finance` | 1,040,101 | 286,604 | 327,000 | none |
+| `tier3_full` | 2,444,169 | 457,070 | 497,000 | none |
+| `tier3_full` + xlsx | 3,059,858 | 637,614 | 688,000 | none |
+
+Evaluator frames are the same in every tier (`evaluate_node_or_union` 432, `evaluate_node_in_context` 48, `evaluate_cell` 208 bytes) and equal the ungated control.
+
+### Host parity
+
+Node, Bun and workerd returned byte-identical snapshots for every artifact: 41 / 45 / 46 / 53 / 53 snapshots (tier0 … tier3, tier3+xlsx); tier3+xlsx also imported, recalculated and exported two stale-cache archives. The cycle differential matched debug and release native and all four wasm tiers.
+
+### Verify (4 vCPU cloud machine, rustc 1.99.0)
+
+| Run | Result |
+| --- | --- |
+| `M5_SEED=8675309 M5_DEEP=1 M5_MULTI_HOST=1 scripts/verify.sh --m5-only` | exit 0: 50,000 refinement cases, 512 graphs × 4 tiers; `evaluator=0 wasm=0 tiers=0 cycles=0` |
+| same, fresh seed 205398758289919325 | exit 0 |
+| `scripts/verify.sh` on the 89c8e5a tree (M5 seed 3527420241577937277) | exit 0: `M2 debug=0 release=0 evaluator=0`, `Semantic gates: M3=0 M4=0 M5=0` |
+
