@@ -116,10 +116,14 @@ def build_candidates(artifacts):
         features = name if n < 4 else "tier3_full,xlsx_io"
         args = ["-p", "engine-wasm", "--target", TARGET, "--no-default-features", "--features", features]
         cmd("cargo", "build", "--target-dir", target, "--release", *args, env=env)
-        names = set(output("cargo", "tree", *args, "-e", "normal", "--prefix", "none", "-f", "{p}",
-                           env=env).splitlines())
-        io_crates = {s.split()[0] for s in names} & {"zip", "quick-xml", "engine-xlsx", "ironcalc"}
+        tree = output("cargo", "tree", *args, "-e", "normal", "--prefix", "none", "--no-dedupe",
+                      "-f", "{p}|{f}", env=env).splitlines()
+        packages = {s.split()[0] for s in tree}
+        io_crates = packages & {"zip", "quick-xml", "engine-xlsx", "ironcalc"}
         assert n == 4 or not io_crates, f"{name}: unexpected ZIP/XML packages: {io_crates}"
+        core = [s.split("|")[1].split(",") for s in tree if s.startswith("engine-core ")]
+        assert core and all("exact_tokens" not in f for f in core) and "tiktoken-rs" not in packages, (
+            f"{name}: production wasm must not link the native exact tokenizer")
         if n == 0:
             assert "version 132 " in output("wasm-opt", "--version"), "Binaryen 132 required"
         named = artifacts / f"{name}.named.wasm"

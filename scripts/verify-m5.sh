@@ -24,4 +24,9 @@ if (( w == 0 )); then tiers+=(--with-wasm); fi
 "${tiers[@]}" || t=$?
 "${cycles[@]}" || c=$?
 echo "M5 candidate exit codes: evaluator=$e wasm=$w tiers=$t cycles=$c"
-(( e == 0 && w == 0 && t == 0 && c == 0 ))
+r=0
+if (( w == 0 )); then
+    python3 -B tests/m5/wasm/round1.py || r=$?
+    echo "M5 red team WASM round 1 exit code: $r"
+fi
+(( e == 0 && w == 0 && t == 0 && c == 0 && r == 0 ))
