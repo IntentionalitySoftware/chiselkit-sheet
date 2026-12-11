@@ -11,6 +11,7 @@ import secrets
 import subprocess
 from tempfile import TemporaryDirectory
 
+from claims import exact_difference
 from integrity import assert_campaign, assert_silent_tamper, expected_flags, integrity_cases, tamper_fixture
 from lineage import Referee, check_lineage_controls, lineage_cases, proof
 
@@ -155,12 +156,9 @@ def compare(name, scenario, actual, expected):
         check(row["flags"] == truth["flags"],
               f"{name} tx {i+1} flags: {row['flags'][:600]} != {truth['flags'][:600]}")
         for j, (got, want) in enumerate(zip(row["proofs"], truth["proofs"], strict=True)):
-            if got != want:
-                pos = next((k for k, (a, b) in enumerate(zip(got, want)) if a != b),
-                           min(len(got), len(want)))
+            if error := exact_difference(got, want):
                 target = scenario["steps"][i]["targets"][j]
-                raise AssertionError(f"{name} tx {i+1} {target} proof offset {pos}: "
-                                     f"{got[pos:pos+140]!r} != {want[pos:pos+140]!r}")
+                raise AssertionError(f"{name} tx {i+1} {target}: {error}")
 
 
 def p99_ns(samples):

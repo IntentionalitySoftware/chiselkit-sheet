@@ -1,7 +1,7 @@
 #[path = "../../wire.rs"]
 mod wire;
 
-use engine_core::{CellValue, Edit, IntegrityFlag, LineageNode, LineageProof, Workbook};
+use engine_core::{CellValue, Edit, IntegrityFlag, LineageNode, PossibleProof, Workbook};
 use engine_store::SqliteStore;
 use serde::Serialize;
 use serde_json::json;
@@ -21,6 +21,20 @@ struct NodeFields<'a> {
 struct ProofFields<'a> {
     target: wire::Addr,
     nodes: Vec<NodeFields<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Claim {
+    Exact(String),
+    Declined {
+        declined: String,
+        possible: PossibleProof,
+    },
+    Unavailable {
+        declined: String,
+        possible_error: String,
+    },
 }
 
 fn main() {
@@ -107,7 +121,20 @@ fn main() {
         let mut ns = Vec::new();
         for target in step.targets {
             let start = Instant::now();
-            let proof: LineageProof = black_box(book.trace_cell(black_box(target)).unwrap());
+            let proof = match black_box(book.trace_cell(black_box(target))) {
+                Ok(proof) => proof,
+                Err(declined) => {
+                    ns.push(start.elapsed().as_nanos() as u64);
+                    proofs.push(match book.trace_cell_possible(target) {
+                        Ok(possible) => Claim::Declined { declined, possible },
+                        Err(possible_error) => Claim::Unavailable {
+                            declined,
+                            possible_error,
+                        },
+                    });
+                    continue;
+                }
+            };
             let nodes: &[LineageNode] = black_box(proof.nodes.as_ref());
             ns.push(start.elapsed().as_nanos() as u64);
             let bytes = serde_json::to_string(&proof).unwrap();
@@ -129,14 +156,17 @@ fn main() {
                 serde_json::to_string(&materialized).unwrap(),
                 "proof fields differ from wire"
             );
-            proofs.push(if args.get(1).is_some_and(|a| a == "fixture") {
-                format!("{:x}", Sha256::digest(bytes.as_bytes()))
-            } else {
-                bytes
-            });
+            proofs.push(Claim::Exact(
+                if args.get(1).is_some_and(|a| a == "fixture") {
+                    format!("{:x}", Sha256::digest(bytes.as_bytes()))
+                } else {
+                    bytes
+                },
+            ));
         }
         for invalid in [(0, 1, 1), (1, 0, 1), (1, 1_048_577, 1), (1, 1, 16_385)] {
             assert!(book.trace_cell(invalid).is_err());
+            assert!(book.trace_cell_possible(invalid).is_err());
         }
         let flags: Vec<IntegrityFlag> = book.verify_integrity().unwrap();
         let flags = serde_json::to_string(&flags).unwrap();

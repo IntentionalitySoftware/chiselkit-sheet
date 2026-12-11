@@ -6,10 +6,12 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from claims import Claim, Qualified, exact_difference
 from gate import build, check, run, wire
 from integrity import CYCLE, ORPHAN
 from lineage import Referee, proof
 from redteam_lineage import case, flag, freeze, obs, step, tag
+from uncertainty import NAMES as UNCERTAIN, freeze_uncertainty
 
 
 def addr(col, row=1):
@@ -65,7 +67,9 @@ class Branch:
                   f"{self.name} tx{tx} control {raw}: oracle {value} != {tag(self.want)}")
             # Only the hand-labeled target is new grammar. Upstream supplies all
             # values, and the existing referee walks any formula-valued inputs.
-            ps = [wire(proof(ref, TARGET, last_tx))]
+            exact = wire(proof(ref, TARGET, last_tx))
+            ps = [Claim(TARGET, exact, Qualified(ref, last_tx, TARGET, set(), reads, reads))
+                  if self.outside else exact]
             frozen.append((ps, wire([])))
         return scenario, frozen
 
@@ -215,37 +219,21 @@ def references():
                step([(index, "2")], [obs(TARGET, 17, index)], flags=[]))
 
 
-def exact_differences(rows, expected):
+def differences(rows, expected, outside=False):
     for tx, (row, (ps, flags)) in enumerate(zip(rows, expected, strict=True), 1):
+        if outside:
+            got, = row["proofs"]
+            if isinstance(got, dict):
+                nodes = got.get("possible", {}).get("nodes", [])
+                if any(n["cell"] == list(TARGET) and list(TARGET) in n["possible_reads"] for n in nodes):
+                    flags = wire([{**flag(CYCLE, TARGET), "certainty": "possible"}])
         if row["flags"] != flags:
             yield f"tx {tx} flags {row['flags']} != {flags}"
         for got, want in zip(row["proofs"], ps, strict=True):
-            if got != want:
-                def summary(raw):
-                    nodes = json.loads(raw)["nodes"]
-                    target = next(n for n in nodes if n["cell"] == list(TARGET))
-                    return {"value": target["value"], "reads": target["reads"], "nodes": len(nodes)}
-                yield f"tx {tx} proof mismatch (summaries: {summary(got)} != {summary(want)})"
-
-
-def outside_differences(rows, expected):
-    """Permit an explicitly conservative superset, but never an unqualified false SCC."""
-    for tx, (row, (ps, _)) in enumerate(zip(rows, expected, strict=True), 1):
-        for f in json.loads(row["flags"]):
-            if f["kind"] == CYCLE and list(TARGET) in f["cells"] and f.get("certainty") != "possible":
-                yield f"tx {tx} confirmed cycle despite dormant self arm: {f}"
-        actual, = (json.loads(p) for p in row["proofs"])
-        node = next(n for n in actual["nodes"] if n["cell"] == list(TARGET))
-        want = next(n for n in json.loads(ps[0])["nodes"] if n["cell"] == list(TARGET))
-        if node["value"] != want["value"] or node["formula"] != want["formula"]:
-            yield f"tx {tx} target does not match upstream"
-        confirmed = set(map(tuple, node["reads"]))
-        wanted = set(map(tuple, want["reads"]))
-        possible = set(map(tuple, node.get("possible_reads", [])))
-        if not wanted <= confirmed | possible:
-            yield f"tx {tx} omits an upstream-selected read"
-        if confirmed - wanted and node.get("certainty") != "conservative":
-            yield f"tx {tx} unlabeled extra reads: {sorted(confirmed - wanted)}"
+            error = want.difference(got) if isinstance(want, Claim) else exact_difference(got, want)
+            if error:
+                target = want.target if isinstance(want, Claim) else json.loads(want)["target"]
+                yield f"tx {tx} {target}: {error}"
 
 
 def main():
@@ -253,16 +241,18 @@ def main():
     refs = dict(references())
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", nargs="+", choices=["debug", "release"], default=["debug", "release"])
-    parser.add_argument("--case", choices=[*bs, *refs], action="append")
+    parser.add_argument("--case", choices=[*bs, *refs, *UNCERTAIN], action="append")
     parser.add_argument("--oracle-only", action="store_true")
     args = parser.parse_args()
-    names = args.case or [*bs, *refs]
+    names = args.case or [*bs, *refs, *UNCERTAIN]
     frozen = {}
     for profile in args.profile:
         oracle = build(profile, "oracle")
         for name in names:
             if name in bs:
                 frozen[profile, name] = bs[name].freeze(oracle)
+            elif name in UNCERTAIN:
+                frozen[profile, name] = freeze_uncertainty(name, oracle)
             else:
                 scenario, controls = refs[name]
                 frozen[profile, name] = scenario, freeze(name, oracle, scenario, controls)
@@ -280,8 +270,7 @@ def main():
                 replay = {**scenario, "steps": [{**step, "cells": []} for step in scenario["steps"]]}
                 for mode, src in (("record", scenario), ("replay", replay)):
                     rows = run(exe, src, mode, db)
-                    diff = outside_differences if name in bs and bs[name].outside else exact_differences
-                    errors = list(diff(rows, expected))
+                    errors = list(differences(rows, expected, outside=name in bs and bs[name].outside))
                     if errors:
                         failed += 1
                         print(f"FAIL {profile} {name} {mode}: {'; '.join(errors)}", flush=True)

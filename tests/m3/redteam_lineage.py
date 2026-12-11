@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from claims import exact_difference
 from gate import build, check, run, wire
 from integrity import CYCLE, ORPHAN, expected_flags
 from lineage import proofs
@@ -142,9 +143,8 @@ def differences(rows, expected):
         if row["flags"] != fs:
             yield f"tx {i} flags: {row['flags']} != {fs}"
         for actual, want in zip(row["proofs"], ps, strict=True):
-            if actual != want:
-                p, q = json.loads(actual), json.loads(want)
-                yield f"tx {i} target {q['target']} proof: {p} != {q}"
+            if error := exact_difference(actual, want):
+                yield f"tx {i} target {json.loads(want)['target']}: {error}"
 
 
 def main():
