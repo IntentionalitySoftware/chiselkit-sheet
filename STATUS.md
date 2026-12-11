@@ -275,43 +275,52 @@ New `engine-core` dependencies: `serde_json` (was a dev-dependency), `sha2 = "0.
 
 ### `describe_model(token_budget)`
 
-Derived from the committed workbook only: authored inputs, IronCalc's stored formulas and the schema names. Nothing reads fixture IDs, labels or positions.
+Derived from the committed workbook only: authored inputs, spill children (occupied, never authored), IronCalc's stored formulas and the schema names. Nothing reads fixture IDs, labels or positions.
 
 - **`s`**: the sheet catalogue in tab order. **`n`**: the `with_schema` names, verbatim.
-- **Blocks**: per sheet, the 8-connected groups of authored cells. A block is **header-led** when it has at least two rows and two columns, its top row is all literals across the full width (only a blank top-left corner is allowed), and either some title is text or the corner is blank (a two-way grid with numeric ticks). A header-less block below a header-led one, separated by exactly one blank row and spanning the same columns, joins it ("blank separator rows inside a statement do not end the statement").
-- **`t`**: every header-led block, `[sheet_id, header_row, first_col, last_row, authored titles]`.
-- **Statements**: a header-led block whose body has formulas, fewer than half of them copied vertically (a ledger's or grid's formulas are copied down). Each body cell right of the row-title column is `Row title / Column title`: a formula is a `k`, a literal a `p`.
-- **Panels**: a header-less block of at least two columns. Each value cell with a literal row title in the first column is labelled by that title (`Title / <column letter>` when a row has several values): a formula is a `k`, a literal a `p`. Single-column blocks (titles) emit nothing.
-- **Named parameters**: every schema name that is a single cell not holding a formula is a `p` labelled by the name; it replaces any other label at that address.
-- **`f`**: copied formulas are grouped by IronCalc's per-sheet shared-formula index (its R1C1 copy-translation identity) and array kind. Each 4-connected group of equal formulas is emitted as its maximal rectangle; a non-rectangular group is split greedily (extend right, then down, row-major). Singletons are not templates. The anchor is the top-left authored input.
+- **Regions**: per sheet, the 4-connected groups of occupied cells (authored inputs and spill children). Cells that touch only at a corner are different regions.
+- **Field row and captions**: in a region of at least two rows and columns, a leading row of authored text that is sparser than the all-text row under it is a caption, not a field. The field row is the first row below the captions. It is header-led when it has at least one row beneath it, at least two cells, and every cell is a literal or a formula that computes text (`="FY "&2028`); some title must be text, unless the top-left corner is blank (a two-way grid with numeric ticks). Blank interior titles are allowed and spelled `""`. Two or more captions directly above one field row title side-by-side tables: each owns the columns from its caption up to the next caption, and its own record count.
+- **Blank separators**: a header-less region below a table, in the table's first column and within its span, with only blank rows (any number) between them within that span, continues the table.
+- **`t`**: every header-led table, `[sheet_id, header_row, first_col, last_row, authored titles]`. Spill children count toward `last_row`.
+- **Statements versus ledgers**: a table is a statement when its body has a formula and every body row is labelled, in its first column, by an authored text caption without digits: a line named in words. Each body cell right of the label is then `Line / Column title`: a formula is a `k`, a literal a `p`. Rows keyed by identifiers (codes with numbers), numbers, formulas or spilled series are records of a ledger, addressed through `t` only. The vote on copied formulas is gone: a statement may copy one revaluation down every line, and a ledger may override most of its copies.
+- **Panels**: a header-less region of at least two columns. Each value cell with a literal row title in the first column is labelled by that title (`Title / <column letter>` when a row has several values): a formula is a `k`, a literal a `p`. Single-column regions (titles) emit nothing.
+- **Named parameters**: every schema name that denotes one cell (see names below) holding neither a formula nor a spilled value is a `p` labelled by the name; it replaces any other label at that address.
+- **`f`**: copied formulas are grouped by IronCalc's per-sheet shared-formula index (its R1C1 copy-translation identity) and array kind, then into 4-connected classes. Each class is tiled disjointly by rectangles. Four tilings are built: row runs stacked down while consecutive rows share a span, column runs stacked across, and the two greedy sweeps (right then down, down then right). The first with the fewest singletons wins, so a literal punched into a copied grid never strands a copied cell when a complete tiling exists. Singletons are not templates. The anchor is the top-left authored input. Spill children are never templates.
 - Arrays are sorted by tab, row and column. The digest is compact `serde_json` in the key order `s,n,p,k,t,f`. If its byte length exceeds the budget, it is counted with `o200k_base().encode_ordinary` (a token is at least one byte, so a shorter text always fits). Over budget returns `Err` and keeps the previous handles.
 
 ### `apply_semantic_patch(ops, clock_ms, seed)`
 
-Every operation resolves before anything is applied: `p`/`k` by exact sheet name and a unique label in the last successful describe, `t` by table index, a unique exact header and an in-range data-row offset, and `n` by a schema name (case-insensitive) whose expression is a single-sheet rectangle, including whole rows or columns, with nonnegative in-range offsets. Any unknown handle, ambiguity, wrong arity, non-integer index, negative or out-of-range offset rejects the whole patch with no transaction. The writes then go to M2 `apply_batch` as one batch (empty patches included). The reply is `{"tx","k","other"}` from M2's `recomputed_dependents`. KPI pairs are sorted by digest index; padded Base64 of big-endian binary64 before/after pairs when all are numbers, else M2-tagged `[before,after]` pairs. The rest is `[count, Base64 SHA-256]` over `[sheet_id,row,col,before,after]\n` records. `apply_semantic_patch_journaled` also returns the batch's `RowDelta` for persistence.
+Every patch resolves against the **last successful describe**. With none, the patch (even an empty one) rejects without a transaction: the contract resolves operations and partitions the scoped diff at that describe's KPI handles, and a named write committed without them would hide moved KPIs in `other`. A later failed describe keeps the previous handles. Every operation resolves before anything is applied: `p`/`k` by exact sheet name and a unique label, `t` by table index, a unique exact header and an in-range data-row offset, and `n` by a schema name that denotes one rectangle, with nonnegative in-range offsets. Any unknown handle, ambiguity, computed name, wrong arity, non-integer index, negative or out-of-range offset rejects the whole patch with no transaction. The writes then go to M2 `apply_batch` as one batch (empty patches included). The reply is `{"tx","k","other"}` from M2's `recomputed_dependents`. KPI pairs are sorted by digest index; padded Base64 of big-endian binary64 before/after pairs when all are numbers, else M2-tagged `[before,after]` pairs. The rest is `[count, Base64 SHA-256]` over `[sheet_id,row,col,before,after]\n` records. `apply_semantic_patch_journaled` also returns the batch's `RowDelta` for persistence.
 
-**Durable bindings**: `resolve_binding` maps `["p"|"k",stable_sheet_id,label]` to the current `[kind,index,sheet_name,label]` handle of the last successful describe, and `["n",name]` to `["n",name,rows,cols,writable]` (writable = no stored formula inside). Missing or ambiguous keys fail closed. `schema_names()` returns the names to persist beside the journal.
+**Names**: a schema name matches as IronCalc matches names, by `to_uppercase` equality (`MASSE` finds `Maße`, `TARÍF` finds `Taríf`), and the canonical spelling is the schema's. Its cells are those IronCalc's own reading of the name formula gives, mirrored from `Model::parse_defined_names` with IronCalc's public lexer and parser (`engine-base` stays byte-identical to upstream): a lone reference or range token naming an existing sheet (quoted names included), or else the parsed formula when it is exactly one sheet-qualified reference or range with absolute corners. Parentheses and leading spaces therefore resolve (`(Sheet1!$B$2:$C$3)`, `= Sheet1!$B$2:$C$3`). `1+Sheet1!$B$2` is arithmetic over `Sheet1!B2`, not the tab `1+Sheet1`, and has no cells to write, like unions, functions, constants and relative references (which move with the calling cell).
+
+**Durable bindings**: `resolve_binding` maps `["p"|"k",stable_sheet_id,label]` to the current `[kind,index,sheet_name,label]` handle of the last successful describe, and `["n",name]` to `["n",canonical,rows,cols,writable]`, where writable means no cell inside stores a formula or a spilled value. A `n` write to a non-writable rectangle is still an ordinary M2 write (the contract allows overriding outputs); it is just never advertised as an editable assumption. Missing, ambiguous or computed names fail closed. `schema_names()` returns the names to persist beside the journal.
 
 ### Measured tokens (candidate output, `tiktoken-rs` o200k_base in `cargo test`)
 
-Worst over three runs at engine tree `46d69b3`: the full `scripts/verify.sh` (M4 seed 2963350656760398235), the deep `M4_SEED=8675309` and a fresh deep seed 3524036786510909159. Digest includes the post-patch refresh; variants are 17 per family.
+Round-one fix (CHIS-37 seeds and one fresh seed), worst over nine `M4_DEEP=1 M4_SEED=<seed> scripts/verify.sh --m4-only` release runs (90 original books each) plus a 192-book detection sweep (`red_detection.py --seed 3399387357538020082 --variants 12`):
 
-| Book | Locked digest | Locked triple diff | Worst variant digest | Worst variant triple diff |
-| --- | --- | --- | --- | --- |
-| `budget-vs-actuals` | 532 | 97 | 647 | 104 |
-| `cap-table-waterfall` | 598 | 117 | 700 | 123 |
-| `dcf` | 759 | 100 | 910 | 101 |
-| `freight-tariff` | 510 | 101 | 612 | 103 |
-| `inventory-ledger` | 456 | 70 | 569 | 80 |
-| `loan-amortization` | 546 | 106 | 658 | 119 |
-| `payroll-register` | 492 | 116 | 592 | 120 |
-| `pricing-calculator` | 512 | 98 | 619 | 101 |
-| `saas-cohort` | 512 | 81 | 607 | 85 |
-| `three-statement` | 873 | 134 | **989** | **139** |
+| Population | Worst digest | Worst triple diff |
+| --- | --- | --- |
+| Original 90 books per run (locked + 8 variants per family) | 983 (`three-statement` variant) | 146 |
+| Red-team detection books, 16 per run, 8 seeds | 461 | 117 |
+| Red-team detection sweep, 192 books | 466 | 120 |
+| `formula_header_budget` (10k+ cells, was 6,343 and `Err`) | 201, equal to the independent reference | 55 |
 
-Budgets: 1,500 and 200. Labels matched bijectively on every book in these runs, and in a separate digest-only sweep of 270 more variants (seeds 11, 2024 and 990001, eight per family).
+Budgets: 1,500 and 200. Seeds: 73, 3399387357538020082, 3399387357538020083, 4105275578881015801, 2677858814070152778, 2088240490759803399, 507287331556991931 and fresh 2938277984489415523. All exited 0: 0/16 detection books failed, 9/9 patch tests, spill diff OK.
 
-Native release latency on this VM (seed 73, 20 books): warm describe 16.8–37.9 ms; the first describe in a process is up to 120.6 ms, because it loads the o200k ranks. A three-assumption patch (full M2 batch plus diff) takes 9.7–29.4 ms.
+Before the fix (engine tree `46d69b3`), the original population's worst was 989/139 over three runs; locked `three-statement` 873/134.
+
+### Red-team round 1 (CHIS-37): root causes
+
+| Defect | Root cause | Fix |
+| --- | --- | --- |
+| Wrong-sheet write through `1+Sheet1!$B$2` | Names were read by a private text parser that split at the last `!`, so arithmetic over `Sheet1!B2` became a reference to the tab `1+Sheet1` | Names resolve only through IronCalc's own reading of the name formula (lexer, then parser), mirrored with its public API; anything but one sheet-qualified absolute rectangle has no cells, rejects the whole batch and consumes no tx |
+| Spill children offered as writable inputs; spilled tables too short | Writability only looked for stored formulas, and detection only saw authored cells | Spill children are occupied but derived: they extend regions and `last_row`, are never labels, parameters or templates, and make a name non-writable |
+| Feasible books over budget or unaddressable (formula headers, statement/ledger votes, captions, blank headers, multi-row gaps, diagonal contact, side-by-side registers) | One 8-connected block per group, a literal-only first row, one same-span blank separator, and a majority vote on vertically copied formulas | 4-connected regions; caption rows and caption-segmented columns; text-valued formula titles and blank titles; any number of blank rows inside a table's span; statement = calculated body with every line named in words, ledger otherwise |
+| Named write after a failed first describe | `n` ops resolved without a description and committed with no KPI partition | Patches reject until a describe succeeds, as the contract resolves every operation against the last successful describe (the safer reading); earlier handles still survive a failed refresh |
+| `MASSE`/`TARÍF` canonical name `""`; `(…)` and `= …` rectangles rejected | Canonical lookup used ASCII case folding while lookup used Unicode; the text parser rejected spellings IronCalc accepts | One `to_uppercase` match, as IronCalc compares names; IronCalc's parser decides the rectangle |
+| Copied cell stranded after a penultimate-row override | A single greedy right-then-down partition | Four tilings (row runs stacked, column runs stacked, both greedy sweeps); the first with the fewest singletons wins |
 
 ### Verify (4 vCPU cloud machine, rustc 1.99.0)
 
