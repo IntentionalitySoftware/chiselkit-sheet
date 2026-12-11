@@ -13,6 +13,7 @@ if (( $# )); then
         exit 2
     fi
     profiles=("$2")
+    export M4_PROFILE="$2"
 fi
 
 echo '==> Checking oracle contents'
@@ -30,8 +31,17 @@ scripts/check-boundaries.sh
 export CARGO_TARGET_DIR="$PWD/target"
 run_m4() {
     echo '==> Checking M4 labels, semantic addressability, oracle parity and token budgets'
+    export M4_SEED="${M4_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
     python3 -B -m unittest discover -s tests/m4 &&
-        python3 -B tests/m4/gate.py
+        python3 -B tests/m4/gate.py || return 1
+    local spills=0 detection=0 patches=0
+    local profile=${M4_PROFILE:-release}
+    python3 -B tests/m4/red_spill_diff.py || spills=$?
+    python3 -B tests/m4/red_detection.py --seed "$M4_SEED" || detection=$?
+    cargo test --profile "${profile/debug/dev}" --manifest-path crates/diff-harness/m4/candidate/Cargo.toml \
+        --test red_patches || patches=$?
+    echo "M4 red team $profile: spill-diff=$spills detection=$detection patches=$patches"
+    ((spills == 0 && detection == 0 && patches == 0))
 }
 if [[ $scope == m4-only ]]; then
     run_m4
