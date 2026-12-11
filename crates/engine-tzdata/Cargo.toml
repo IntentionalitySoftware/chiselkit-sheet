@@ -1,0 +1,17 @@
+[package]
+name = "engine-tzdata"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "chrono-tz 0.10.4 generated from the IANA tzdb release in tz/, the one the pristine wasm oracle's ICU embeds"
+
+[dependencies]
+chrono = { version = "0.4.25", default-features = false }
+phf = { version = "0.12", default-features = false }
+
+[build-dependencies]
+chrono-tz-build = "=0.5.0"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("arbitrary", "std"))'] }
