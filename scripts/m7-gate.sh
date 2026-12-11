@@ -44,6 +44,7 @@ case "${1:-}" in
         python3 -Bu tests/m7/session.py --contention || rc=1
         python3 -Bu tests/m7/session_atomic.py || rc=1
         python3 -Bu tests/m7/session_eviction.py "$checker" || rc=1
+        python3 -Bu tests/m7/session_fault.py "$checker" || rc=1
         exit "$rc"
         ;;
     tlc)
