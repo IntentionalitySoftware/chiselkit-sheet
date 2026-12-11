@@ -6,13 +6,23 @@
 //! recalculates the whole workbook, and the diff is derived by comparing
 //! every cell's typed value before and after the batch.
 
+mod integrity;
 mod journal;
+mod lineage;
+mod probe;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
-use engine_base::{cell::CellValue as RawValue, host_entropy, mock_time, types::CellType, Model};
+use engine_base::{
+    cell::CellValue as RawValue, host_entropy, mock_time, types::CellType, DefinedNameEntry, Model,
+};
+use serde::ser::{SerializeStruct, Serializer};
+use serde::Serialize;
 
 pub use journal::{formula_hash, CellChange, Edit, MutationDiff, RowDelta};
+
+use lineage::{FxMap, Graph, Values};
 
 const WORKBOOK_NAME: &str = "Book1";
 const LOCALE: &str = "en";
@@ -23,6 +33,166 @@ const LAST_COLUMN: i32 = 16_384;
 
 /// A cell by `(sheet index, row, column)`.
 type Key = (u32, i32, i32);
+
+/// A cell by `(stable sheet ID, row, column)`, rows and columns one-based.
+pub type Addr = (u32, i32, i32);
+
+/// One address of a lineage proof.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineageNode {
+    pub cell: Addr,
+    pub value: CellValue,
+    /// The verbatim authored input of a stored formula; `None` otherwise.
+    pub formula: Option<Arc<str>>,
+    /// Direct resolved reads, ascending by address, without duplicates.
+    pub reads: Reads,
+    /// The latest committed batch that set this non-formula, non-spill address.
+    pub last_tx: Option<u64>,
+}
+
+/// The direct reads of a proof node, in shared immutable storage. A node
+/// without reads holds no storage at all.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Reads(Option<Arc<[Addr]>>);
+
+impl From<Vec<Addr>> for Reads {
+    fn from(reads: Vec<Addr>) -> Self {
+        Reads((!reads.is_empty()).then(|| Arc::from(reads)))
+    }
+}
+
+impl AsRef<[Addr]> for Reads {
+    fn as_ref(&self) -> &[Addr] {
+        self.0.as_deref().unwrap_or(&[])
+    }
+}
+
+impl std::ops::Deref for Reads {
+    type Target = [Addr];
+    fn deref(&self) -> &[Addr] {
+        self.as_ref()
+    }
+}
+
+/// The reflexive transitive closure of `target` over current direct reads,
+/// one node per address, ascending by address.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineageProof {
+    pub target: Addr,
+    pub nodes: Vec<LineageNode>,
+}
+
+/// The kind of an integrity flag. The order is the lexical order of the names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub enum IntegrityKind {
+    CircularReference,
+    FormulaOverrideDetected,
+    OrphanNumericRow,
+}
+
+/// One integrity finding: its kind and the cells, ascending by address.
+/// A finding that rests on possible reads alone says so; it serializes a
+/// `"certainty":"possible"` member, which exact findings never have.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IntegrityFlag {
+    pub kind: IntegrityKind,
+    pub cells: Vec<Addr>,
+    pub certainty: Certainty,
+}
+
+/// Whether a finding or a read is established or only possible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Certainty {
+    #[default]
+    Exact,
+    Possible,
+}
+
+impl Serialize for IntegrityFlag {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let possible = self.certainty == Certainty::Possible;
+        let mut flag = serializer.serialize_struct("IntegrityFlag", 2 + possible as usize)?;
+        flag.serialize_field("kind", &self.kind)?;
+        flag.serialize_field("cells", &self.cells)?;
+        if possible {
+            flag.serialize_field("certainty", "possible")?;
+        }
+        flag.end()
+    }
+}
+
+/// One address of a qualified lineage proof: its confirmed reads, and the
+/// reads that only a selector IronCalc's answers could not settle would make.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PossibleNode {
+    pub cell: Addr,
+    pub value: CellValue,
+    pub formula: Option<Arc<str>>,
+    pub reads: Reads,
+    pub possible_reads: Vec<Addr>,
+    pub last_tx: Option<u64>,
+    /// `Exact` when `reads` are all of this node's reads; `Possible` when
+    /// they are a lower bound and `possible_reads` the rest of a superset.
+    pub certainty: Certainty,
+}
+
+/// The closure of `target` over confirmed and possible reads: an explicitly
+/// conservative trace, for formulas whose exact lineage cannot be proved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PossibleProof {
+    pub target: Addr,
+    pub nodes: Vec<PossibleNode>,
+}
+
+impl Serialize for PossibleNode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut node = serializer.serialize_struct("PossibleNode", 7)?;
+        node.serialize_field("cell", &self.cell)?;
+        node.serialize_field("value", &self.value)?;
+        node.serialize_field("formula", &self.formula.as_deref())?;
+        node.serialize_field("reads", self.reads.as_ref())?;
+        node.serialize_field("possible_reads", &self.possible_reads)?;
+        node.serialize_field("last_tx", &self.last_tx)?;
+        node.serialize_field(
+            "certainty",
+            match self.certainty {
+                Certainty::Exact => "exact",
+                Certainty::Possible => "conservative",
+            },
+        )?;
+        node.end()
+    }
+}
+
+impl Serialize for PossibleProof {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut proof = serializer.serialize_struct("PossibleProof", 2)?;
+        proof.serialize_field("target", &self.target)?;
+        proof.serialize_field("nodes", &self.nodes)?;
+        proof.end()
+    }
+}
+
+impl Serialize for LineageNode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut node = serializer.serialize_struct("LineageNode", 5)?;
+        node.serialize_field("cell", &self.cell)?;
+        node.serialize_field("value", &self.value)?;
+        node.serialize_field("formula", &self.formula.as_deref())?;
+        node.serialize_field("reads", self.reads.as_ref())?;
+        node.serialize_field("last_tx", &self.last_tx)?;
+        node.end()
+    }
+}
+
+impl Serialize for LineageProof {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut proof = serializer.serialize_struct("LineageProof", 2)?;
+        proof.serialize_field("target", &self.target)?;
+        proof.serialize_field("nodes", &self.nodes)?;
+        proof.end()
+    }
+}
 
 /// The evaluated value of one cell.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,8 +220,16 @@ pub struct Workbook {
     /// Stable sheet IDs, by tab index. Sheets are only ever appended.
     ids: Vec<u32>,
     /// The last nonempty input of every authored cell, verbatim.
-    inputs: BTreeMap<Key, String>,
+    inputs: BTreeMap<Key, Arc<str>>,
     tx_id: u64,
+    /// The latest committed batch that set each address.
+    last_tx: FxMap<Key, u64>,
+    /// Literals whose committed preimage was a stored formula, and which
+    /// have stayed literals since.
+    overrides: BTreeSet<Key>,
+    /// The direct-read graph of the current committed state, built by the
+    /// first `trace_cell` or `verify_integrity` after a commit.
+    lineage: OnceLock<Arc<Graph>>,
 }
 
 /// The batch clock and entropy stream, installed on this thread for one
@@ -102,12 +280,172 @@ impl Workbook {
             ids,
             inputs: BTreeMap::new(),
             tx_id: 0,
+            last_tx: FxMap::default(),
+            overrides: BTreeSet::new(),
+            lineage: OnceLock::new(),
+        })
+    }
+
+    /// Creates an empty workbook with the sheet catalog `sheets` (first
+    /// `(1, "Sheet1")`) and workbook-scoped defined names `(name, expression)`.
+    /// This is setup, not a batch: the first `apply_batch` is still tx 1.
+    pub fn with_schema(
+        sheets: &[(u32, String)],
+        names: &[(String, String)],
+    ) -> Result<Self, String> {
+        let mut book = Self::new()?;
+        match sheets.first() {
+            Some((1, name)) if name == "Sheet1" => {}
+            _ => return Err("the catalog must start with (1, \"Sheet1\")".into()),
+        }
+        let ops: Vec<Edit> = sheets[1..]
+            .iter()
+            .map(|(sheet_id, name)| Edit::AddSheet {
+                sheet_id: *sheet_id,
+                name: name.clone(),
+            })
+            .collect();
+        book.validate(&ops, 0)?;
+        for (i, (sheet_id, name)) in sheets.iter().enumerate().skip(1) {
+            book.model.insert_sheet(name, i as u32, Some(*sheet_id))?;
+            book.ids.push(*sheet_id);
+        }
+        for (name, expression) in names {
+            book.model
+                .new_defined_name(DefinedNameEntry::new(name, expression))?;
+        }
+        Ok(book)
+    }
+
+    /// The lineage proof of `target` in the current committed workbook.
+    /// Never evaluates the workbook: the first query after a commit has
+    /// IronCalc evaluate selector probes on a frozen scratch copy.
+    ///
+    /// The proof is exact. When some node of the closure has reads that
+    /// only a selector IronCalc's answers could not settle would make (a
+    /// volatile predicate, a lambda, a predicate reading its own cycle),
+    /// this declines with an error; [`Workbook::trace_cell_possible`]
+    /// returns the explicitly conservative trace.
+    pub fn trace_cell(&self, target: Addr) -> Result<LineageProof, String> {
+        let key = self.target_key(target)?;
+        let graph = self.graph()?;
+        match graph.vertex(key) {
+            Some(v) => graph.trace(target, v).map_err(|cell| {
+                format!(
+                    "the lineage of {target:?} is not exact: the reads of {cell:?} are only \
+                     possible; use trace_cell_possible"
+                )
+            }),
+            None => Ok(LineageProof {
+                target,
+                nodes: vec![self.blank_node(target, key)],
+            }),
+        }
+    }
+
+    /// The conservative trace of `target`: the closure over confirmed and
+    /// possible reads, each node labelled exact or conservative.
+    pub fn trace_cell_possible(&self, target: Addr) -> Result<PossibleProof, String> {
+        let key = self.target_key(target)?;
+        let graph = self.graph()?;
+        let exact = |node: &LineageNode| PossibleNode {
+            cell: node.cell,
+            value: node.value.clone(),
+            formula: node.formula.clone(),
+            reads: node.reads.clone(),
+            possible_reads: Vec::new(),
+            last_tx: node.last_tx,
+            certainty: Certainty::Exact,
+        };
+        let Some(start) = graph.vertex(key) else {
+            return Ok(PossibleProof {
+                target,
+                nodes: vec![exact(&self.blank_node(target, key))],
+            });
+        };
+        let closure = graph.closure(start, true);
+        if let Some(v) = closure.vertices.iter().find(|v| graph.wild[**v as usize]) {
+            return Err(format!(
+                "the lineage of {target:?} has no enumerable bound: a dynamic reference of {:?} \
+                 may read any cell",
+                graph.nodes[*v as usize].cell
+            ));
+        }
+        let nodes = closure
+            .vertices
+            .iter()
+            .map(|&v| {
+                let v = v as usize;
+                let mut node = exact(&graph.nodes[v]);
+                if graph.approximate[v] {
+                    node.certainty = Certainty::Possible;
+                    node.possible_reads = graph
+                        .possible(v)
+                        .iter()
+                        .map(|w| graph.nodes[*w as usize].cell)
+                        .collect();
+                }
+                node
+            })
+            .collect();
+        Ok(PossibleProof { target, nodes })
+    }
+
+    fn target_key(&self, (sheet_id, row, col): Addr) -> Result<Key, String> {
+        let sheet = self.index(sheet_id).ok_or("unknown sheet ID")?;
+        if !(1..=LAST_ROW).contains(&row) || !(1..=LAST_COLUMN).contains(&col) {
+            return Err(format!("cell ({row}, {col}) is outside the sheet"));
+        }
+        Ok((sheet, row, col))
+    }
+
+    fn blank_node(&self, target: Addr, key: Key) -> LineageNode {
+        LineageNode {
+            cell: target,
+            value: CellValue::Blank,
+            formula: None,
+            reads: Reads::default(),
+            last_tx: self.last_tx.get(&key).copied(),
+        }
+    }
+
+    /// Formula overrides, orphan numeric rows next to summed ranges and
+    /// structural cycles in the current committed workbook, sorted.
+    pub fn verify_integrity(&self) -> Result<Vec<IntegrityFlag>, String> {
+        let values = self.values()?;
+        Ok(integrity::State {
+            model: &self.model,
+            ids: &self.ids,
+            inputs: &self.inputs,
+            values: &values,
+            overrides: &self.overrides,
+        }
+        .flags())
+    }
+
+    fn graph(&self) -> Result<Arc<Graph>, String> {
+        if let Some(graph) = self.lineage.get() {
+            return Ok(graph.clone());
+        }
+        let values = self.values()?;
+        let graph = Arc::new(self.build_graph(&values));
+        Ok(self.lineage.get_or_init(|| graph).clone())
+    }
+
+    fn build_graph(&self, values: &Values) -> Graph {
+        Graph::build(lineage::Inputs {
+            model: &self.model,
+            ids: &self.ids,
+            inputs: &self.inputs,
+            values,
+            last_tx: &self.last_tx,
         })
     }
 
     /// Appends a sheet named `name`.
     pub fn add_sheet(&mut self, name: &str) -> Result<(), String> {
         self.model.add_sheet(name)?;
+        self.lineage = OnceLock::new();
         let id = self
             .model
             .workbook
@@ -130,12 +468,14 @@ impl Workbook {
         self.model
             .set_user_input(sheet, row, column, input.to_string())?;
         self.record_input((sheet, row, column), input);
+        self.lineage = OnceLock::new();
         Ok(())
     }
 
     /// Recalculates every formula in the workbook.
     pub fn evaluate(&mut self) -> Result<(), String> {
         self.model.evaluate();
+        self.lineage = OnceLock::new();
         Ok(())
     }
 
@@ -182,7 +522,7 @@ impl Workbook {
         if !(1..=LAST_ROW).contains(&row) || !(1..=LAST_COLUMN).contains(&col) {
             return Err(format!("cell ({row}, {col}) is outside the sheet"));
         }
-        Ok(self.inputs.get(&(sheet, row, col)).cloned())
+        Ok(self.inputs.get(&(sheet, row, col)).map(|s| s.to_string()))
     }
 
     /// Applies `ops` in order as one transaction and recalculates the whole
@@ -196,6 +536,19 @@ impl Workbook {
     ) -> Result<(MutationDiff, RowDelta), String> {
         self.validate(&ops, seed)?;
         let before = self.values()?;
+        let preimage: Vec<(Key, bool)> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Edit::Set {
+                    sheet_id, row, col, ..
+                } => self.index(*sheet_id).map(|sheet| {
+                    let key = (sheet, *row, *col);
+                    (key, self.stores_formula(key))
+                }),
+                Edit::AddSheet { .. } => None,
+            })
+            .collect();
+        self.lineage = OnceLock::new();
         let _host = HostScope::install(clock_ms, seed);
         let mut written: BTreeSet<Key> = BTreeSet::new();
         for op in &ops {
@@ -222,6 +575,17 @@ impl Workbook {
         self.model.evaluate();
         let after = self.values()?;
         self.tx_id += 1;
+        for key in &written {
+            self.last_tx.insert(*key, self.tx_id);
+        }
+        let (model, inputs) = (&self.model, &self.inputs);
+        self.overrides
+            .retain(|key| integrity::is_literal(model, inputs, *key));
+        for (key, was_formula) in preimage {
+            if was_formula && integrity::is_literal(model, inputs, key) {
+                self.overrides.insert(key);
+            }
+        }
         let diff = self.diff(before, after, &written);
         let delta = RowDelta {
             tx_id: self.tx_id,
@@ -253,7 +617,7 @@ impl Workbook {
         if input.is_empty() {
             self.inputs.remove(&key);
         } else {
-            self.inputs.insert(key, input.to_string());
+            self.inputs.insert(key, Arc::from(input));
         }
     }
 
@@ -312,8 +676,8 @@ impl Workbook {
     }
 
     /// The typed value of every nonblank cell.
-    fn values(&self) -> Result<HashMap<Key, CellValue>, String> {
-        let mut values = HashMap::new();
+    fn values(&self) -> Result<Values, String> {
+        let mut values = Values::default();
         for key in self.occupied() {
             let value = self.cell_value(key.0, key.1, key.2)?;
             if value != CellValue::Blank {
@@ -326,12 +690,7 @@ impl Workbook {
     /// The written cells, each from its value before the batch to its value
     /// after, and every other cell whose typed value moved, each sorted by
     /// stable sheet ID, row and column.
-    fn diff(
-        &self,
-        mut before: HashMap<Key, CellValue>,
-        mut after: HashMap<Key, CellValue>,
-        written: &BTreeSet<Key>,
-    ) -> MutationDiff {
+    fn diff(&self, mut before: Values, mut after: Values, written: &BTreeSet<Key>) -> MutationDiff {
         let change = |key: Key, before: Option<CellValue>, after: Option<CellValue>| CellChange {
             sheet_id: self.ids[key.0 as usize],
             row: key.1,
@@ -623,5 +982,615 @@ mod batch_tests {
             diff.changed_inputs[0].after,
             CellValue::Error("#CIRC!".into())
         );
+    }
+
+    fn proof_json(wb: &Workbook, target: Addr) -> String {
+        serde_json::to_string(&wb.trace_cell(target).unwrap()).unwrap()
+    }
+
+    fn reads_of(wb: &Workbook, target: Addr, cell: Addr) -> Vec<Addr> {
+        let proof = wb.trace_cell(target).unwrap();
+        let node = proof.nodes.iter().find(|n| n.cell == cell).unwrap();
+        node.reads.as_ref().to_vec()
+    }
+
+    fn flags_json(wb: &Workbook) -> String {
+        serde_json::to_string(&wb.verify_integrity().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn proof_matches_the_contract_example() {
+        let mut wb = Workbook::new().unwrap();
+        apply(&mut wb, vec![set(1, 1, 1, "2"), set(1, 1, 2, "=A1+A1")]);
+        assert_eq!(
+            proof_json(&wb, (1, 1, 2)),
+            r#"{"target":[1,1,2],"nodes":[{"cell":[1,1,1],"value":["number","4000000000000000"],"formula":null,"reads":[],"last_tx":1},{"cell":[1,1,2],"value":["number","4010000000000000"],"formula":"=A1+A1","reads":[[1,1,1]],"last_tx":null}]}"#
+        );
+        apply(&mut wb, vec![set(1, 1, 2, "+A1")]);
+        let proof = wb.trace_cell((1, 1, 2)).unwrap();
+        assert_eq!(proof.nodes[1].formula.as_deref(), Some("+A1"));
+        for invalid in [(0, 1, 1), (1, 0, 1), (1, 1_048_577, 1), (1, 1, 16_385)] {
+            assert!(wb.trace_cell(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn reads_follow_selected_arms_and_dynamic_targets() {
+        let mut wb = Workbook::with_schema(
+            &[(1, "Sheet1".into()), (47, "Rate Table".into())],
+            &[("Rate".into(), "'Rate Table'!$A$2".into())],
+        )
+        .unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(47, 2, 1, "5"),
+                set(1, 1, 1, "TRUE"),
+                set(1, 1, 2, "=IF(A1,Rate,C1)"),
+                set(1, 2, 1, "=\"'Rate Table'!A\"&2"),
+                set(1, 2, 2, "=INDIRECT(A2)"),
+                set(1, 3, 1, "1"),
+                set(1, 3, 2, "=SUM(OFFSET(D1,A3,0,2,1))"),
+                set(1, 4, 2, "=IF(1/0,C1,C2)"),
+                set(1, 5, 2, "=INDIRECT(\"Missing!A1\")"),
+            ],
+        );
+        assert_eq!(reads_of(&wb, (1, 1, 2), (1, 1, 2)), [(1, 1, 1), (47, 2, 1)]);
+        assert_eq!(reads_of(&wb, (1, 2, 2), (1, 2, 2)), [(1, 2, 1), (47, 2, 1)]);
+        assert_eq!(
+            reads_of(&wb, (1, 3, 2), (1, 3, 2)),
+            [(1, 2, 4), (1, 3, 1), (1, 3, 4)]
+        );
+        assert_eq!(reads_of(&wb, (1, 4, 2), (1, 4, 2)), []);
+        assert_eq!(reads_of(&wb, (1, 5, 2), (1, 5, 2)), []);
+        apply(&mut wb, vec![set(1, 1, 1, "FALSE")]);
+        assert_eq!(reads_of(&wb, (1, 1, 2), (1, 1, 2)), [(1, 1, 1), (1, 1, 3)]);
+        let proof = wb.trace_cell((1, 1, 2)).unwrap();
+        let blank = proof.nodes.iter().find(|n| n.cell == (1, 1, 3)).unwrap();
+        assert_eq!(
+            (blank.value.clone(), blank.last_tx),
+            (CellValue::Blank, None)
+        );
+    }
+
+    #[test]
+    fn range_operator_spans_a_multi_cell_offset_endpoint() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "1"),
+                set(1, 1, 3, "=SUM(B2:OFFSET(B2,0,0,2,2))"),
+                set(1, 1, 4, "=SUM(B2:OFFSET(D5:D6,0,A1))"),
+            ],
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 1, 3), (1, 1, 3)),
+            [(1, 2, 2), (1, 2, 3), (1, 3, 2), (1, 3, 3)]
+        );
+        let wide: Vec<_> = (2..=6)
+            .flat_map(|r| (2..=5).map(move |c| (1, r, c)))
+            .chain([(1, 1, 1)])
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        assert_eq!(reads_of(&wb, (1, 1, 4), (1, 1, 4)), wide);
+    }
+
+    #[test]
+    fn diamonds_share_nodes_and_cycles_stop() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "1"),
+                set(1, 1, 2, "=A1"),
+                set(1, 1, 3, "=A1"),
+                set(1, 1, 4, "=B1+C1"),
+                set(1, 2, 1, "=B2"),
+                set(1, 2, 2, "=A2"),
+            ],
+        );
+        let cells: Vec<Addr> = wb
+            .trace_cell((1, 1, 4))
+            .unwrap()
+            .nodes
+            .iter()
+            .map(|n| n.cell)
+            .collect();
+        assert_eq!(cells, [(1, 1, 1), (1, 1, 2), (1, 1, 3), (1, 1, 4)]);
+        assert_eq!(wb.trace_cell((1, 2, 1)).unwrap().nodes.len(), 2);
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"CircularReference","cells":[[1,2,1],[1,2,2]]}]"#
+        );
+    }
+
+    #[test]
+    fn spill_children_read_their_anchor() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "3"),
+                set(1, 1, 2, "=SEQUENCE(A1)"),
+                set(1, 1, 4, "=B3+1"),
+            ],
+        );
+        let proof = wb.trace_cell((1, 1, 4)).unwrap();
+        let child = proof.nodes.iter().find(|n| n.cell == (1, 3, 2)).unwrap();
+        assert_eq!((child.formula.clone(), child.last_tx), (None, None));
+        assert_eq!(child.reads.as_ref(), [(1, 1, 2)]);
+        apply(&mut wb, vec![set(1, 1, 1, "1")]);
+        assert_eq!(reads_of(&wb, (1, 1, 4), (1, 3, 2)), []);
+    }
+
+    #[test]
+    fn structural_cycles_ignore_circ_values() {
+        let mut wb = Workbook::new().unwrap();
+        apply(&mut wb, vec![set(1, 1, 1, "=#CIRC!"), set(1, 1, 2, "=A1")]);
+        assert_eq!(flags_json(&wb), "[]");
+        apply(&mut wb, vec![set(1, 3, 3, "=OFFSET(C3,0,0)")]);
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"CircularReference","cells":[[1,3,3]]}]"#
+        );
+    }
+
+    #[test]
+    fn templates_compare_range_endpoints_as_authored() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 5, 1, "=SUM(C1:$C3)"),
+                set(1, 5, 2, "2"),
+                set(1, 5, 3, "=SUM(E1:$C3)"),
+                set(1, 5, 6, "=SUM(C$3:C1)"),
+                set(1, 6, 6, "2"),
+                set(1, 7, 6, "=SUM(C$3:C3)"),
+                set(1, 10, 8, "=SUM(J20:I22)"),
+                set(1, 11, 8, "2"),
+                set(1, 12, 8, "=SUM(I22:J24)"),
+            ],
+        );
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"FormulaOverrideDetected","cells":[[1,5,2]]},{"kind":"FormulaOverrideDetected","cells":[[1,6,6]]}]"#
+        );
+    }
+
+    #[test]
+    fn overrides_come_from_history_or_copied_neighbours() {
+        let mut wb = Workbook::new().unwrap();
+        let mut ops: Vec<Edit> = (2..=5).map(|r| set(1, r, 1, &r.to_string())).collect();
+        ops.extend((2..=5).map(|r| set(1, r, 2, &format!("=A{r}*2"))));
+        ops.push(set(1, 9, 6, "-A9"));
+        apply(&mut wb, ops);
+        assert_eq!(flags_json(&wb), "[]");
+        apply(
+            &mut wb,
+            vec![set(1, 3, 2, "6"), set(1, 5, 2, "10"), set(1, 9, 6, "-5")],
+        );
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"FormulaOverrideDetected","cells":[[1,3,2]]},{"kind":"FormulaOverrideDetected","cells":[[1,5,2]]},{"kind":"FormulaOverrideDetected","cells":[[1,9,6]]}]"#
+        );
+        apply(&mut wb, vec![set(1, 5, 2, ""), set(1, 9, 6, "=A9")]);
+        apply(&mut wb, vec![set(1, 5, 2, "10"), set(1, 9, 6, "7")]);
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"FormulaOverrideDetected","cells":[[1,3,2]]},{"kind":"FormulaOverrideDetected","cells":[[1,9,6]]}]"#
+        );
+        let mut mixed = Workbook::new().unwrap();
+        apply(
+            &mut mixed,
+            vec![
+                set(1, 4, 2, "=A4*2"),
+                set(1, 5, 2, "10"),
+                set(1, 6, 2, "=A4*2"),
+            ],
+        );
+        assert_eq!(flags_json(&mixed), "[]");
+    }
+
+    #[test]
+    fn orphan_numbers_beside_a_sum_unless_read() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 2, 1, "1"),
+                set(1, 3, 1, "2"),
+                set(1, 1, 3, "=SUM(A2:A3)"),
+                set(1, 4, 1, "9"),
+                set(1, 1, 1, "'7"),
+            ],
+        );
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"OrphanNumericRow","cells":[[1,4,1]]}]"#
+        );
+        apply(&mut wb, vec![set(1, 9, 9, "=A4")]);
+        assert_eq!(flags_json(&wb), "[]");
+    }
+
+    #[test]
+    fn selectors_follow_the_branch_ironcalc_takes() {
+        let (a1, b1, c1) = ((1, 1, 1), (1, 1, 2), (1, 1, 3));
+        let mut wb = Workbook::new().unwrap();
+        let formulas = [
+            "=IF(SUM(A1)>0,B1,C1)",
+            "=CHOOSE(SUM(A1)+1,C1,B1)",
+            "=IFERROR(1/SUM(A1),C1)+B1*0",
+            "=IFNA(IF(SUM(A1)>0,B1,NA()),C1)",
+            "=SWITCH(SUM(A1),1,B1,C1)",
+            "=IFS(MAX(A1,0)=1,B1,TRUE,C1)",
+            "=IF(AND(ROUND(A1,0)=1,NOT(A1=0)),B1,C1)",
+            "=IF(OR(MIN(A1)>0,FALSE),B1,C1)",
+            "=IF(AVERAGE(A1)>0,B1,C1)",
+            "=IF(ABS(-A1)>0,B1,C1)",
+        ];
+        let mut ops = vec![set(1, 1, 1, "1"), set(1, 1, 2, "7"), set(1, 1, 3, "2")];
+        for (i, f) in formulas.iter().enumerate() {
+            ops.push(set(1, 5 + i as i32, 1, f));
+        }
+        apply(&mut wb, ops);
+        for (i, formula) in formulas.iter().enumerate() {
+            let target = (1, 5 + i as i32, 1);
+            let reads = reads_of(&wb, target, target);
+            assert_eq!(reads, vec![a1, b1], "{formula}");
+        }
+        apply(&mut wb, vec![set(1, 1, 1, "0")]);
+        for i in [0, 1, 4, 5, 6, 7, 8, 9] {
+            let target = (1, 5 + i as i32, 1);
+            let reads = reads_of(&wb, target, target);
+            assert_eq!(reads, vec![a1, c1], "{}", formulas[i]);
+        }
+    }
+
+    #[test]
+    fn active_sums_inside_selectors_keep_their_rectangles() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "1"),
+                set(1, 2, 1, "9"),
+                set(1, 1, 2, "7"),
+                set(1, 1, 3, "2"),
+                set(1, 1, 4, "=IF(SUM(A1)>0,B1,C1)"),
+                set(1, 2, 2, "8"),
+                set(1, 3, 2, "8"),
+                set(1, 1, 5, "=SUM(OFFSET(B1,SUM(A1),0))"),
+                set(1, 1, 6, r#"=INDIRECT("B"&SUM(A1))"#),
+            ],
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 1, 4), (1, 1, 4)),
+            vec![(1, 1, 1), (1, 1, 2)]
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 1, 5), (1, 1, 5)),
+            vec![(1, 1, 1), (1, 2, 2)]
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 1, 6), (1, 1, 6)),
+            vec![(1, 1, 1), (1, 1, 2)]
+        );
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"OrphanNumericRow","cells":[[1,2,1]]}]"#
+        );
+        apply(&mut wb, vec![set(1, 1, 1, "2")]);
+        assert_eq!(
+            reads_of(&wb, (1, 1, 5), (1, 1, 5)),
+            vec![(1, 1, 1), (1, 3, 2)]
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 1, 6), (1, 1, 6)),
+            vec![(1, 1, 1), (1, 2, 2)]
+        );
+    }
+
+    #[test]
+    fn ironcalc_decides_what_a_selector_reads() {
+        let mut wb = Workbook::new().unwrap();
+        // Nonfinite results are #NUM! after each node: no arm is read, but
+        // the static audit keeps the self-mention.
+        apply(&mut wb, vec![set(1, 1, 26, "=IF(1E200*1E200,Z1,17)")]);
+        assert_eq!(reads_of(&wb, (1, 1, 26), (1, 1, 26)), vec![]);
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"CircularReference","cells":[[1,1,26]]}]"#
+        );
+        // #N/A survives INDIRECT and OFFSET, so IFNA takes its fallback.
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "=#N/A"),
+                set(1, 1, 10, "701"),
+                set(1, 1, 26, "=IFERROR(IFNA(INDIRECT(A1),J1),Z1)"),
+                set(1, 2, 26, "=IFERROR(IFNA(OFFSET(B1,A1,0),J1),Z2)"),
+            ],
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 1, 26), (1, 1, 26)),
+            vec![(1, 1, 1), (1, 1, 10)]
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 2, 26), (1, 2, 26)),
+            vec![(1, 1, 1), (1, 1, 10)]
+        );
+        // MIN() and MAX() with no arguments are 0, not an error.
+        apply(&mut wb, vec![set(1, 3, 26, "=IFERROR(MIN(),Z3)")]);
+        assert_eq!(reads_of(&wb, (1, 3, 26), (1, 3, 26)), vec![]);
+        // A function outside any hand-written interpreter decides as well.
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 3, "=\"$1,200\""),
+                set(1, 4, 26, "=IF(ABS(C1)=1200,J1,Z4)"),
+            ],
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 4, 26), (1, 4, 26)),
+            vec![(1, 1, 3), (1, 1, 10)]
+        );
+        // A wrong number of arguments reads nothing, whatever the function.
+        apply(&mut wb, vec![set(1, 5, 26, "=NOT(J1,Z5)")]);
+        assert_eq!(reads_of(&wb, (1, 5, 26), (1, 5, 26)), vec![]);
+        // Each formula mentions itself in an arm it does not take.
+        let cycles: Vec<String> = (1..=5)
+            .map(|r| format!(r#"{{"kind":"CircularReference","cells":[[1,{r},26]]}}"#))
+            .collect();
+        assert_eq!(flags_json(&wb), format!("[{}]", cycles.join(",")));
+    }
+
+    #[test]
+    fn unsettled_selectors_are_possible_not_exact() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![set(1, 1, 10, "7"), set(1, 1, 1, "=IF(RAND()>2,J1,A1)")],
+        );
+        // The volatile predicate cannot be replayed: no exact proof and a
+        // conservative trace with both arms. The static audit reports the
+        // self-mention as an ordinary cycle.
+        assert!(wb.trace_cell((1, 1, 1)).is_err());
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"CircularReference","cells":[[1,1,1]]}]"#
+        );
+        let proof = wb.trace_cell_possible((1, 1, 1)).unwrap();
+        let node = proof.nodes.iter().find(|n| n.cell == (1, 1, 1)).unwrap();
+        assert_eq!(node.certainty, Certainty::Possible);
+        assert_eq!(node.reads.as_ref(), &[] as &[Addr]);
+        assert_eq!(node.possible_reads, vec![(1, 1, 1), (1, 1, 10)]);
+        // An exact neighbour is still traced exactly.
+        apply(&mut wb, vec![set(1, 2, 1, "=J1+1")]);
+        assert_eq!(reads_of(&wb, (1, 2, 1), (1, 2, 1)), vec![(1, 1, 10)]);
+        // A predicate that reads its own cycle may have seen it unfinished.
+        apply(
+            &mut wb,
+            vec![set(1, 1, 1, "=IF(B3>0,J1,0)"), set(1, 3, 2, "=A1")],
+        );
+        assert!(wb.trace_cell((1, 1, 1)).is_err());
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"CircularReference","cells":[[1,1,1],[1,3,2]]}]"#
+        );
+    }
+
+    #[test]
+    fn error_predicates_select_no_arm() {
+        // No arm is read, but the static audit keeps the self-mention.
+        const SELF_A1: &str = r#"[{"kind":"CircularReference","cells":[[1,1,1]]}]"#;
+        let mut wb = Workbook::new().unwrap();
+        apply(&mut wb, vec![set(1, 1, 1, "=IF(0^0,A1,17)")]);
+        assert_eq!(reads_of(&wb, (1, 1, 1), (1, 1, 1)), vec![]);
+        assert_eq!(flags_json(&wb), SELF_A1);
+        apply(&mut wb, vec![set(1, 1, 1, "=IF((-8)^(1/3)<0,17,A1)")]);
+        assert_eq!(flags_json(&wb), SELF_A1);
+        apply(&mut wb, vec![set(1, 1, 1, "=IF(0^1,A1,17)")]);
+        assert_eq!(flags_json(&wb), SELF_A1);
+        apply(&mut wb, vec![set(1, 1, 1, "=IF(0^-1,A1,17)")]);
+        assert_eq!(flags_json(&wb), SELF_A1);
+    }
+
+    fn possible_of(wb: &Workbook, cell: Addr) -> (Vec<Addr>, Vec<Addr>) {
+        let proof = wb.trace_cell_possible(cell).unwrap();
+        let node = proof.nodes.iter().find(|n| n.cell == cell).unwrap();
+        (node.reads.as_ref().to_vec(), node.possible_reads.clone())
+    }
+
+    #[test]
+    fn formula_identity_is_not_frozen_away() {
+        let mut wb = Workbook::new().unwrap();
+        // Upstream SUBTOTAL skips a cell whose formula is a SUBTOTAL call.
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "=SUBTOTAL(9,7)"),
+                set(1, 1, 10, "701"),
+                set(1, 1, 11, "702"),
+                set(1, 1, 26, "=IF(SUBTOTAL(9,A1)=0,J1,K1)"),
+            ],
+        );
+        assert!(wb.trace_cell((1, 1, 26)).is_err());
+        assert_eq!(
+            possible_of(&wb, (1, 1, 26)),
+            (vec![], vec![(1, 1, 10), (1, 1, 11)])
+        );
+        apply(&mut wb, vec![set(1, 1, 1, "=7")]);
+        assert_eq!(
+            reads_of(&wb, (1, 1, 26), (1, 1, 26)),
+            vec![(1, 1, 1), (1, 1, 11)]
+        );
+        // ISFORMULA reads formula identity: never decided exactly.
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 3, "=SUM(A1)"),
+                set(1, 1, 4, "=IF(ISFORMULA(C1),J1,0)"),
+            ],
+        );
+        assert!(wb.trace_cell((1, 1, 4)).is_err());
+        assert_eq!(
+            possible_of(&wb, (1, 1, 4)),
+            (vec![(1, 1, 3)], vec![(1, 1, 10)])
+        );
+    }
+
+    #[test]
+    fn unsettled_addresses_keep_their_destinations() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "7"),
+                set(1, 1, 3, "13"),
+                set(1, 1, 2, "=INDIRECT(IF(RAND()<2,\"A1\",\"C1\"))"),
+                set(1, 2, 2, "=OFFSET(A1,0,IF(RAND()<2,2,0))"),
+            ],
+        );
+        assert!(wb.trace_cell((1, 1, 2)).is_err());
+        assert_eq!(
+            possible_of(&wb, (1, 1, 2)),
+            (vec![], vec![(1, 1, 1), (1, 1, 3)])
+        );
+        assert_eq!(
+            possible_of(&wb, (1, 2, 2)),
+            (vec![], vec![(1, 1, 1), (1, 1, 3)])
+        );
+        apply(&mut wb, vec![set(1, 1, 1, "=B1")]);
+        let proof = wb.trace_cell_possible((1, 1, 2)).unwrap();
+        let cells: Vec<Addr> = proof.nodes.iter().map(|n| n.cell).collect();
+        assert_eq!(cells, vec![(1, 1, 1), (1, 1, 2), (1, 1, 3)]);
+        // No enumerable bound: the qualified trace declines.
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "1"),
+                set(1, 2, 1, "2"),
+                set(1, 3, 1, "5"),
+                set(1, 1, 3, "=SUM(A1:A2)"),
+                set(1, 1, 2, "=INDIRECT(\"A\"&RANDBETWEEN(1,2))"),
+            ],
+        );
+        assert!(wb.trace_cell((1, 1, 2)).is_err());
+        assert!(wb.trace_cell_possible((1, 1, 2)).is_err());
+        assert_eq!(
+            reads_of(&wb, (1, 1, 3), (1, 1, 3)),
+            vec![(1, 1, 1), (1, 2, 1)]
+        );
+    }
+
+    #[test]
+    fn probe_translation_keeps_what_upstream_inspects() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "=3"),
+                set(1, 1, 10, "71"),
+                set(1, 1, 11, "72"),
+                set(1, 3, 1, "=SEQUENCE(2)"),
+                set(1, 1, 26, "=IF(ISREF(INDIRECT(\"bad\")),J1,K1)"),
+                set(1, 2, 26, "=IF(ISREF(A3#),J1,K1)"),
+                set(1, 3, 26, "=IFERROR(SUM(A1#),K1)"),
+            ],
+        );
+        assert_eq!(reads_of(&wb, (1, 1, 26), (1, 1, 26)), vec![(1, 1, 10)]);
+        assert_eq!(reads_of(&wb, (1, 2, 26), (1, 2, 26)), vec![(1, 1, 11)]);
+        assert_eq!(reads_of(&wb, (1, 3, 26), (1, 3, 26)), vec![(1, 1, 1)]);
+    }
+
+    #[test]
+    fn indirect_converts_its_argument_as_upstream_does() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "=\"J1\""),
+                set(1, 1, 10, "71"),
+                set(1, 1, 2, "=1/0"),
+                set(1, 5, 4, "=INDIRECT(A1:A1)"),
+                set(1, 6, 4, "=INDIRECT(INDIRECT(\"A1\"))"),
+                set(1, 7, 4, "=INDIRECT(\"R[-6]C[6]\",FALSE)"),
+            ],
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 5, 4), (1, 5, 4)),
+            vec![(1, 1, 1), (1, 1, 10)]
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 6, 4), (1, 6, 4)),
+            vec![(1, 1, 1), (1, 1, 10)]
+        );
+        assert_eq!(reads_of(&wb, (1, 7, 4), (1, 7, 4)), vec![(1, 1, 10)]);
+        // A failed conversion returns before the mode is read.
+        apply(
+            &mut wb,
+            vec![set(1, 1, 1, "=NA()"), set(1, 5, 4, "=INDIRECT(A1:A1,B1)")],
+        );
+        assert_eq!(reads_of(&wb, (1, 5, 4), (1, 5, 4)), vec![(1, 1, 1)]);
+        // Nesting depth is not capped.
+        let mut expression = "INDIRECT(\"C1\")".to_string();
+        let mut ops = vec![];
+        for n in 1..=12 {
+            ops.push(set(1, n, 3, &(n + 1).to_string()));
+            expression = format!("INDIRECT(\"C\"&SUM({expression}))");
+        }
+        ops.push(set(1, 1, 5, &format!("=SUM({expression})")));
+        apply(&mut wb, ops);
+        assert_eq!(
+            reads_of(&wb, (1, 1, 5), (1, 1, 5)),
+            (1..=13).map(|n| (1, n, 3)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn rejected_implicit_intersections_read_nothing() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![
+                set(1, 5, 4, "12"),
+                set(1, 1, 10, "71"),
+                set(1, 5, 6, "=IFERROR(@C5:E5,J1)"),
+                set(1, 2, 4, "=IFERROR(@C5:E5,J1)"),
+            ],
+        );
+        assert_eq!(reads_of(&wb, (1, 5, 6), (1, 5, 6)), vec![(1, 1, 10)]);
+        assert_eq!(reads_of(&wb, (1, 2, 4), (1, 2, 4)), vec![(1, 5, 4)]);
+    }
+
+    #[test]
+    fn templates_ignore_range_spelling_but_keep_unary_scope() {
+        let override_at = |cells: [&str; 3]| {
+            let mut wb = Workbook::new().unwrap();
+            let mut ops: Vec<Edit> = [1, 3]
+                .iter()
+                .flat_map(|r| [set(1, *r, 1, "1"), set(1, *r, 2, "1")])
+                .collect();
+            for (i, input) in cells.iter().enumerate() {
+                ops.push(set(1, 1 + i as i32, 3, input));
+            }
+            apply(&mut wb, ops);
+            flags_json(&wb) == r#"[{"kind":"FormulaOverrideDetected","cells":[[1,2,3]]}]"#
+        };
+        assert!(override_at(["=SUM(A1:B1)", "2", "=SUM(A3 : B3)"]));
+        assert!(override_at(["=SUM(A1:B1)", "2", "=SUM((A3):B3)"]));
+        assert!(override_at(["=SUM( A1 : (B1) )", "2", "=SUM(A3:B3)"]));
+        assert!(override_at(["=SUM($A$1:B1)", "2", "=SUM(($A$1) :B3)"]));
+        assert!(override_at(["=+(A1+B1)", "2", "=+((A3)+B3)"]));
+        assert!(override_at(["=-+A1+B1", "2", "=-(+A3)+B3"]));
+        assert!(!override_at(["=+(1+2)", "3", "=+1+2"]));
+        assert!(!override_at(["=+(A1+B1)", "2", "=+A3+B3"]));
+        assert!(!override_at(["=+-A1+B1", "2", "=-+A3+B3"]));
+        assert!(!override_at(["=SUM(B1:A1)", "2", "=SUM(A3:B3)"]));
+        assert!(!override_at(["=A1+B1", "2", "=+A3+B3"]));
     }
 }
