@@ -17,7 +17,7 @@ from session_policy import receipt
 # Seed a real workerd object under the original namespace using only the M6 schema.
 LEGACY_WRITER = """
 export class FacadeObject {
-  constructor(ctx, env) { this.sql = ctx.storage.sql; this.fixture = env.HOST; }
+  constructor(ctx, env) { this.sql = ctx.storage.sql; this.fixture = JSON.parse(env.HOST); }
   fetch() {
     this.sql.exec("CREATE TABLE journal(seq INTEGER PRIMARY KEY, delta TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE state_commitment(digest TEXT NOT NULL)");

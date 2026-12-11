@@ -9,7 +9,7 @@
 
 use engine_core::RowDelta;
 use engine_facade::{Facade as Runtime, FacadeError};
-use engine_facade_mcp::{Endpoint, HostConfig, HostInputs};
+use engine_facade_mcp::{CallHost, Endpoint, HostConfig, HostInputs};
 use wasm_bindgen::prelude::*;
 
 fn refuse(error: FacadeError) -> JsValue {
@@ -47,6 +47,52 @@ fn inputs(
 }
 
 #[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "{ enabled: boolean }")]
+    pub type TraceConfig;
+    #[wasm_bindgen(method, setter)]
+    fn set_enabled(this: &TraceConfig, enabled: bool);
+
+    #[wasm_bindgen(
+        typescript_type = "{ lookup(id: number): string | undefined; applied(id: number, result: string): void; readonly clock: number; readonly entropy: Uint8Array }"
+    )]
+    pub type Host;
+    #[wasm_bindgen(method, catch)]
+    fn lookup(this: &Host, id: f64) -> Result<Option<String>, JsValue>;
+    #[wasm_bindgen(method)]
+    fn applied(this: &Host, id: f64, result: &str);
+    #[wasm_bindgen(method, getter, catch)]
+    fn clock(this: &Host) -> Result<f64, JsValue>;
+    #[wasm_bindgen(method, getter, catch)]
+    fn entropy(this: &Host) -> Result<Vec<u8>, JsValue>;
+}
+
+struct EditHost<'a> {
+    io: &'a Host,
+    edit: Option<HostInputs>,
+}
+
+impl CallHost for EditHost<'_> {
+    type Error = JsValue;
+
+    fn lookup(&self, id: u64) -> Result<Option<String>, JsValue> {
+        self.io.lookup(id as f64)
+    }
+
+    fn applied(&self, id: u64, result: &str) {
+        self.io.applied(id as f64, result);
+    }
+
+    fn edit_inputs(&self) -> Result<(i64, u64), JsValue> {
+        let edit = match self.edit {
+            Some(configured) => configured,
+            None => inputs(None, self.io.clock()?, &self.io.entropy()?)?,
+        };
+        Ok((edit.clock_ms, edit.seed))
+    }
+}
+
+#[wasm_bindgen]
 pub struct Facade {
     endpoint: Endpoint,
     host: HostConfig,
@@ -62,8 +108,10 @@ impl Facade {
         host_json: Option<String>,
         now_ms: f64,
         entropy: &[u8],
+        tracing: &TraceConfig,
     ) -> Result<Facade, JsValue> {
         let host = host(host_json)?;
+        tracing.set_enabled(host.m7_trace);
         let load = inputs(host.load, now_ms, entropy)?;
         let runtime = Runtime::load(bundle, load.clock_ms, load.seed).map_err(refuse)?;
         Ok(Facade {
@@ -79,8 +127,10 @@ impl Facade {
         bundle: &str,
         journal: &str,
         host_json: Option<String>,
+        tracing: &TraceConfig,
     ) -> Result<Facade, JsValue> {
         let host = host(host_json)?;
+        tracing.set_enabled(host.m7_trace);
         let runtime = Runtime::restore_json(bundle, journal).map_err(refuse)?;
         Ok(Facade {
             endpoint: Endpoint::new(runtime),
@@ -97,12 +147,12 @@ impl Facade {
     /// empty string when it has none (a notification).
     /// New transactions use `host`'s edit clock and seed, or the live clock
     /// and entropy.
-    pub fn call(&mut self, message: &[u8], now_ms: f64, entropy: &[u8]) -> Result<String, JsValue> {
-        let edit = inputs(self.host.edit, now_ms, entropy)?;
-        Ok(self
-            .endpoint
-            .handle(message, edit.clock_ms, edit.seed)
-            .unwrap_or_default())
+    pub fn call(&mut self, message: &[u8], io: &Host) -> Result<String, JsValue> {
+        let host = EditHost {
+            io,
+            edit: self.host.edit,
+        };
+        Ok(self.endpoint.handle(message, &host)?.unwrap_or_default())
     }
 
     /// The whole journal as a JSON array.

@@ -15,6 +15,8 @@ pub struct HostConfig {
     pub edit: Option<HostInputs>,
     #[serde(default)]
     pub audit: bool,
+    #[serde(default)]
+    pub m7_trace: bool,
 }
 
 /// One transaction's clock and seed.
