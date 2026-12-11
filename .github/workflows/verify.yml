@@ -1,9 +1,10 @@
 name: Milestone gate
 on:
   push:
-    branches: ['m*']
+    branches: [main]
   pull_request:
-    branches: [main, m1, m2, m3, m4]
+    branches: [main, 'm*']
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   workflow_dispatch:
     inputs:
       deep_m5:
@@ -11,11 +12,16 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   parity:
+    if: &run_gate github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -41,6 +47,7 @@ jobs:
           M2_SEED: ${{ github.run_id }}
           PROPTEST_CASES: '512'
   tiers:
+    if: *run_gate
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -73,6 +80,7 @@ jobs:
           M5_MULTI_HOST: '1'
           M5_DEEP: ${{ inputs.deep_m5 && '1' || '0' }}
   evaluator-frames:
+    if: *run_gate
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -91,6 +99,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
       - run: scripts/verify.sh --m2-frames-only --profile "${{ matrix.profile }}"
   semantic:
+    if: *run_gate
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -116,6 +125,6 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     needs: [parity, semantic, tiers, evaluator-frames]
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci'))
     steps:
       - run: test "${{ needs.parity.result }}" = success && test "${{ needs.semantic.result }}" = success && test "${{ needs.tiers.result }}" = success && test "${{ needs.evaluator-frames.result }}" = success
