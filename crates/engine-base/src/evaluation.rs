@@ -587,12 +587,21 @@ impl<'a> Model<'a> {
     /// still has one. Such a sheet is not walked at all. In a workbook that is
     /// mostly data, walking the constants cost more than running the formulas.
     fn sheets_with_formulas(&self) -> impl Iterator<Item = (u32, &Worksheet)> {
-        self.workbook
+        let sheets = self
+            .workbook
             .worksheets
             .iter()
             .enumerate()
             .filter(|(_, worksheet)| !worksheet.shared_formulas.is_empty())
-            .map(|(sheet, worksheet)| (sheet as u32, worksheet))
+            .map(|(sheet, worksheet)| (sheet as u32, worksheet));
+        // M5-EVAL-1 (a): roots in stable sheet ID order, not tab order.
+        #[cfg(feature = "tier0_calc")]
+        let sheets = {
+            let mut sheets: Vec<_> = sheets.collect();
+            sheets.sort_by_key(|(_, worksheet)| worksheet.sheet_id);
+            sheets.into_iter()
+        };
+        sheets
     }
 
     /// What an evaluation needs to know about the sheet before it starts,
@@ -854,6 +863,12 @@ impl<'a> Model<'a> {
     ) -> CalcResult {
         let key = key(cell_reference);
         match self.evaluation.cells.get(&key) {
+            // M5-EVAL-1 (b): a cell already on a cycle reads as #CIRC!; only
+            // re-entering a formula not yet on one closes a new loop.
+            #[cfg(feature = "tier0_calc")]
+            Some(CellState::Evaluating) if self.evaluation.circular.contains(&key) => {
+                return circular_reference(cell_reference);
+            }
             Some(CellState::Evaluating) => {
                 self.mark_cycle(cell_reference);
                 return circular_reference(cell_reference);
@@ -872,7 +887,7 @@ impl<'a> Model<'a> {
             self.evaluation.unwinding = true;
             return CalcResult::EmptyCell;
         }
-        let result = self.run_top(cell_reference, cell);
+        let result = self.run_top(cell_reference, cell, false);
         if self.evaluation.depth > 0 || !self.evaluation.unwinding {
             return result;
         }
@@ -918,7 +933,7 @@ impl<'a> Model<'a> {
                 let formula_cell = self.fetch_cell(top).as_deref().and_then(FormulaCell::of);
                 match formula_cell {
                     Some(cell) => {
-                        self.run_top(top, cell);
+                        self.run_top(top, cell, true);
                     }
                     None => {
                         // Not expected: nothing replaces a formula during a
@@ -936,8 +951,16 @@ impl<'a> Model<'a> {
     /// stored. If the recursion is unwinding nothing is stored either, and the
     /// cell stays on the stack, `Evaluating`: it has not been evaluated yet.
     /// A read that closes a loop through it is then still a cycle.
-    fn run_top(&mut self, cell_reference: CellReferenceIndex, cell: FormulaCell) -> CalcResult {
+    fn run_top(
+        &mut self,
+        cell_reference: CellReferenceIndex,
+        cell: FormulaCell,
+        replayed: bool,
+    ) -> CalcResult {
         let key = key(cell_reference);
+        // M5-EVAL-1 (d): every run of a formula is a fresh evaluation.
+        #[cfg(feature = "tier0_calc")]
+        crate::host_entropy::begin_run(cell_reference);
         // A formula can attach a link to its cell as it runs (HYPERLINK). A
         // run that was abandoned to an unwind may have attached one on the
         // strength of values it never really read; this run decides afresh.
@@ -945,7 +968,11 @@ impl<'a> Model<'a> {
             self.links.remove(&key);
         }
         self.evaluation.depth += 1;
-        let result = if self.evaluation.circular.contains(&key) {
+        // M5-EVAL-1 (c): a replayed cell found on a cycle still runs its
+        // formula, so an unwind never cuts the reads it makes; it stores
+        // #CIRC! below. A fresh run still honors the pin.
+        let pinned = self.evaluation.circular.contains(&key);
+        let result = if pinned && !(cfg!(feature = "tier0_calc") && replayed) {
             circular_reference(cell_reference)
         } else {
             self.compute_formula(cell_reference, cell.f)

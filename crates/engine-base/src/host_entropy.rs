@@ -11,7 +11,8 @@
 //!   number, the cell's stable sheet ID, its row and its column. The `k`-th
 //!   draw of a cell is a pure function of that key and `k`, so neither the
 //!   order in which cells are evaluated nor unrelated formulas move it. The
-//!   host restarts the per-cell ordinals before each fresh evaluation.
+//!   evaluator calls `begin_run` each time it starts running a formula, so a
+//!   formula replayed after an unwind or a restart draws from 1 again.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -85,6 +86,25 @@ pub fn remove_key() {
     KEYED.with(|k| *k.borrow_mut() = None);
 }
 
+/// A fresh run of the formula in `cell` starts: its next keyed draw is its
+/// first again, whatever an earlier, abandoned run of it drew.
+pub fn begin_run(cell: CellReferenceIndex) {
+    KEYED.with(|k| {
+        if let Some(keyed) = k.borrow_mut().as_mut() {
+            if !keyed.cells.is_empty() {
+                let sheet_id = keyed.sheet_id(cell.sheet);
+                keyed.cells.remove(&(sheet_id, cell.row, cell.column));
+            }
+        }
+    })
+}
+
+impl Keyed {
+    fn sheet_id(&self, tab: u32) -> u32 {
+        self.ids.get(tab as usize).copied().unwrap_or(tab)
+    }
+}
+
 /// Starts every cell's draw ordinal again at 1, for a fresh evaluation.
 /// Returns how many keyed draws were made since the last restart.
 pub fn restart_draws() -> u64 {
@@ -115,11 +135,7 @@ pub fn draw_for(cell: CellReferenceIndex) -> f64 {
     let keyed = KEYED.with(|k| {
         let mut k = k.borrow_mut();
         let keyed = k.as_mut()?;
-        let sheet_id = keyed
-            .ids
-            .get(cell.sheet as usize)
-            .copied()
-            .unwrap_or(cell.sheet);
+        let sheet_id = keyed.sheet_id(cell.sheet);
         let (seed, tx) = (keyed.seed, keyed.tx);
         let entry = keyed
             .cells
@@ -171,5 +187,18 @@ mod tests {
         remove_key();
         reset(0);
         assert_eq!(draw_for(cell(0, 1, 1)).to_bits(), 0x3fec_4415_072f_63b9);
+    }
+
+    #[test]
+    fn a_fresh_run_draws_from_the_first_ordinal() {
+        let cell = |sheet, row, column| CellReferenceIndex { sheet, row, column };
+        install_key(29, 1, &[1]);
+        let first = draw_for(cell(0, 1, 2));
+        draw_for(cell(0, 1, 2));
+        draw_for(cell(0, 2, 2));
+        begin_run(cell(0, 1, 2));
+        assert_eq!(draw_for(cell(0, 1, 2)).to_bits(), first.to_bits());
+        assert_eq!(draw_for(cell(0, 2, 2)).to_bits(), keyed_draw(29, 1, (1, 2, 2), 2).to_bits());
+        remove_key();
     }
 }
