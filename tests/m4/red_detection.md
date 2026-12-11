@@ -35,6 +35,7 @@ come from the existing M4 independent referee.
 | `wide_ledger`, `long_ledger` | One table, not a list of thousands of handles. Respect offsets across column `Z` and row 3,300. |
 | `spill_ledger` | Two `SEQUENCE` anchors populate all rows of a two-column register. Spill children count toward its bounds but are not authored formula templates. The destructive table probe replaces anchors before overwriting children, not arbitrary protected children of a live spill. |
 | `template_hole`, `penultimate_override` | One literal negotiated quote in a sensitivity grid. Any disjoint, lossless tiling of the copied cells by non-singleton translated rectangles/runs is accepted; there is no preferred orientation or greedy ordering. Never cover the quote, drop another copied cell, or change an anchor. The penultimate-row override leaves a valid complete tiling but can strand one cell in a greedy partition. |
+| `centre_quote` (round 2) | The centre of a 3×3 price matrix has a negotiated quote. Four dominoes cover all eight translated formulas. Check coverage, not whether the candidate uses those particular dominoes. |
 
 These cases do not infer semantics for indistinguishable adjacent tables,
 duplicate empty headers, an arbitrary hierarchy of merged titles, or a

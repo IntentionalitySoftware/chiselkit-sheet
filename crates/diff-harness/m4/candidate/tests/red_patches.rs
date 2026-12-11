@@ -375,6 +375,30 @@ fn named_patch_after_first_description_failed_must_not_commit_unscoped_outputs()
 }
 
 #[test]
+fn replay_restores_values_not_description_handles() {
+    let sheets = [(1, "Sheet1")];
+    let names = [("Driver", "Sheet1!$A$1")];
+    let mut original = book(&sheets, &names);
+    let (_, load) = original
+        .apply_batch(edits(&[(1, 1, 1, "3")]), 0, 1)
+        .unwrap();
+    let cat = describe(&original);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.sqlite");
+    SqliteStore::open(&path).unwrap().append(&load).unwrap();
+    let mut restored = book(&sheets, &names);
+    replay(&SqliteStore::open(&path).unwrap(), &mut restored);
+    let before = snapshot(&original);
+    for ops in ["[]", r#"[["n","Driver",0,0,"7"]]"#] {
+        assert!(restored.apply_semantic_patch(ops, 1, 2).is_err());
+        assert_eq!(snapshot(&restored), before);
+    }
+    assert_eq!(describe(&restored), cat);
+    assert!(restored.describe_model(1).is_err());
+    assert_eq!(patch(&mut restored, json!([]), 1, 2).0["tx"], 2);
+}
+
+#[test]
 fn named_binding_keeps_the_canonical_unicode_schema_key() {
     let mut b = book(
         &[(1, "Sheet1")],
