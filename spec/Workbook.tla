@@ -64,10 +64,14 @@ Apply(r) ==
   /\ Event(r,Len(live)+1)
   /\ UNCHANGED <<sent, timeoutKey, retried, host, rows, saved, acks, ackImage>>
 
+\* The durable effect of committing the applied write: row, and receipt in M7.
+Commit ==
+  /\ rows' = Append(rows,Entry(active,Len(live),host))
+  /\ saved' = IF Deduplicate THEN saved \cup {output} ELSE saved
+
 \* FacadeObject.commit(always=false): durable row and optional digest are atomic.
 JournalAppend ==
-  /\ phase = "applied" /\ rows' = Append(rows,Entry(active,Len(live),host))
-  /\ saved' = IF Deduplicate THEN saved \cup {output} ELSE saved
+  /\ phase = "applied" /\ Commit
   /\ phase' = "reply" /\ Event(active,Len(live))
   /\ UNCHANGED <<network, active, host, live, output, acks, ackImage>>
 
@@ -89,10 +93,15 @@ Ack ==
   /\ UNCHANGED <<network, host, live, rows, saved>>
 
 \* Confirmed process loss, including apply-before-transaction and commit-before-ack.
+\* From "applied" the commit may already have landed before its JournalAppend
+\* line was written: no host commits and logs atomically. The next Restart head
+\* tells the two branches apart.
 \* In-process eviction and a failed transactionSync are Evict and Abort below.
 Crash ==
   /\ phase /= "cold" /\ phase' = "cold" /\ live' = <<>> /\ active' = 0
-  /\ host' = 1-host /\ output' = <<>> /\ Event(0,0) /\ UNCHANGED <<network, rows, saved, acks, ackImage>>
+  /\ host' = 1-host /\ output' = <<>> /\ Event(0,0) /\ UNCHANGED <<network, acks, ackImage>>
+  /\ \/ UNCHANGED <<rows, saved>>
+     \/ phase = "applied" /\ Commit
 
 \* FacadeObject.open SELECT ... ORDER BY seq -> Facade::restore. No snapshot in M6.
 Replay == live' = Image(rows) /\ phase' = "idle" /\ Event(0,Len(rows))

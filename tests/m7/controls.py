@@ -63,6 +63,13 @@ def main():
         conform(20, "mismatch", record(load + sends + first[:2] + [("Restart", 0, 2)]))
         conform(20, "mismatch", record(load + sends + first[:1] + [("Restart", 0, 2)]))
         conform(20, "mismatch", record(load + sends + first + [("Restart", 0, 3)]))
+        # Crash after the commit landed but before JournalAppend was logged.
+        landed = load + sends + first[:1] + [("Crash", 0, 0), ("Restart", 0, 2)]
+        conform(0, "conforms", record(landed + [("Timeout", 3, 0), ("Send", 3, 0), ("Reuse", 3, 2),
+                                                ("Ack", 3, 2)]))
+        conform(20, "mismatch", record(load + sends + first[:1] + [("Crash", 0, 0), ("Restart", 0, 3)]))
+        conform(20, "mismatch", record(landed + [("Timeout", 3, 0), ("Send", 3, 0), ("Apply", 3, 3)]))
+        conform(20, "mismatch", record(load + sends + first[:2] + [("Crash", 0, 0), ("Restart", 0, 1)]))
         mutant = Path(tmp) / SPEC.name
         source = SPEC.read_text()
         for old, bad, invariant in [
