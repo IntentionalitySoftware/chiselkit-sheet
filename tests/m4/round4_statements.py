@@ -17,11 +17,10 @@ def catalogue(ask):
     return parse(answer["digest"])
 
 
-def inventory(exe, oracle, rng):
+def inventory(exe, oracle, rng, header="Cycle count", item="17"):
     row, col = rng.randint(1, 9), rng.randint(1, 7)
-    header = "Cycle count"
     book = {"sheets": [[1, "Sheet1"]], "names": [],
-            "cells": [[1, row, col, header], [1, row+1, col, "17"]]}
+            "cells": [[1, row, col, header], [1, row+1, col, item]]}
     initial, = snapshots(oracle, book, [])
     with session(exe) as ask:
         check(ask(book) == {"state": initial["state"]}, "inventory load parity")
@@ -109,7 +108,8 @@ def main():
     binary = built_executable if args.already_built else build
     oracle, exe = binary("oracle"), binary("candidate")
     failures = 0
-    cases = [("inventory", inventory, ()), ("repeated", repeated, (False,)),
+    cases = [("inventory", inventory, ()), ("text-sku", inventory, ("SKU", "BK-017")),
+             ("repeated", repeated, (False,)),
              ("authored-suffix", repeated, (True,)), ("cash", statement, (1, False)),
              ("status", statement, (1, True)), ("ledger", statement, (9, False))]
     for family, test, params in cases:
