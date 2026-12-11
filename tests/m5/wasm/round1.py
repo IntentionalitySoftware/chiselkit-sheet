@@ -47,22 +47,34 @@ def clocks(scratch, multi_host, glue):
     return failures
 
 
-def outside_catcher(scratch, multi_host, glue):
+def dynamic_loops(scratch, multi_host, glue):
     a = cell(1, 1, '=IFERROR(INDIRECT("A1"),B1)')
     b = cell(1, 2, '=IFERROR(INDIRECT("A1"),7)')
     req = {"batches": [batch([a, b])]}
     cut = {"batches": [batch([cell(1, 1, "=A1"), b])]}
+    requests, cuts = [req], [cut]
+    sheets = [(91, "High"), (31, "Mid"), (7, "Low")]
+    formulas = [cell(1, 1, '=IFERROR(INDIRECT("Mid!A1"),INDIRECT("Low!A1"))', 91),
+                cell(1, 1, '=INDIRECT("High!A1")', 31),
+                cell(1, 1, '=IFERROR(INDIRECT("Mid!A1"),7)', 7)]
+    for order in (sheets, reversed(sheets)):
+        add = [dict(op="add_sheet", sheet_id=id_, name=name) for id_, name in order]
+        requests.append({"batches": [batch(add + formulas)]})
+        cuts.append({"batches": [batch(add + [cell(1, 1, "=A1", id_) for id_, _ in sheets])]})
     path = scratch / "dynamic-cut.json"
-    path.write_text(json.dumps([cut]))
-    ref, = json.loads(output("node", HERE / "oracle.mjs", glue, path))
-    expected = snapshot(ref, cut)
-    assert expected[1] == {(1, 1, 1): ["error", "#CIRC!"], (1, 1, 2): ["number", "401c000000000000"]}
+    path.write_text(json.dumps(cuts))
+    refs = json.loads(output("node", HERE / "oracle.mjs", glue, path))
+    expected = [snapshot(ref, q) for ref, q in zip(refs, cuts, strict=True)]
+    assert expected[0][1] == {(1, 1, 1): ["error", "#CIRC!"], (1, 1, 2): ["number", "401c000000000000"]}
+    assert expected[1][1] == expected[2][1] == {(id_, 1, 1): ["error", "#CIRC!"] for id_, _ in sheets}
     failures = []
     for tier in TIERS[3:]:
-        raw, = host_check(BUILD / "wasm" / f"{tier}.wasm", [req], scratch, multi_host)
-        actual = snapshot(json.loads(raw), req)
-        if actual != expected:
-            failures.append(f"{tier} dynamic self-loop: {actual} != cut pristine wasm {expected}")
+        raws = host_check(BUILD / "wasm" / f"{tier}.wasm", requests, scratch, multi_host)
+        for name, raw, req, want in zip(("self-loop", "descending tabs", "ascending tabs"),
+                                        raws, requests, expected, strict=True):
+            actual = snapshot(json.loads(raw), req)
+            if actual != want:
+                failures.append(f"{tier} dynamic {name}: {actual} != cut pristine wasm {want}")
     return failures
 
 
@@ -135,7 +147,7 @@ def main():
         multi = os.environ.get("M5_MULTI_HOST") == "1"
         glue = BUILD / "oracle-js/m5_upstream_wasm.js"
         ring(scratch, multi, glue)
-        failures = (outside_catcher(scratch, multi, glue) + keyed_chain(scratch, multi, glue)
+        failures = (dynamic_loops(scratch, multi, glue) + keyed_chain(scratch, multi, glue)
                     + clocks(scratch, multi, glue))
         for msg in failures:
             print(msg, flush=True)
