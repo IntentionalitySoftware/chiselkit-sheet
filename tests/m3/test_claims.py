@@ -38,10 +38,11 @@ class ClaimTests(unittest.TestCase):
         self.nodes.pop()
         self.assertIn("closure omits", self.control.difference(self.response))
 
-    def test_possible_cycle_must_not_be_promoted_or_omitted(self):
-        exact = flag(CYCLE, self.a)
-        possible = wire([{**exact, "certainty": "possible"}])
-        expected = [([self.control], possible)]
-        for got in (wire([exact]), "[]", possible):
+    def test_declined_trace_cannot_change_static_cycle(self):
+        cycle = flag(CYCLE, self.a)
+        exact = wire([cycle])
+        possible = wire([{**cycle, "certainty": "possible"}])
+        expected = [([self.control], exact)]
+        for got in (exact, "[]", possible):
             row = {"proofs": [self.response], "flags": got}
-            self.assertEqual(bool(list(differences([row], expected))), got != possible)
+            self.assertEqual(bool(list(differences([row], expected))), got != exact)

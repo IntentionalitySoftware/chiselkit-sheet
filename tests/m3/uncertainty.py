@@ -14,13 +14,13 @@ NAMES = ("decline-cycle-and-recover", "decline-indirect-target", "decline-offset
 def freeze_uncertainty(name, oracle):
     cycle_history = name == NAMES[0]
     if cycle_history:
-        # The probe must not replay RAND. B and D form a possible SCC; E
-        # reaches it, but does not belong to it. Tx 2 makes the branch exact.
+        # The probe must not replay RAND. B and D form a static SCC; E
+        # reaches it, but does not belong to it. Tx 2 makes the trace exact.
         writes = [[(A, "1"), (B, "=IF(RAND()+A1>0,C1,D1)"), (C, "37"), (D, "=B1"), (E, "=D1")],
                   [(B, "=IF(A1>0,C1,D1)")], [(A, "-1")]]
         targets = [B, E, C]
         minimum, cover = {A}, {A, C, D}
-        flags = [[{**flag(CYCLE, B, D), "certainty": "possible"}], [], [flag(CYCLE, B, D)]]
+        flags = [[flag(CYCLE, B, D)]] * len(writes)
         values = [37, 37, "#CIRC!"]
     else:
         # RAND is strictly less than 2, so the actual selected address is
@@ -31,7 +31,7 @@ def freeze_uncertainty(name, oracle):
         writes = [[(A, "7"), (B, formula), (C, "13")], [(selected, "=B1")]]
         targets = [B]
         minimum, cover = set(), {selected}
-        flags = [[], [{**flag(CYCLE, B, selected), "certainty": "possible"}]]
+        flags = [[], []]
         values = [7 if indirect else 13, "#CIRC!"]
     scenario = dict(sheets=[[1, "Sheet1"]], names=[], steps=[
         dict(cells=[[*addr, raw] for addr, raw in edits], targets=targets) for edits in writes])

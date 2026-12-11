@@ -8,8 +8,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from gate import build, check, run, wire
+from integrity import CYCLE
 from lineage import Referee, proof
-from redteam_lineage import tag
+from redteam_lineage import flag, tag
 
 
 SHEETS = ((1, "Sheet1"), (7, "Tax Data"))
@@ -34,6 +35,7 @@ class Case:
     controls: tuple = ()
     constants: tuple = ()
     outside: bool = False
+    flags: tuple = ()
 
     def scenario(self):
         writes = [(J, "71"), (K, "72"), *self.edits, (ROOT, self.formula)]
@@ -63,7 +65,8 @@ class Labelled(Referee):
 def cases():
     yield Case("position", "=IF(ROW()+COLUMN()=9,J1,K1)", (), 71, (J,), outside=True)
     yield Case("relative-offset", "=IF(SUM(OFFSET(D5,0,1))=9,J1,K1)",
-               ((NEXT, "9"), (at("E", 5, 1), "0")), 71, (J, NEXT))
+               ((NEXT, "9"), (at("E", 5, 1), "0")), 71, (J, NEXT),
+               flags=(flag(CYCLE, ROOT),))
     yield Case("named-own-sheet", "=IF(SUM(Amount)=9,J1,K1)",
                ((A, "E5"), (NEXT, "9"), (at("E", 5, 1), "0")), 71, (A, NEXT, J),
                names=(("Amount", "INDIRECT('Tax Data'!$A$1)"),))
@@ -186,6 +189,8 @@ def main():
                         row, = run(exe, src, mode, db)
                         got, = row["proofs"]
                         error = compare(c, got, expected[profile][c.name])
+                        if row["flags"] != wire(c.flags):
+                            error = "; ".join(filter(None, (error, f"flags {row['flags']} != {wire(c.flags)}")))
                     except subprocess.CalledProcessError as e:
                         error = f"candidate exited {e.returncode}"
                     if error:

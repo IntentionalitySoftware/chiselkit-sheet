@@ -13,12 +13,12 @@ from integrity import CYCLE, ORPHAN, expected_flags
 from lineage import proofs
 
 
-def step(writes, observations, *, rejected=(), flags=None):
+def step(writes, observations, *, rejected=(), flags=()):
     edits = [[*addr, raw] for addr, raw in writes]
     query = dict(cells=edits, targets=[addr for addr, *_ in observations])
     if rejected:
         query["rejected_after"] = [[*addr, raw] for addr, raw in rejected]
-    return query, observations, flags
+    return query, observations, list(flags)
 
 
 def case(name, *steps, names=(), sheets=((1, "Sheet1"),)):
@@ -99,9 +99,9 @@ def cases():
                      obs(d, "#CIRC!")], flags=[flag(CYCLE, a, b)]),
                step([(b, "=2")], [obs(a, "#DIV/0!", b), obs(c, "#DIV/0!", a)], flags=[]))
 
-    yield case("error-predicate-no-scc",
-               step([(a, "=IF(0^0,A1,17)")], [obs(a, "#NUM!")], flags=[]),
-               step([(a, "=IF(0^1,A1,17)")], [obs(a, 17)], flags=[]))
+    yield case("error-predicate-no-active-self-read",
+               step([(a, "=IF(0^0,A1,17)")], [obs(a, "#NUM!")], flags=[flag(CYCLE, a)]),
+               step([(a, "=IF(0^1,A1,17)")], [obs(a, 17)], flags=[flag(CYCLE, a)]))
 
     yield case("sum-predicate-and-orphan",
                step([(a, "1"), (a2, "9"), (b, "7"), (c, "2"), (d, "=IF(SUM(A1)>0,B1,C1)")],
@@ -110,8 +110,8 @@ def cases():
 
     yield case("sum-offset-selector",
                step([(a, "1"), (b2, "8"), (b3, "8"), (d, "=SUM(OFFSET(B1,SUM(A1),0))")],
-                    [obs(d, 8, a, b2)], flags=[flag(ORPHAN, b3)]),
-               step([(a, "2")], [obs(d, 8, a, b3)], flags=[flag(ORPHAN, b2)]))
+                    [obs(d, 8, a, b2)], flags=[]),
+               step([(a, "2")], [obs(d, 8, a, b3)], flags=[]))
 
     yield case("sum-indirect-selector",
                step([(a, "1"), (b, "7"), (b2, "7"), (d, '=INDIRECT("B"&SUM(A1))')],
@@ -128,8 +128,7 @@ def freeze(name, exe, scenario, controls):
     snaps = run(exe, scenario)
     ps, fs = proofs(scenario, snaps), expected_flags(scenario, snaps)
     for i, ((observations, flags), step_proofs, step_flags) in enumerate(zip(controls, ps, fs, strict=True), 1):
-        if flags is not None:
-            check(flags == step_flags, f"{name} tx {i}: labeled flags {flags} != referee {step_flags}")
+        check(flags == step_flags, f"{name} tx {i}: labeled flags {flags} != referee {step_flags}")
         for p, (addr, v, reads, tx) in zip(step_proofs, observations, strict=True):
             n = next(n for n in p["nodes"] if n["cell"] == list(addr))
             actual = n["value"], n["reads"], n["last_tx"]

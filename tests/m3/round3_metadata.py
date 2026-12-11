@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from gate import build, check, run
-from redteam_lineage import tag
+from gate import build, check, run, wire
+from integrity import CYCLE, ORPHAN
+from redteam_lineage import flag, tag
 
 
 A, J, K, Z = ((1, 1, col) for col in [1, 10, 11, 26])
@@ -72,10 +73,9 @@ def main():
         replay = {**orphan, "steps": [dict(cells=[], targets=[]) for _ in orphan["steps"]]}
         for mode, src in [("record", orphan), ("replay", replay)]:
             for tx, row in enumerate(run(exe, src, mode, db), 1):
-                confirmed = [f for f in json.loads(row["flags"]) if f["kind"] == "OrphanNumericRow"
-                             and f.get("certainty", "exact") == "exact" and [1, 2, 1] in f["cells"]]
-                if bool(confirmed) != (tx == 3):
-                    errors.append(f"orphan {mode} tx {tx}: A2 feeds D1 until tx 3; flags={row['flags']}")
+                wanted = wire([flag(ORPHAN, (1, 2, 1))] if tx == 3 else [])
+                if row["flags"] != wanted:
+                    errors.append(f"orphan {mode} tx {tx}: flags {row['flags']} != {wanted}")
         for name, scenario, results in scenarios:
             db = Path(temp, name + ".db")
             replay = {**scenario, "steps": [dict(cells=[], targets=[Z]) for _ in results]}
@@ -83,11 +83,9 @@ def main():
                 for tx, (row, (chosen, dormant, value)) in enumerate(
                         zip(run(exe, src, mode, db), results, strict=True), 1):
                     label = f"{name}, {mode} tx {tx}"
-                    confirmed_cycle = any(f["kind"] == "CircularReference" and list(Z) in f["cells"]
-                                          and "certainty" not in f for f in json.loads(row["flags"]))
-                    if (dormant == Z and confirmed_cycle or
-                            chosen == Z and isinstance(row["proofs"][0], str) and not confirmed_cycle):
-                        errors.append(f"{label}: incorrect confirmed cycle {confirmed_cycle}")
+                    wanted = wire([flag(CYCLE, Z)] if Z in (chosen, dormant) else [])
+                    if row["flags"] != wanted:
+                        errors.append(f"{label}: flags {row['flags']} != {wanted}")
                     try:
                         check_trace(label, row, chosen, dormant, value)
                     except AssertionError as e:

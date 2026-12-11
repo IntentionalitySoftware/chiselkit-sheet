@@ -37,6 +37,7 @@ class Branch:
     inputs: tuple
     want: int | str
     outside: bool = False
+    self_at_start: bool = False
 
     def scenario(self):
         # J/K have distinct values. Replace only dormant arms by Z1 in tx 2.
@@ -70,7 +71,9 @@ class Branch:
             exact = wire(proof(ref, TARGET, last_tx))
             ps = [Claim(TARGET, exact, Qualified(ref, last_tx, TARGET, set(), reads, reads))
                   if self.outside else exact]
-            frozen.append((ps, wire([])))
+            # Tx 2 is emitted only when scenario() installs a dormant self reference.
+            flags = [flag(CYCLE, TARGET)] if self.self_at_start or tx == 2 else []
+            frozen.append((ps, wire(flags)))
         return scenario, frozen
 
 
@@ -143,8 +146,9 @@ def branches():
     for name, guard, inputs, want in guards:
         yield Branch(name, f"=IF({guard},{{y}},{{n}})", inputs, want)
 
+    yield Branch("multiply-overflow-one-cell", "=IF(1E200*1E200,Z1,17)", (), "#NUM!",
+                 self_at_start=True)
     for name, formula, inputs, want in [
-        ("multiply-overflow-one-cell", "IF(1E200*1E200,Z1,17)", (), "#NUM!"),
         ("choose-truncate", "CHOOSE(A1,{y},{n})", ("1.99",), 701),
         ("choose-text-index", "CHOOSE(A1,{y},{n})", ('="2"',), 702),
         ("choose-bool-index", "CHOOSE(A1,{y},{n})", ("TRUE",), 701),
@@ -193,40 +197,36 @@ def references():
     b3, c3, e3, f3 = (addr(col, 3) for col in "BCEF")
     values = [(b2, "2"), (c2, "3"), (e2, "4"), (f2, "1"),
               (b3, "7"), (c3, "4"), (e3, "8"), (f3, "3")]
+    both_boundaries = [flag(ORPHAN, b3, c3), flag(ORPHAN, e3, f3)]
+    self_cycle = [flag(CYCLE, TARGET)]
     yield case("choose-sum-reference",
                step([(index, "1.9"), (TARGET, "=SUM(CHOOSE(A1,B2:C2,E2:F2))"), *values],
-                    [obs(TARGET, 5, index, b2, c2)], flags=[flag(ORPHAN, b3, c3)]),
-               step([(index, "2")], [obs(TARGET, 5, index, e2, f2)], flags=[flag(ORPHAN, e3, f3)]),
-               step([(index, "0")], [obs(TARGET, "#VALUE!", index)], flags=[]))
+                    [obs(TARGET, 5, index, b2, c2)], flags=both_boundaries),
+               step([(index, "2")], [obs(TARGET, 5, index, e2, f2)], flags=both_boundaries),
+               step([(index, "0")], [obs(TARGET, "#VALUE!", index)], flags=both_boundaries))
     yield case("choose-scalar-is-not-a-sum-range",
                step([(index, "1"), (TARGET, "=SUM(CHOOSE(A1,B2,B2+0))"), *values],
                     [obs(TARGET, 2, index, b2)], flags=[flag(ORPHAN, b3)]),
-               step([(index, "2")], [obs(TARGET, 2, index, b2)], flags=[]))
+               step([(index, "2")], [obs(TARGET, 2, index, b2)], flags=[flag(ORPHAN, b3)]))
     yield case("choose-nested-index",
                step([(index, "1"), (TARGET, "=SUM(CHOOSE(CHOOSE(2,Z1,A1+0),B2:C2,E2:F2))"), *values],
-                    [obs(TARGET, 5, index, b2, c2)], flags=[flag(ORPHAN, b3, c3)]),
-               step([(index, "2")], [obs(TARGET, 5, index, e2, f2)], flags=[flag(ORPHAN, e3, f3)]))
+                    [obs(TARGET, 5, index, b2, c2)], flags=self_cycle + both_boundaries),
+               step([(index, "2")], [obs(TARGET, 5, index, e2, f2)], flags=self_cycle + both_boundaries))
     yield case("choose-offset-base",
                step([(index, "1"), (TARGET, "=SUM(OFFSET(CHOOSE(A1,B2:C2,E2:F2),1,0))"), *values],
-                    [obs(TARGET, 11, index, b3, c3)], flags=[flag(ORPHAN, b2, c2)]),
-               step([(index, "2")], [obs(TARGET, 11, index, e3, f3)], flags=[flag(ORPHAN, e2, f2)]))
+                    [obs(TARGET, 11, index, b3, c3)], flags=[]),
+               step([(index, "2")], [obs(TARGET, 11, index, e3, f3)], flags=[]))
     yield case("choose-offset-self-as-coordinate",
                step([(index, "1"), (TARGET, "=SUM(OFFSET(CHOOSE(A1,Z1,B2),1,0))"), (addr("Z", 2), "7")],
-                    [obs(TARGET, 7, index, addr("Z", 2))], flags=[]))
+                    [obs(TARGET, 7, index, addr("Z", 2))], flags=self_cycle))
     yield case("choose-active-self-and-recovery",
-               step([(index, "2"), (TARGET, "=CHOOSE(A1,Z1,17)")], [obs(TARGET, 17, index)], flags=[]),
-               step([(index, "1")], [obs(TARGET, "#CIRC!", index, TARGET)], flags=[flag(CYCLE, TARGET)]),
-               step([(index, "2")], [obs(TARGET, 17, index)], flags=[]))
+               step([(index, "2"), (TARGET, "=CHOOSE(A1,Z1,17)")], [obs(TARGET, 17, index)], flags=self_cycle),
+               step([(index, "1")], [obs(TARGET, "#CIRC!", index, TARGET)], flags=self_cycle),
+               step([(index, "2")], [obs(TARGET, 17, index)], flags=self_cycle))
 
 
-def differences(rows, expected, outside=False):
+def differences(rows, expected):
     for tx, (row, (ps, flags)) in enumerate(zip(rows, expected, strict=True), 1):
-        if outside:
-            got, = row["proofs"]
-            if isinstance(got, dict):
-                nodes = got.get("possible", {}).get("nodes", [])
-                if any(n["cell"] == list(TARGET) and list(TARGET) in n["possible_reads"] for n in nodes):
-                    flags = wire([{**flag(CYCLE, TARGET), "certainty": "possible"}])
         if row["flags"] != flags:
             yield f"tx {tx} flags {row['flags']} != {flags}"
         for got, want in zip(row["proofs"], ps, strict=True):
@@ -270,7 +270,7 @@ def main():
                 replay = {**scenario, "steps": [{**step, "cells": []} for step in scenario["steps"]]}
                 for mode, src in (("record", scenario), ("replay", replay)):
                     rows = run(exe, src, mode, db)
-                    errors = list(differences(rows, expected, outside=name in bs and bs[name].outside))
+                    errors = list(differences(rows, expected))
                     if errors:
                         failed += 1
                         print(f"FAIL {profile} {name} {mode}: {'; '.join(errors)}", flush=True)
