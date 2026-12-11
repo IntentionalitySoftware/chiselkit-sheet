@@ -206,7 +206,7 @@ def fixed(stock):
 
 
 def generated(stock, sample):
-    row, shift, reverse, nodes = sample
+    row, shift, reverse, depth, nodes = sample
     sheets = [SHEET, (7701, "West")]
     idx = lambda i: (i + shift) % len(nodes)
     coord = lambda i: (sheets[idx(i) % 2][0], row + idx(i) // 2, 1)
@@ -223,7 +223,7 @@ def generated(stock, sample):
     # An always-planted dormant SCC and its normal downstream observer ensure
     # that no lucky seed produces a property suite without a distinction.
     edits.update(at({"K1": "=IF(FALSE,West!K1,19)", "L1": "=IF(FALSE,K1,37)"}))
-    edits[addr("K1", sheets[1][0])] = "=Sheet1!K1"
+    edits[addr("K1", sheets[1][0])] = "=" + "SUM(" * depth + "Sheet1!K1" + ")" * depth
     for tier, observer in enumerate((None, "IFERROR({},71)", "LET(rate,0.1,NPV(rate,{}))",
                                     "ISERROR({})")):
         layer = edits.copy()

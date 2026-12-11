@@ -1,0 +1,19 @@
+[package]
+name = "m5-tier-peer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+published_default = ["engine-core/default"]
+tier0_calc = ["engine-core/tier0_calc"]
+tier1_table = ["engine-core/tier1_table"]
+tier2_finance = ["engine-core/tier2_finance"]
+tier3_full = ["engine-core/tier3_full"]
+
+[dependencies]
+engine-core = { path = "../../../engine-core", default-features = false }
+engine-store = { path = "../../../engine-store", default-features = false }
+serde_json = "1"

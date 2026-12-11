@@ -7,6 +7,6 @@ publish = false
 [workspace]
 
 [dependencies]
-engine-store = { path = "../../../engine-store" }
-engine-core = { path = "../../../engine-core" }
+engine-store = { path = "../../../engine-store", default-features = false }
+engine-core = { path = "../../../engine-core", default-features = false }
 serde_json = "1"

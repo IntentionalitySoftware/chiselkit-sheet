@@ -8,4 +8,4 @@ publish = false
 
 [dev-dependencies]
 diff-harness = { path = ".." }
-engine-core = { path = "../../engine-core" }
+engine-core = { path = "../../engine-core", default-features = false }

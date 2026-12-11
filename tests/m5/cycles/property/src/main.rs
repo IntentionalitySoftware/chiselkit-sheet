@@ -14,6 +14,7 @@ fn main() {
         2u8..90,
         0u8..4,
         prop::bool::ANY,
+        30u8..=64,
         prop::collection::vec((0u8..8, any::<u8>(), any::<u8>()), 2..32),
     );
     TestRunner::new(config)
