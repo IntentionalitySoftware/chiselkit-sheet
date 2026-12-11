@@ -498,3 +498,9 @@ M6 database without a receipts table needs no journal rewrite: the existing
 schema initialization adds the table on open. After building the hosts, run
 `python3 -Bu facade/worker/test/m6_upgrade.py` to verify the old journal
 bytes, the first keyed receipt, an unkeyed write, and replay after restart.
+
+**Verification round 2:** stdio formats each `M7` observation, including its
+newline, before issuing one `write_all` and flushing stderr. The packet-boundary
+regression observed seven complete lines in seven writes on each host. The
+journal already writes a complete newline-terminated record with one
+`write_all` before syncing; no change to its format or recovery behavior.
