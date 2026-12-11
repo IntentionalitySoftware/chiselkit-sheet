@@ -139,3 +139,42 @@ fn only_the_four_protocol_requests_are_served() {
         Request::ListTools
     );
 }
+
+#[test]
+fn host_seeds_keep_all_64_bits() {
+    for seed in [(1u64 << 53) + 1, 1 << 63, u64::MAX] {
+        let text = format!(
+            "{{\"audit\":true,\"load\":{{\"clock_ms\":1704067200000,\"seed\":{seed}}},\"edit\":{{\"clock_ms\":-1,\"seed\":{}}}}}",
+            seed - 1
+        );
+        let host = HostConfig::parse(&text).unwrap();
+        assert_eq!(host.load.unwrap().seed, seed);
+        assert_eq!(
+            host.edit.unwrap(),
+            HostInputs {
+                clock_ms: -1,
+                seed: seed - 1
+            }
+        );
+        assert!(host.audit);
+    }
+    for bad in [
+        "{\"load\":{\"clock_ms\":0,\"seed\":18446744073709551616}}",
+        "{\"load\":{\"clock_ms\":0,\"seed\":9007199254740993.0}}",
+        "{\"load\":{\"clock_ms\":0,\"seed\":-1}}",
+        "{\"load\":{\"clock_ms\":0,\"seed\":\"73\"}}",
+        "{\"load\":{\"clock_ms\":0},\"audit\":true}",
+        "{\"extra\":1}",
+    ] {
+        assert!(HostConfig::parse(bad).is_err(), "{bad}");
+    }
+    assert_eq!(HostConfig::parse("{}").unwrap(), HostConfig::default());
+    let live = HostInputs::or_live(None, 5, [0xff; 8]);
+    assert_eq!(
+        live,
+        HostInputs {
+            clock_ms: 5,
+            seed: u64::MAX >> 1
+        }
+    );
+}

@@ -19,50 +19,29 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use engine_core::RowDelta;
 use engine_facade::{Facade, FacadeError};
-use engine_facade_mcp::{Route, MAX_MESSAGE, PROTOCOL};
+use engine_facade_mcp::{HostConfig, HostInputs, Route, MAX_MESSAGE, PROTOCOL};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, ListToolsResult,
     PaginatedRequestParams, ProtocolVersion, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
-use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const USAGE: &str = "usage: engine-facade-cli generate --book <book.json> --facade <app.facade.json> --out <bundle.json> --budget <tokens>\n       engine-facade-cli stdio --bundle <bundle.json> [--host <host.json>] [--journal <journal.jsonl>]";
 
-/// Trusted host inputs. A missing `load` or `edit` uses the real clock and fresh entropy.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HostConfig {
-    load: Option<HostInputs>,
-    edit: Option<HostInputs>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    audit: bool,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HostInputs {
-    clock_ms: i64,
-    seed: u64,
-}
-
 fn live(inputs: Option<HostInputs>) -> HostInputs {
-    inputs.unwrap_or_else(|| {
-        let clock_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or_default();
-        let mut bytes = [0u8; 8];
-        let _ = getrandom::fill(&mut bytes);
-        HostInputs {
-            clock_ms,
-            seed: u64::from_le_bytes(bytes) >> 1,
-        }
-    })
+    if inputs.is_some() {
+        return HostInputs::or_live(inputs, 0, [0; 8]);
+    }
+    let clock_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default();
+    let mut bytes = [0u8; 8];
+    let _ = getrandom::fill(&mut bytes);
+    HostInputs::or_live(None, clock_ms, bytes)
 }
 
 fn flags(args: &[String], known: &[&str]) -> Result<Vec<Option<String>>, String> {
@@ -194,10 +173,8 @@ fn serve_setup(args: &[String]) -> Result<Server, String> {
         return Err("stdio needs --bundle".into());
     };
     let bundle = read(Path::new(bundle))?;
-    let host: HostConfig = match host {
-        Some(path) => {
-            serde_json::from_str(&read(Path::new(path))?).map_err(|e| format!("{path}: {e}"))?
-        }
+    let host = match host {
+        Some(path) => HostConfig::parse(&read(Path::new(path))?)?,
         None => HostConfig::default(),
     };
     let recorded: Vec<RowDelta> = match journal {

@@ -248,7 +248,10 @@ fn unrepresentable(message: &[u8], detail: String) -> Route {
     }
 }
 
+mod host;
 mod scan;
+
+pub use host::{HostConfig, HostInputs};
 
 /// The Durable Object's endpoint: [`route`], then the four protocol
 /// requests served with rmcp's model types and rmcp's legacy result shaping.

@@ -5,6 +5,11 @@ Run from the repository root after building both hosts:
     cargo build --release -p engine-facade-cli
     (cd facade/worker && npm ci && npm run build)
     python3 -B facade/worker/test/parity.py
+
+A second phase loads a RAND workbook with full-width u64 host seeds (2^53+1,
+2^63, 2^64-1) on both hosts, edits it, restarts both from their journals and
+edits again: every answer and journal row must match, and each journal row
+must record its seed's exact decimal text.
 """
 
 import json
@@ -22,6 +27,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tests/m6"))
 from host import journals, server  # noqa: E402
+from volatile import num, draw  # noqa: E402
 
 CLI = ROOT / "target/release/engine-facade-cli"
 DIST = ROOT / "facade/worker/dist"
@@ -134,6 +140,20 @@ def corpus():
     yield request(99, "tools/call", {"name": "read_all", "arguments": {}})
 
 
+RAND_BOOK = {
+    "sheets": [[1, "Sheet1"]],
+    "names": [["Units", "Sheet1!$D$4"]],
+    "cells": [[1, 1, 1, "Sample"], [1, 1, 2, "=RAND()"], [1, 2, 1, "Units"], [1, 2, 2, "=D4"],
+              [1, 4, 4, "1"]],
+}
+RAND_OUTPUTS = {"sample": ["k", 1, "Sample"], "units": ["k", 1, "Units"]}
+RAND_SPEC = {"tools": [
+    {**tool("set_units", {"units": {"type": "number"}}, {"units": ["n", "Units", 0, 0]}), "outputs": RAND_OUTPUTS},
+    {**tool("read_sample", {}, {}), "outputs": RAND_OUTPUTS},
+    {**tool("read_units", {}, {}), "outputs": {"units": RAND_OUTPUTS["units"]}},
+]}
+
+
 class Stdio:
     def __init__(self, directory):
         self.proc = subprocess.Popen([CLI, "stdio", "--bundle", "bundle.json", "--host", "host.json",
@@ -182,15 +202,132 @@ def http(url, raw):
         raise AssertionError(f"HTTP {e.code}: {e.read()[:200]}")
 
 
+def generate(directory, book, spec, host):
+    for f, value in [("book.json", book), ("app.facade.json", spec), ("host.json", host)]:
+        (directory / f).write_text(json.dumps(value))
+    subprocess.run([CLI, "generate", "--book", "book.json", "--facade", "app.facade.json",
+                    "--out", "bundle.json", "--budget", "1000000"], cwd=directory, check=True)
+    for f in ["worker.mjs", "facade.wasm"]:
+        shutil.copy(DIST / f, directory)
+
+
+def stdio_journal_and_db(directory):
+    import sqlite3
+    stdio_journal = (directory / "journal.jsonl").read_bytes().decode().splitlines()
+    (store, _), = journals(directory / "state")
+    with sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True) as db:
+        do_journal = [d for _, d in db.execute("SELECT seq, delta FROM journal ORDER BY seq")]
+    return stdio_journal, do_journal
+
+
+def raw_http(url, raw):
+    headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+    try:
+        with urlopen(Request(url, data=raw, headers=headers), timeout=60) as reply:
+            return reply.status, reply.read()
+    except HTTPError as e:
+        return e.code, e.read()
+
+
+INIT = request(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                 "clientInfo": {"name": "parity", "version": "0"}})
+
+
+def expect(seed, tx):
+    return num(draw(seed, tx, (1, 1, 2), 1))
+
+
+def host_text(load, edit):
+    """host.json with each seed written as its exact decimal literal."""
+    return ('{"audit":true,"load":{"clock_ms":1704067200000,"seed":%d},'
+            '"edit":{"clock_ms":1740787200000,"seed":%d}}' % (load, edit))
+
+
+def run_both(directory, text, messages):
+    """One stdio process and one workerd process (fresh or restarted) answer the same messages."""
+    (directory / "host.json").write_text(text)
+    stdio = Stdio(directory)
+    answers = []
+    try:
+        with server(directory, directory / "state", json.loads(text)) as base:
+            (directory / "host.json").write_text(text)
+            for raw in messages:
+                over_stdio, over_http = stdio.exchange(raw.encode()), http(base + "/mcp/wide", raw.encode())
+                assert over_stdio == over_http, f"{text}: {raw}\n  stdio: {over_stdio}\n  http:  {over_http}"
+                answers.append(over_stdio)
+    finally:
+        stdio.proc.stdin.close()
+        stdio.proc.wait(timeout=30)
+    return answers
+
+
+def sample_of(answer):
+    return json.loads(answer)["result"]["structuredContent"]["sample"]
+
+
+def check_journal(directory, seeds):
+    stdio_journal, do_journal = stdio_journal_and_db(directory)
+    assert stdio_journal == do_journal, f"journals differ:\n{stdio_journal}\n{do_journal}"
+    assert [json.loads(row)["seed"] for row in do_journal] == seeds, do_journal
+    for row, seed in zip(do_journal, seeds):
+        assert f'"seed":{seed},' in row, row[:200]
+    return len(do_journal)
+
+
+def wide_seeds():
+    """Full-width u64 host seeds: in the engine's 0..=i64::MAX domain they survive load, edit,
+    restart and journal replay on both hosts exactly; above it both hosts refuse identically."""
+    rows = 0
+    read, edit = (lambda i: request(i, "tools/call", {"name": "read_sample", "arguments": {}}),
+                  lambda i, units: call(i, "set_units", '{"units":%d}' % units))
+    # Accepted: load, edit, restart (journal replay), edit again; every RAND equals the keyed-draw oracle.
+    for seed in [2**53 + 1, 2**63 - 1]:
+        edits = [seed - 7, seed ^ (1 << 40)]
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            generate(directory, RAND_BOOK, RAND_SPEC, {})
+            first = run_both(directory, host_text(seed, edits[0]), [INIT, read(2), edit(3, 2), read(4)])
+            second = run_both(directory, host_text(seed, edits[1]), [INIT, read(2), edit(3, 3), read(4)])
+            got = [sample_of(a) for a in [first[1], first[3], second[1], second[3]]]
+            want = [expect(seed, 1), expect(edits[0], 2), expect(edits[0], 2), expect(edits[1], 3)]
+            assert got == want, f"seed {seed}: RAND load/edit/restart/edit {got} != {want}"
+            rows += check_journal(directory, [seed] + edits)
+    # Above i64::MAX at edit: both hosts refuse the batch with the same bytes, before and after a restart.
+    with tempfile.TemporaryDirectory() as name:
+        directory = Path(name)
+        generate(directory, RAND_BOOK, RAND_SPEC, {})
+        load = 2**53 + 1
+        for wide in [2**63, 2**64 - 1]:
+            answers = run_both(directory, host_text(load, wide), [INIT, edit(2, 5), read(3)])
+            assert b'"isError":true' in answers[1] or b'"error"' in answers[1], answers[1]
+            assert sample_of(answers[2]) == expect(load, 1)
+        rows += check_journal(directory, [load])
+    # Above i64::MAX at load, or above u64::MAX: both hosts refuse with the same typed JSON and journal nothing.
+    for text in [host_text(2**63, 1), host_text(2**64 - 1, 1), host_text(2**64, 1)]:
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            generate(directory, RAND_BOOK, RAND_SPEC, {})
+            (directory / "host.json").write_text(text)
+            cli = subprocess.run([CLI, "stdio", "--bundle", "bundle.json", "--host", "host.json",
+                                  "--journal", "journal.jsonl"], cwd=directory, input=INIT.encode() + b"\n",
+                                 capture_output=True, timeout=60)
+            refusal = cli.stderr.decode().strip().splitlines()[-1].removeprefix("engine-facade-cli: ")
+            assert cli.returncode == 1 and cli.stdout == b"", (cli.returncode, cli.stdout[:200])
+            with server(directory, directory / "state", json.loads(text)) as base:
+                (directory / "host.json").write_text(text)
+                status, body = raw_http(base + "/mcp/wide", INIT.encode())
+            assert (status, body.decode()) == (500, refusal), f"{text}: stdio {refusal!r}, http {status} {body[:300]!r}"
+            assert json.loads(refusal)["code"] in ("LoadRejected", "InvalidHost"), refusal
+            assert not (directory / "journal.jsonl").exists() or (directory / "journal.jsonl").read_bytes() == b""
+            for _, delta_rows in journals(directory / "state"):
+                assert delta_rows == [], delta_rows
+    return rows
+
+
 def main():
     with tempfile.TemporaryDirectory() as name:
         directory = Path(name)
-        for f, value in [("book.json", BOOK), ("app.facade.json", SPEC), ("host.json", HOST)]:
-            (directory / f).write_text(json.dumps(value))
-        subprocess.run([CLI, "generate", "--book", "book.json", "--facade", "app.facade.json",
-                        "--out", "bundle.json", "--budget", "1000000"], cwd=directory, check=True)
-        for f in ["worker.mjs", "facade.wasm"]:
-            shutil.copy(DIST / f, directory)
+        generate(directory, BOOK, SPEC, HOST)
         stdio = Stdio(directory)
         compared = answered = 0
         try:
@@ -211,14 +348,12 @@ def main():
         finally:
             stdio.proc.stdin.close()
             stdio.proc.wait(timeout=30)
-        stdio_journal = (directory / "journal.jsonl").read_bytes().decode().splitlines()
-        (store, rows), = journals(directory / "state")
-        import sqlite3
-        with sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True) as db:
-            do_journal = [d for _, d in db.execute("SELECT seq, delta FROM journal ORDER BY seq")]
+        stdio_journal, do_journal = stdio_journal_and_db(directory)
         assert stdio_journal == do_journal, "journals differ"
-        print(f"parity OK: {compared} messages ({answered} answered) byte-identical over stdio and workerd; "
-              f"{len(do_journal)} journal rows identical")
+    wide_rows = wide_seeds()
+    print(f"parity OK: {compared} messages ({answered} answered) byte-identical over stdio and workerd; "
+          f"{len(do_journal)} journal rows identical; seeds 2^53+1 and 2^63-1 exact across load, edit, restart "
+          f"and replay, 2^63, 2^64-1 and 2^64 refused identically ({wide_rows} journal rows)")
     return 0
 
 
