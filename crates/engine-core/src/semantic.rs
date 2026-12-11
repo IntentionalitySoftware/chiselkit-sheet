@@ -408,6 +408,21 @@ fn reads(formula: &str, row: i32) -> Reads {
     }
 }
 
+/// Whether `formula` is one lone reference: a cell, a range or a name.
+fn refers(formula: &str) -> bool {
+    let (Ok(locale), Ok(language)) = (get_locale(crate::LOCALE), get_language("en")) else {
+        return false;
+    };
+    let body = formula.strip_prefix('=').unwrap_or(formula);
+    let mut lexer = Lexer::new(body, LexerMode::A1, locale, language);
+    let token = lexer.next_token();
+    lexer.next_token() == TokenType::EOF
+        && matches!(
+            token,
+            TokenType::Reference { .. } | TokenType::Range { .. } | TokenType::Ident(_)
+        )
+}
+
 pub(crate) struct Scan<'a> {
     book: &'a Workbook,
     sheets: Vec<Sheet<'a>>,
@@ -523,11 +538,20 @@ impl<'a> Scan<'a> {
         // field row over text records by the records: some value under a
         // field row is not text.
         let records = |r: i32| r + 1 > block.bottom || !text(r + 1, false);
+        // A labelled line as wide as the all-text row below it is still a
+        // line when one of its values cannot title a column, such as a
+        // total computed from the records.
+        let line = |r: i32| {
+            labelled(r)
+                && !block
+                    .row(r)
+                    .all(|c| c == block.left || self.titles(index, (r, c)))
+        };
         let mut h = block.top;
         while h < block.bottom
             && (text(h, true) || labelled(h))
             && text(h + 1, false)
-            && block.row(h).count() < block.row(h + 1).count()
+            && (block.row(h).count() < block.row(h + 1).count() || line(h))
             && (block.row(h).count() == 1 || records(h + 1))
         {
             h += 1;
@@ -537,6 +561,25 @@ impl<'a> Scan<'a> {
             && fields.len() >= 2
             && fields.iter().all(|&c| self.titles(index, (h, c)))
             && (fields[0] != block.left || fields.iter().any(|&c| self.is_text(index, (h, c))));
+        // Two columns of labelled lines under a label and a heading formula
+        // that only refers to one cell or name, or reads nothing at all
+        // (`Service | =RateYear` over `Site visit | =47.25*2`), are a
+        // table under a computed heading or a panel of results alike.
+        let heading = block.right == block.left + 1
+            && h < block.bottom
+            && fields == [block.left, block.right]
+            && labelled(h)
+            && sheet.is_formula((h, block.right))
+            && !self.is_text(index, (h, block.right))
+            && sheet
+                .raw((h, block.right))
+                .is_some_and(|f| reads(f, h) == Reads::Nothing || refers(f))
+            && block
+                .rows()
+                .iter()
+                .filter(|r| **r > h)
+                .all(|&r| labelled(r));
+        let header = header || heading;
         // A computed numeric heading may equally be a labelled result.
         let weak = header
             && fields
@@ -787,6 +830,108 @@ impl<'a> Scan<'a> {
         }
     }
 
+    /// Read routes for the fields of one sheet that no table, parameter or
+    /// KPI locates, so that no layout rule can lose a field. A field lies in
+    /// a group of touching cells that holds some literal text (a lone
+    /// unlabelled formula has no authored label to be found under), and is a
+    /// value (a formula, or a literal that is not text) or a label (literal
+    /// text directly left of or above a value). It has a route when it is a
+    /// `p` or `k` cell, lies in a `t` column whose header is unique in its
+    /// table (a blank corner over row keys included), or, for a label, when
+    /// the nearest cell to its right is a `p` or `k` cell. Each vertical run of unrouted fields becomes a one-column
+    /// table under the text directly above it, or else under its own first
+    /// cell; side-by-side runs over the same rows share one table.
+    fn fallback(
+        &self,
+        index: usize,
+        tables: &[Table],
+        params: &[Entry],
+        kpis: &[Entry],
+    ) -> Vec<Table> {
+        let sheet = &self.sheets[index];
+        let entries: BTreeSet<(i32, i32)> = params
+            .iter()
+            .chain(kpis)
+            .filter(|e| e.sheet_id == sheet.id)
+            .map(|e| (e.row, e.col))
+            .collect();
+        let mut columns: BTreeSet<(i32, i32, i32)> = BTreeSet::new();
+        for table in tables.iter().filter(|t| t.sheet_id == sheet.id) {
+            for (j, header) in table.headers.iter().enumerate() {
+                if table.headers.iter().filter(|x| *x == header).count() == 1 {
+                    columns.insert((table.first_col + j as i32, table.header_row, table.last_row));
+                }
+            }
+        }
+        let in_table = |(r, c): (i32, i32)| {
+            columns
+                .range((c, i32::MIN, i32::MIN)..=(c, r, i32::MAX))
+                .any(|&(_, top, bottom)| top <= r && r <= bottom)
+        };
+        let text =
+            |at: (i32, i32)| sheet.kind(at) == Some(Kind::Literal) && self.is_text(index, at);
+        let value = |at: (i32, i32)| match sheet.kind(at) {
+            Some(Kind::Formula(..)) => true,
+            Some(Kind::Literal) => !self.is_text(index, at),
+            _ => false,
+        };
+        let labelled: BTreeSet<(i32, i32)> = regions(sheet)
+            .into_iter()
+            .filter(|region| region.iter().any(|&at| text(at)))
+            .flatten()
+            .collect();
+        let mut lost: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
+        for &(r, c) in &labelled {
+            let label = text((r, c)) && (value((r, c + 1)) || value((r + 1, c)));
+            if !(value((r, c)) || label) || entries.contains(&(r, c)) || in_table((r, c)) {
+                continue;
+            }
+            let labels = label
+                && sheet
+                    .cells
+                    .range((r, c + 1)..=(r, i32::MAX))
+                    .next()
+                    .is_some_and(|(at, _)| entries.contains(at));
+            if !labels {
+                lost.entry(c).or_default().push(r);
+            }
+        }
+        let mut runs: Vec<(i32, i32, i32)> = Vec::new();
+        for (c, rows) in lost {
+            let mut top = rows[0];
+            for (i, &r) in rows.iter().enumerate() {
+                if rows.get(i + 1) != Some(&(r + 1)) {
+                    let head = if text((top - 1, c)) { top - 1 } else { top };
+                    runs.push((head, r, c));
+                    if let Some(&next) = rows.get(i + 1) {
+                        top = next;
+                    }
+                }
+            }
+        }
+        runs.sort();
+        let mut out: Vec<Table> = Vec::new();
+        for (top, bottom, c) in runs {
+            let header = sheet.raw((top, c)).unwrap_or_default().to_string();
+            if let Some(table) = out.last_mut().filter(|t| {
+                (t.header_row, t.last_row) == (top, bottom)
+                    && t.first_col + t.headers.len() as i32 == c
+                    && !t.headers.contains(&header)
+            }) {
+                table.headers.push(header);
+                continue;
+            }
+            out.push(Table {
+                sheet_id: sheet.id,
+                header_row: top,
+                first_col: c,
+                last_row: bottom,
+                headers: vec![header],
+            });
+        }
+        out
+    }
+
     /// Disjoint rectangles covering every copied formula of one sheet.
     fn templates(&self, index: usize, out: &mut Vec<Template>) {
         let sheet = &self.sheets[index];
@@ -1032,17 +1177,38 @@ fn coalesce(mut rects: Vec<Rect>) -> Vec<Rect> {
         }
     }
 }
-/// Gives each label repeated on one sheet its cell address as well, so every
-/// such cell keeps a unique read route under its authored label while the
-/// bare, ambiguous label binds nothing.
-fn disambiguate(entries: &mut [Entry]) {
-    let mut counts: HashMap<(u32, String), usize> = HashMap::new();
-    for e in entries.iter() {
-        *counts.entry((e.sheet_id, e.label.clone())).or_default() += 1;
-    }
-    for e in entries.iter_mut() {
-        if counts[&(e.sheet_id, e.label.clone())] > 1 {
-            e.label = format!("{} @{}{}", e.label, column_letters(e.col), e.row);
+/// Makes every final key unique on its sheet, so each cell keeps a unique
+/// read route under its authored label while a bare, ambiguous label binds
+/// nothing. A key is qualified by appending ` @` and its own cell address.
+/// A key that already ends in its own address (`Net @B4` at B4) or is a
+/// schema name is canonical: it denotes that one cell, and no other entry can
+/// end in the same address. Among entries sharing a key, every non-canonical
+/// one is qualified, including an authored label that merely looks like
+/// another cell's qualified key (`Net @B4` at B12 becomes `Net @B4 @B12`).
+/// Each pass turns at least one entry canonical and never renames a canonical
+/// one, so the loop ends with no duplicates among the final keys.
+fn disambiguate(entries: &mut [Entry], names: &BTreeSet<Entry>) {
+    let suffix = |e: &Entry| format!(" @{}{}", column_letters(e.col), e.row);
+    let canonical = |e: &Entry| names.contains(e) || e.label.ends_with(&suffix(e));
+    for _ in 0..=entries.len() {
+        let mut groups: BTreeMap<(u32, String), Vec<usize>> = BTreeMap::new();
+        for (i, e) in entries.iter().enumerate() {
+            groups
+                .entry((e.sheet_id, e.label.clone()))
+                .or_default()
+                .push(i);
+        }
+        let mut renamed = false;
+        for members in groups.into_values().filter(|m| m.len() > 1) {
+            let keep = members.iter().copied().find(|&i| canonical(&entries[i]));
+            for i in members.into_iter().filter(|i| Some(*i) != keep) {
+                let qualified = format!("{}{}", entries[i].label, suffix(&entries[i]));
+                entries[i].label = qualified;
+                renamed = true;
+            }
+        }
+        if !renamed {
+            return;
         }
     }
 }
@@ -1140,14 +1306,20 @@ impl Workbook {
         let places: BTreeSet<(u32, i32, i32)> =
             named.iter().map(|e| (e.sheet_id, e.row, e.col)).collect();
         params.retain(|e| !places.contains(&(e.sheet_id, e.row, e.col)));
+        let names: BTreeSet<Entry> = named.iter().cloned().collect();
         params.extend(named);
+        for index in 0..scan.sheets.len() {
+            let routes = scan.fallback(index, &tables, &params, &kpis);
+            tables.extend(routes);
+        }
         let tab = |id: u32| self.ids.iter().position(|x| *x == id).unwrap_or(usize::MAX);
         let order = |e: &Entry| (tab(e.sheet_id), e.row, e.col, e.label.clone());
         params.sort_by_key(order);
         params.dedup();
         kpis.sort_by_key(order);
-        disambiguate(&mut params);
-        disambiguate(&mut kpis);
+        kpis.dedup();
+        disambiguate(&mut params, &names);
+        disambiguate(&mut kpis, &names);
         tables.sort_by_key(|t| (tab(t.sheet_id), t.header_row, t.first_col));
         templates.sort_by_key(|t| (tab(t.sheet_id), t.top, t.left));
         (
@@ -1372,17 +1544,17 @@ fn undeclared(op: usize, kind: &str) -> String {
 
 /// The semantic projection of one committed M2 batch.
 fn scoped_diff(diff: &MutationDiff, kpis: &[Entry]) -> Result<String, String> {
-    let index: HashMap<(u32, i32, i32), usize> = kpis
-        .iter()
-        .enumerate()
-        .map(|(i, e)| ((e.sheet_id, e.row, e.col), i))
-        .collect();
+    // Every published handle of a cell receives its endpoints.
+    let mut index: HashMap<(u32, i32, i32), Vec<usize>> = HashMap::new();
+    for (i, e) in kpis.iter().enumerate() {
+        index.entry((e.sheet_id, e.row, e.col)).or_default().push(i);
+    }
     let mut moved: Vec<(usize, &CellValue, &CellValue)> = Vec::new();
     let mut other = Sha256::new();
     let mut count = 0usize;
     for change in &diff.recomputed_dependents {
         match index.get(&(change.sheet_id, change.row, change.col)) {
-            Some(i) => moved.push((*i, &change.before, &change.after)),
+            Some(ids) => moved.extend(ids.iter().map(|i| (*i, &change.before, &change.after))),
             None => {
                 count += 1;
                 let record = (
@@ -2240,5 +2412,157 @@ mod tests {
         assert_eq!(covered, grid);
         let column: BTreeSet<(i32, i32)> = (3..=9).map(|r| (r, 2)).collect();
         assert_eq!(tile(&column), vec![(3, 2, 9, 2)]);
+    }
+
+    #[test]
+    fn round_four_fields_keep_routes_keys_and_subscribers() {
+        let sheets = [(1, "Sheet1".to_string())];
+        let digest = |book: &Workbook| -> Value {
+            serde_json::from_str(&book.describe_model(1500).unwrap()).unwrap()
+        };
+        // A two-cell column is a one-column table.
+        let book = load(&sheets, &[], &[(1, 3, 2, "Cycle count"), (1, 4, 2, "17")]);
+        assert_eq!(
+            digest(&book)["t"],
+            serde_json::json!([[1, 3, 2, 4, ["Cycle count"]]])
+        );
+        // A heading that refers to one named cell titles the rate column.
+        let names = [("RateYear".to_string(), "Sheet1!$B$2".to_string())];
+        for year in ["=RateYear", "=Sheet1!$B$2", "=YEAR(TODAY())"] {
+            let book = load(
+                &sheets,
+                &names,
+                &[
+                    (1, 2, 1, "Rate year"),
+                    (1, 2, 2, "2023"),
+                    (1, 5, 3, "Service"),
+                    (1, 5, 4, year),
+                    (1, 6, 3, "Site visit"),
+                    (1, 6, 4, "=47.25*2"),
+                ],
+            );
+            let tables = digest(&book)["t"].clone();
+            assert!(
+                tables.as_array().unwrap().contains(&serde_json::json!([
+                    1,
+                    5,
+                    3,
+                    6,
+                    ["Service", year]
+                ])),
+                "{year}: {tables}"
+            );
+        }
+        // A total directly above a field row is a line of its own.
+        let book = load(
+            &sheets,
+            &[],
+            &[
+                (1, 2, 1, "Total hours"),
+                (1, 2, 2, "=SUM(B4:B4)"),
+                (1, 3, 1, "Worker"),
+                (1, 3, 2, "Hours worked"),
+                (1, 4, 1, "M. Ortiz"),
+                (1, 4, 2, "7.25"),
+            ],
+        );
+        let shift = digest(&book);
+        assert_eq!(
+            shift["t"],
+            serde_json::json!([[1, 3, 1, 4, ["Worker", "Hours worked"]]])
+        );
+        assert_eq!(shift["k"], serde_json::json!([["Total hours", 1, 2, 2]]));
+        // Generated keys never collide with an authored label that looks like one.
+        let mut book = load(
+            &sheets,
+            &[],
+            &[
+                (1, 4, 1, "Net"),
+                (1, 4, 2, "14"),
+                (1, 8, 1, "Net"),
+                (1, 8, 2, "18"),
+                (1, 12, 1, "Net @B4"),
+                (1, 12, 2, "22"),
+            ],
+        );
+        assert_eq!(
+            digest(&book)["p"],
+            serde_json::json!([
+                ["Net @B4", 1, 4, 2],
+                ["Net @B8", 1, 8, 2],
+                ["Net @B4 @B12", 1, 12, 2]
+            ])
+        );
+        book.apply_semantic_patch(r#"[["p","Sheet1","Net @B4 @B12","32"]]"#, 0, 1)
+            .unwrap();
+        assert_eq!(book.cell_input(1, 12, 2).unwrap().as_deref(), Some("32"));
+        assert_eq!(book.cell_input(1, 4, 2).unwrap().as_deref(), Some("14"));
+        let mut keys = BTreeSet::new();
+        let mut entries = vec![
+            Entry {
+                label: "Net".into(),
+                sheet_id: 1,
+                row: 4,
+                col: 2,
+            },
+            Entry {
+                label: "Net".into(),
+                sheet_id: 1,
+                row: 8,
+                col: 2,
+            },
+            Entry {
+                label: "Net @B4".into(),
+                sheet_id: 1,
+                row: 12,
+                col: 2,
+            },
+            Entry {
+                label: "Net @B4 @B12".into(),
+                sheet_id: 1,
+                row: 20,
+                col: 2,
+            },
+            Entry {
+                label: "Net @B12".into(),
+                sheet_id: 1,
+                row: 30,
+                col: 2,
+            },
+        ];
+        disambiguate(&mut entries, &BTreeSet::new());
+        for e in &entries {
+            assert!(keys.insert(e.label.clone()), "{entries:?}");
+        }
+        // Every published handle of a moved cell receives its endpoints.
+        let names = [("Opening".to_string(), "Sheet1!$B$2".to_string())];
+        let mut book = load(
+            &sheets,
+            &names,
+            &[
+                (1, 1, 1, "Account"),
+                (1, 1, 2, "=2026+1"),
+                (1, 2, 1, "Opening balance"),
+                (1, 2, 2, "10.1"),
+                (1, 3, 1, "Cash"),
+                (1, 3, 2, "=Opening*3"),
+            ],
+        );
+        let fiscal = digest(&book);
+        let handles: Vec<usize> = fiscal["k"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| k[1] == 1 && k[2] == 3 && k[3] == 2)
+            .map(|(i, _)| i)
+            .collect();
+        assert!(handles.len() >= 2, "{fiscal}");
+        let wire = book
+            .apply_semantic_patch(r#"[["n","Opening",0,0,"20.2"]]"#, 0, 1)
+            .unwrap();
+        let diff: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(diff["k"][0], serde_json::json!(handles));
+        assert_eq!(diff["other"][0], 0);
     }
 }
