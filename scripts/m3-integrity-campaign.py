@@ -175,7 +175,9 @@ def campaign(f, clean, oracle, rng):
                   f"missing={[flag for flag in want if flag not in got][:2]}, "
                   f"extra={[flag for flag in got if flag not in want][:2]}")
         if label == "static-seed":
-            check(len(actual[2]) >= 411, "positive static fault coverage fell below 411/book")
+            counts = Counter(f["kind"] for f in actual[2])
+            check(counts == {OVERRIDE: 208, ORPHAN: 83, CYCLE: 120},
+                  f"positive static fault mix differs from the 411/book lock: {counts}")
         yield label, book, actual
 
 

@@ -151,14 +151,14 @@ def prepare(profile, out, fixtures, seed, deep, bench_only):
     return queue
 
 
-def compare(name, scenario, actual, expected):
+def differences(name, scenario, actual, expected):
     for i, (row, truth) in enumerate(zip(actual, expected, strict=True)):
-        check(row["flags"] == truth["flags"],
-              f"{name} tx {i+1} flags: {row['flags'][:600]} != {truth['flags'][:600]}")
+        if row["flags"] != truth["flags"]:
+            yield f"{name} tx {i+1} flags: {row['flags'][:600]} != {truth['flags'][:600]}"
         for j, (got, want) in enumerate(zip(row["proofs"], truth["proofs"], strict=True)):
             if error := exact_difference(got, want):
                 target = scenario["steps"][i]["targets"][j]
-                raise AssertionError(f"{name} tx {i+1} {target}: {error}")
+                yield f"{name} tx {i+1} {target}: {error}"
 
 
 def p99_ns(samples):
@@ -168,15 +168,16 @@ def p99_ns(samples):
 def check_candidate(profile, queue, exe=None):
     if exe is None:
         exe = build(profile, "candidate")
+    errors = []
     for name, directory, fixture in queue:
         s = json.loads((directory / "input.json").read_bytes())
         expected = json.loads((directory / "expected.json").read_bytes())
         args = ["fixture"] if fixture else ["record", directory / "journal.sqlite"]
         actual = run(exe, s, *args)
-        compare(name, s, actual, expected)
+        errors.extend(differences(name, s, actual, expected))
         if not fixture:
             replay = {**s, "steps": [{**step, "cells": []} for step in s["steps"]]}
-            compare(f"{name} replay", s, run(exe, replay, "replay", args[1]), expected)
+            errors.extend(differences(f"{name} replay", s, run(exe, replay, "replay", args[1]), expected))
         elif profile == "release":
             ns = actual[0]["ns"]
             check(len(ns) == len(s["steps"][0]["targets"]) >= 512, f"{name}: sample count")
@@ -184,7 +185,9 @@ def check_candidate(profile, queue, exe=None):
             percentile = p99_ns(ns)
             print(f"M3 bench {name}: n={len(ns)} p99={percentile / 1e6:.6f} ms "
                   f"max={max(ns) / 1e6:.6f} ms", flush=True)
-            check(percentile < BUDGET_NS, f"{name}: p99 {percentile} ns must be < {BUDGET_NS}")
+            if percentile >= BUDGET_NS:
+                errors.append(f"{name}: p99 {percentile} ns must be < {BUDGET_NS}")
+    check(not errors, "\n".join(errors))
     print(f"M3 {profile} OK: {len(queue)} histories", flush=True)
 
 
@@ -213,8 +216,13 @@ def main():
             out.mkdir()
             queues[profile] = prepare(profile, out, fixtures, seed, deep, args.bench)
         if not args.oracle_only:
+            errors = []
             for profile in profiles:
-                check_candidate(profile, queues[profile])
+                try:
+                    check_candidate(profile, queues[profile])
+                except AssertionError as e:
+                    errors.append(f"{profile}: {e}")
+            check(not errors, "\n".join(errors))
 
 
 if __name__ == "__main__":

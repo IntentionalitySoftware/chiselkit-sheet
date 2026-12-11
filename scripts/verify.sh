@@ -56,20 +56,21 @@ echo "M2 gate exit codes: ${results[*]} evaluator=$rc"
 
 echo '==> Checking M3 referee controls, lineage, integrity and release latency'
 python3 -B -m unittest discover -s tests/m3
-python3 -B tests/m3/gate.py --profile "${profiles[@]}"
+failed=0
+python3 -B tests/m3/gate.py --profile "${profiles[@]}" || failed=1
 
 echo '==> Checking M3 red-team regressions'
-failed=0
 for profile in "${profiles[@]}"; do
     campaign=(--micro-only)
     if [[ ${M3_DEEP:-0} == 1 ]]; then
         campaign=(--seed "${M3_SEED:-$M2_SEED}")
     fi
-    a=0; b=0
+    a=0; b=0; static=0
     python3 -B tests/m3/redteam_lineage.py --profile "$profile" || a=$?
     python3 -B scripts/m3-integrity-campaign.py --profile "$profile" "${campaign[@]}" || b=$?
-    echo "M3 red team $profile: lineage=$a integrity=$b"
-    if (( a || b )); then failed=1; fi
+    python3 -B tests/m3/static_integrity.py --profile "$profile" || static=$?
+    echo "M3 red team $profile: lineage=$a integrity=$b static=$static"
+    if (( a || b || static )); then failed=1; fi
 done
 if [[ ${M3_DEEP:-0} == 1 && " ${profiles[*]} " == *" release "* ]]; then
     python3 -B tests/m3/large_bench.py --seed "${M3_SEED:-$M2_SEED}" || failed=1

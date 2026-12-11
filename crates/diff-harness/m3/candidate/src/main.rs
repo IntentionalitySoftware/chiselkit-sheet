@@ -43,7 +43,7 @@ fn main() {
     let schedule = args.get(3).map(|s| s.as_bytes());
     if let Some(schedule) = schedule {
         assert_eq!(schedule.len(), s.steps.len());
-        assert!(schedule.iter().all(|c| b"-tiw".contains(c)));
+        assert!(schedule.iter().all(|c| b"-tiwv".contains(c)));
     }
     let mut store = args
         .get(2)
@@ -114,6 +114,23 @@ fn main() {
         }
         if query == b'-' {
             println!("null");
+            continue;
+        }
+        if query == b'v' {
+            let sheets = book.sheet_catalog();
+            let values = || {
+                step.targets
+                    .iter()
+                    .map(|&(id, r, c)| {
+                        let i = sheets.iter().position(|&(s, _)| s == id).unwrap();
+                        book.cell_value(i as u32, r, c).unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let before = json!(values());
+            let flags = serde_json::to_string(&book.verify_integrity().unwrap()).unwrap();
+            assert_eq!(before, json!(values()));
+            println!("{}", json!({"values":before, "flags":flags}));
             continue;
         }
         let first_flags = (query == b'i').then(|| book.verify_integrity().unwrap());
