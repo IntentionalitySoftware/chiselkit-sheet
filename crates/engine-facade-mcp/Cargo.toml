@@ -1,0 +1,12 @@
+[package]
+name = "engine-facade-mcp"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "M6: the one MCP message policy both facade hosts apply to raw request bytes"
+
+[dependencies]
+engine-facade = { path = "../engine-facade", default-features = false }
+rmcp = { version = "=3.13.0", default-features = false }
+serde_json = { version = "1", features = ["float_roundtrip"] }

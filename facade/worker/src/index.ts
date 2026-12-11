@@ -1,8 +1,15 @@
 // The hosted M6 runtime: a Worker that routes POST /mcp/<workbook-id> to one
 // SQLite Durable Object per workbook. Each object runs the generated facade
-// (Rust, compiled to WASM) behind a stateless Streamable HTTP MCP server.
-// The MCP surface is the generated tools/list and tools/call only; every
-// other path is 404, every other method 405, every other RPC method -32601.
+// (Rust, compiled to WASM) behind MCP Streamable HTTP (stateless, JSON
+// responses).
+//
+// This file only frames HTTP. The raw body bytes of each message go to the
+// WASM endpoint unparsed, and its response text comes back unchanged: the
+// same Rust routing policy and rmcp model types the stdio CLI uses decode
+// every client value and encode every result, so both hosts answer every
+// message with the same bytes. JavaScript never parses or re-serializes a
+// JSON-RPC message, so it cannot drop a sign, round a number or rewrite a
+// string.
 //
 // Storage: journal(seq, delta) holds one M2 RowDelta per committed
 // transaction, seq == tx_id, the load first. With HOST.audit, the private
@@ -11,16 +18,6 @@
 // clocks and seeds; HOST inputs apply only to new transactions.
 
 import { DurableObject } from "cloudflare:workers";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import {
-  CallToolRequestSchema,
-  ErrorCode,
-  ListToolsRequestSchema,
-  McpError,
-  type CallToolResult,
-  type Tool,
-} from "@modelcontextprotocol/sdk/types.js";
 import wasmModule from "./facade.wasm";
 import { Facade, initSync } from "../build/pkg/engine_facade_wasm.js";
 
@@ -42,7 +39,9 @@ interface Env {
 }
 
 const ROUTE = /^\/mcp\/([A-Za-z0-9._~-]{1,128})$/;
-const MAX_BODY = 1 << 20;
+const PROTOCOL = "2025-06-18";
+/** engine_facade_mcp::MAX_MESSAGE: one more byte is enough for WASM to refuse the message. */
+const MAX_MESSAGE = 1 << 20;
 
 let wasmReady = false;
 function ensureWasm() {
@@ -58,9 +57,34 @@ function inputs(configured: HostInputs | undefined): { clock: number; seed: bigi
   return { clock: Date.now(), seed: (BigInt(words[0] & 0x7fffffff) << 32n) | BigInt(words[1]) };
 }
 
+function httpError(status: number, message: string): Response {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message } });
+  return new Response(body, { status, headers: { "content-type": "application/json" } });
+}
+
+/** The body bytes, at most MAX_MESSAGE + 1 of them. */
+async function body(request: Request): Promise<Uint8Array> {
+  const out = new Uint8Array(MAX_MESSAGE + 1);
+  let size = 0;
+  if (request.body) {
+    const reader = request.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const take = Math.min(value.length, out.length - size);
+      out.set(value.subarray(0, take), size);
+      size += take;
+      if (size === out.length) {
+        await reader.cancel();
+        break;
+      }
+    }
+  }
+  return out.subarray(0, size);
+}
+
 export class FacadeObject extends DurableObject<Env> {
   private facade?: Facade;
-  private tools: Tool[] = [];
   private persisted = 0;
   private readonly sql: SqlStorage;
 
@@ -86,7 +110,6 @@ export class FacadeObject extends DurableObject<Env> {
       facade = Facade.restore(this.env.BUNDLE, "[" + rows.map((row) => row.delta).join(",") + "]");
     }
     this.persisted = rows.length;
-    this.tools = JSON.parse(facade.tools()) as Tool[];
     this.commit(facade, true);
     this.facade = facade;
     return facade;
@@ -106,31 +129,30 @@ export class FacadeObject extends DurableObject<Env> {
     this.persisted += fresh.length;
   }
 
-  private call(name: string, args: unknown): CallToolResult {
+  async fetch(request: Request): Promise<Response> {
+    const accept = request.headers.get("accept") ?? "";
+    if (!accept.includes("application/json") || !accept.includes("text/event-stream")) {
+      return httpError(406, "Not Acceptable: Client must accept both application/json and text/event-stream");
+    }
+    if (!(request.headers.get("content-type") ?? "").includes("application/json")) {
+      return httpError(415, "Unsupported Media Type: Content-Type must be application/json");
+    }
+    const version = request.headers.get("mcp-protocol-version");
+    if (version !== null && version !== PROTOCOL) {
+      return httpError(400, "Bad Request: Unsupported protocol version " + version);
+    }
+    const message = await body(request);
     const facade = this.open();
     const edit = inputs(this.env.HOST?.edit);
-    const reply = JSON.parse(facade.call(name, JSON.stringify(args ?? {}), edit.clock, edit.seed));
-    if (reply.unknownTool === true) throw new McpError(ErrorCode.InvalidParams, "Unknown tool: " + name);
+    const reply = facade.call(message, edit.clock, edit.seed);
     try {
       this.commit(facade, false);
     } catch (error) {
       this.facade = undefined;
       throw error;
     }
-    return reply as CallToolResult;
-  }
-
-  async fetch(request: Request): Promise<Response> {
-    this.open();
-    const server = new Server(
-      { name: "chiselkit-facade", version: "0.1.0" },
-      { capabilities: { tools: { listChanged: false } } },
-    );
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: this.tools }));
-    server.setRequestHandler(CallToolRequestSchema, async (req) => this.call(req.params.name, req.params.arguments));
-    const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    await server.connect(transport);
-    return transport.handleRequest(request);
+    if (reply === "") return new Response(null, { status: 202 });
+    return new Response(reply, { status: 200, headers: { "content-type": "application/json" } });
   }
 }
 
@@ -139,8 +161,6 @@ export default {
     const match = ROUTE.exec(new URL(request.url).pathname);
     if (!match) return new Response("not found", { status: 404 });
     if (request.method !== "POST") return new Response("method not allowed", { status: 405, headers: { allow: "POST" } });
-    const length = Number(request.headers.get("content-length") ?? "0");
-    if (length > MAX_BODY) return new Response("payload too large", { status: 413 });
     return env.FACADE.get(env.FACADE.idFromName(match[1])).fetch(request);
   },
 };
