@@ -82,4 +82,12 @@ git commit -qm 'feat(m6): add host'
 bash scripts/check-boundaries.sh
 git commit --amend -qm 'test(m6): own host'
 reject 'builder-owned path facade/worker/index.ts'
+git switch -qc m7 main
+mkdir -p spec
+echo workbook > spec/Workbook.tla
+git add spec
+git commit -qm 'test(m7): model workbook'
+bash scripts/check-boundaries.sh
+git commit --amend -qm 'feat(m7): change model'
+reject 'gate-owned path spec/Workbook.tla'
 echo 'Boundary checker fixtures OK'

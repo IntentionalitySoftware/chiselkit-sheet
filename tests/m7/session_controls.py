@@ -6,9 +6,19 @@ import unittest
 from pathlib import Path
 
 from session import check_observations, event, expected_deltas, extract, volatile
+from session_policy import result_bytes
 
 
 class RecorderControls(unittest.TestCase):
+    def test_receipt_preserves_wire_bytes_not_the_rpc_envelope(self):
+        raw = '{ "content": [{"text":"\\u0061,result: ☃"}], "x":1e+01 }'.encode()
+        for left, right in [
+            (b'{"id":2,"extra":{"result":false},"result":\n', b'}'),
+            (b' \n{"result": ', b' , "jsonrpc":"2.0", "id":11}'),
+        ]:
+            self.assertEqual(result_bytes(left + raw + right), raw)
+        self.assertNotEqual(result_bytes(b'{"result":{} }'), result_bytes(b'{"result":{ } }'))
+
     def test_driver_markers_are_not_product_events(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / "product.log"

@@ -6,24 +6,27 @@ Requests == 1..(Agents * PerAgent)
 Ids == Requests \cup {0}  \* 0 is the initial bundle load, not a client key
 MaxTx == Cardinality(Requests) + 2  \* load, all keys, one extra delivery
 
-VARIABLES sent, timeoutKey, retried, wire, phase, active, live, rows,
-          receipts, ackImage, rid, tx
-vars == <<sent, timeoutKey, retried, wire, phase, active, live, rows,
-          receipts, ackImage, rid, tx>>
+VARIABLES sent, timeoutKey, retried, wire, phase, active, host, live, rows,
+          saved, output, acks, ackImage, rid, tx
+vars == <<sent, timeoutKey, retried, wire, phase, active, host, live, rows,
+          saved, output, acks, ackImage, rid, tx>>
 network == <<sent, timeoutKey, retried, wire>>
-object == <<phase, active, live, rows, receipts, ackImage>>
+object == <<phase, active, host, live, rows, saved, output, acks, ackImage>>
 Event(r,t) == rid' = r /\ tx' = t
 Row(r,t) == [key |-> r, seq |-> t]
-Image(j) == [i \in 1..Len(j) |-> j[i].key]
+Frame(r,h) == [key |-> r, input |-> h]
+Entry(r,t,h) == [key |-> r, seq |-> t, input |-> h]
+Image(j) == [i \in 1..Len(j) |-> Frame(j[i].key,j[i].input)]
 Stored(r) == \E i \in 1..Len(rows): rows[i].key = r
+Saved(r) == {s \in saved: s[Len(s)].key = r}
 Admitted(r) == (r-1) % PerAgent = 0 \/ Stored(r-1)
 Prefix(a,b) == Len(a) <= Len(b) /\ \A i \in 1..Len(a): a[i] = b[i]
 
 Init ==
   /\ sent = {} /\ timeoutKey = 0 /\ retried = FALSE
   /\ wire = [r \in Requests |-> 0]
-  /\ phase = "cold" /\ active = 0 /\ live = <<>> /\ rows = <<>>
-  /\ receipts = {} /\ ackImage = <<>> /\ rid = 0 /\ tx = 0
+  /\ phase = "cold" /\ active = 0 /\ host = 0 /\ live = <<>> /\ rows = <<>>
+  /\ saved = {} /\ output = <<>> /\ acks = {} /\ ackImage = <<>> /\ rid = 0 /\ tx = 0
 
 \* A caller can have a message on the wire while another agent is served.
 \* One logical key times out once; its first copy need not have finished.
@@ -39,58 +42,60 @@ Timeout(r) ==
 
 \* FacadeObject.open -> Facade::load, including the load's clock/seed.
 LoadApply ==
-  /\ phase = "cold" /\ rows = <<>> /\ live' = <<0>>
+  /\ phase = "cold" /\ rows = <<>> /\ live' = <<Frame(0,host)>>
   /\ phase' = "load" /\ Event(0,1)
-  /\ UNCHANGED <<network, active, rows, receipts, ackImage>>
+  /\ UNCHANGED <<network, active, host, rows, saved, output, acks, ackImage>>
 
 \* FacadeObject.commit(always=true), SQLite transactionSync.
 LoadAppend ==
-  /\ phase = "load" /\ rows' = <<Row(0,Len(live))>> /\ phase' = "idle"
-  /\ Event(0,Len(live)) /\ UNCHANGED <<network, active, live, receipts, ackImage>>
+  /\ phase = "load" /\ rows' = <<Entry(0,Len(live),host)>> /\ phase' = "idle"
+  /\ Event(0,Len(live)) /\ UNCHANGED <<network, active, host, live, saved, output, acks, ackImage>>
 
 \* Successful mutating Facade::call -> apply_semantic_patch_journaled.
 \* No other handler can mutate the workbook until this synchronous call returns.
 Apply(r) ==
-  /\ phase = "idle" /\ wire[r] > 0 /\ ~(Deduplicate /\ Stored(r))
+  /\ phase = "idle" /\ wire[r] > 0 /\ Saved(r) = {}
   /\ wire' = [wire EXCEPT ![r] = @ - 1]
-  /\ phase' = "applied" /\ active' = r /\ live' = Append(live,r)
+  /\ phase' = "applied" /\ active' = r /\ live' = Append(live,Frame(r,host))
+  /\ output' = live'
   /\ Event(r,Len(live)+1)
-  /\ UNCHANGED <<sent, timeoutKey, retried, rows, receipts, ackImage>>
+  /\ UNCHANGED <<sent, timeoutKey, retried, host, rows, saved, acks, ackImage>>
 
 \* FacadeObject.commit(always=false): durable row and optional digest are atomic.
 JournalAppend ==
-  /\ phase = "applied" /\ rows' = Append(rows,Row(active,Len(live)))
+  /\ phase = "applied" /\ rows' = Append(rows,Entry(active,Len(live),host))
+  /\ saved' = IF Deduplicate THEN saved \cup {output} ELSE saved
   /\ phase' = "reply" /\ Event(active,Len(live))
-  /\ UNCHANGED <<network, active, live, receipts, ackImage>>
+  /\ UNCHANGED <<network, active, host, live, output, acks, ackImage>>
 
 \* Only in the reference repair: consult a durable, workbook-scoped receipt.
 Reuse(r) ==
-  /\ Deduplicate /\ phase = "idle" /\ wire[r] > 0 /\ Stored(r)
+  /\ phase = "idle" /\ wire[r] > 0 /\ Saved(r) /= {}
   /\ wire' = [wire EXCEPT ![r] = @ - 1]
   /\ active' = r /\ phase' = "reply"
-  /\ Event(r,CHOOSE i \in 1..Len(rows): rows[i].key = r)
-  /\ UNCHANGED <<sent, timeoutKey, retried, live, rows, receipts, ackImage>>
+  /\ output' = CHOOSE s \in Saved(r): TRUE
+  /\ Event(r,Len(output'))
+  /\ UNCHANGED <<sent, timeoutKey, retried, host, live, rows, saved, acks, ackImage>>
 
 \* Handler hands success to its transport, not necessarily received by the agent.
 Ack ==
   /\ phase = "reply"
-  /\ LET t == IF Deduplicate THEN CHOOSE i \in 1..Len(rows): rows[i].key = active
-                             ELSE Len(live)
-     IN /\ Event(active,t) /\ receipts' = receipts \cup {Row(active,t)}
+  /\ Event(active,Len(output)) /\ acks' = acks \cup {Row(active,Len(output))}
+  /\ output' = <<>>
   /\ ackImage' = live /\ phase' = "idle" /\ active' = 0
-  /\ UNCHANGED <<network, live, rows>>
+  /\ UNCHANGED <<network, host, live, rows, saved>>
 
 \* Eviction/process loss, including apply-before-transaction and commit-before-ack.
 \* Failed transactionSync clears this.facade; speculative memory isn't durable.
 Crash ==
   /\ phase /= "cold" /\ phase' = "cold" /\ live' = <<>> /\ active' = 0
-  /\ Event(0,0) /\ UNCHANGED <<network, rows, receipts, ackImage>>
+  /\ host' = 1-host /\ output' = <<>> /\ Event(0,0) /\ UNCHANGED <<network, rows, saved, acks, ackImage>>
 
 \* FacadeObject.open SELECT ... ORDER BY seq -> Facade::restore. No snapshot in M6.
 Restart ==
   /\ phase = "cold" /\ Len(rows) > 0 /\ live' = Image(rows)
   /\ phase' = "idle" /\ Event(0,Len(rows))
-  /\ UNCHANGED <<network, active, rows, receipts, ackImage>>
+  /\ UNCHANGED <<network, active, host, rows, saved, output, acks, ackImage>>
 
 Next ==
   \/ \E r \in Requests: Send(r)
@@ -108,13 +113,25 @@ TypeOK ==
   /\ wire \in [Requests -> 0..2]
   /\ phase \in {"cold","load","idle","applied","reply"} /\ active \in Ids
   /\ Len(rows) <= MaxTx /\ Len(live) <= MaxTx /\ Len(ackImage) <= MaxTx
-  /\ \A i \in 1..Len(rows): rows[i] \in [key: Ids, seq: 1..MaxTx]
-  /\ \A i \in 1..Len(live): live[i] \in Ids
-  /\ receipts \subseteq [key: Requests, seq: 1..MaxTx]
+  /\ host \in 0..1
+  /\ \A i \in 1..Len(rows): rows[i] \in [key: Ids, seq: 1..MaxTx, input: 0..1]
+  /\ \A i \in 1..Len(live): live[i] \in [key: Ids, input: 0..1]
+  /\ \A i \in 1..Len(ackImage): ackImage[i] \in [key: Ids, input: 0..1]
+  /\ acks \subseteq [key: Requests, seq: 1..MaxTx]
+  /\ Len(output) <= MaxTx
+  /\ \A s \in saved: Len(s) \in 2..MaxTx
   /\ rid \in Ids /\ tx \in 0..MaxTx
 
 NoLostUpdate ==
-  \A a \in receipts: a.seq \in 1..Len(rows) /\ rows[a.seq] = a
+  \A a \in acks: a.seq \in 1..Len(rows) /\ rows[a.seq].key = a.key
+
+\* A receipt encodes (logical key, original tx, original result). The result
+\* is abstracted by the entire deterministic input prefix at its computation.
+ReceiptAtomic ==
+  /\ \A r \in Requests: Cardinality(Saved(r)) = (IF Deduplicate /\ Stored(r) THEN 1 ELSE 0)
+  /\ \A s \in saved: Prefix(s,Image(rows))
+  /\ phase = "reply" => Len(output) > 1 /\ output[Len(output)].key = active
+                        /\ Prefix(output,Image(rows))
 
 ExactlyOnceApply ==
   \A i,j \in 1..Len(rows): i /= j => rows[i].key /= rows[j].key
@@ -122,7 +139,7 @@ ExactlyOnceApply ==
 ReplayEqualsLive ==
   /\ Prefix(ackImage,Image(rows))
   /\ CASE phase = "cold" -> live = <<>>
-       [] phase \in {"load","applied"} -> live = Append(Image(rows),active)
+       [] phase \in {"load","applied"} -> live = Append(Image(rows),Frame(active,host))
        [] OTHER -> live = Image(rows)
 
 MonotonicTx ==
@@ -131,5 +148,5 @@ MonotonicTx ==
 AppendOnly == [][Prefix(rows,rows')]_vars
 \* No scheduling fairness required: once acknowledged, already durable.
 AckDurable == \A r \in Requests:
-  (\E a \in receipts: a.key = r) ~> Stored(r)
+  (\E a \in acks: a.key = r) ~> Stored(r)
 =============================================================================

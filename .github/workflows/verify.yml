@@ -166,9 +166,14 @@ jobs:
       - name: Check the known-answer controls
         if: ${{ !cancelled() }}
         run: scripts/verify.sh --m7-oracle-only
-      - name: Cross-check with TLC
-        if: ${{ !cancelled() && inputs.m7_tlc }}
-        run: scripts/m7-gate.sh tlc
+  protocol-tlc:
+    if: github.event_name == 'workflow_dispatch' && inputs.m7_tlc
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout_head
+      - *node_toolchain
+      - run: scripts/m7-gate.sh tlc
   protocol-conformance:
     if: *run_gate
     runs-on: [self-hosted, linux, ARM64, chiselkit-heavy]
@@ -181,7 +186,7 @@ jobs:
         run: scripts/m7-gate.sh candidate
   verify:
     runs-on: ubuntu-latest
-    needs: [parity, semantic, tiers, evaluator-frames, facade, protocol-model, protocol-conformance]
+    needs: [parity, semantic, tiers, evaluator-frames, facade, protocol-model, protocol-conformance, protocol-tlc]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci'))
     steps:
       - run: |
@@ -192,3 +197,4 @@ jobs:
           test "${{ needs.facade.result }}" = success
           test "${{ needs.protocol-model.result }}" = success
           test "${{ needs.protocol-conformance.result }}" = success
+          test "${{ inputs.m7_tlc }}" != true || test "${{ needs.protocol-tlc.result }}" = success
