@@ -520,3 +520,17 @@ newline, before issuing one `write_all` and flushing stderr. The packet-boundary
 regression observed seven complete lines in seven writes on each host. The
 journal already writes a complete newline-terminated record with one
 `write_all` before syncing; no change to its format or recovery behavior.
+
+**M6 integration:** the shared Rust router carries the operation key alongside
+the original argument text. On a new write the facade validates each numeric
+literal against its declared parameter type; on a retry it returns the stored
+result without evaluating the arguments or sampling live clock/entropy.
+Rust parses the raw `HOST` text, including full-width seeds and `m7_trace`;
+the Worker receives the parsed trace flag, not reconstructed JSON. No new
+facade WASM entrypoint was needed.
+
+On both hosts, `9007199254740993` was refused for a `number` parameter
+without consuming the key, then persisted verbatim for an `integer` parameter
+with edit seed `9223372036854775807`. Restart and retry returned identical
+result bytes at tx 2. The full M6 differential matched across 154 messages
+and 52 journal rows, in addition to the wide-seed restart and refusal cases.
