@@ -950,14 +950,14 @@ impl<'a> Scan<'a> {
     /// Read routes for the fields of one sheet that no table, parameter or
     /// KPI locates, so that no layout rule can lose a field. Every authored
     /// cell is a field unless no formula reads it ([`Scan::unread`]) and it
-    /// is one of three things the locked catalogues give no route: a lone
-    /// literal text with no touching cell (a title or note); a formula in a
-    /// group of touching cells that holds no literal text (an unlabelled
-    /// result has no authored label to be found under); or a caption
-    /// ([`Scan::captions`]) in the all-caption rows directly above a table's
-    /// field row and within its columns, each such row sparser than the
-    /// next. So a cell without a route is inert by construction: whatever it
-    /// is changed to, no other cell moves. A field has a
+    /// is one of the things the locked catalogues give no route: literal
+    /// text or a formula that is the only authored cell of its group of
+    /// touching cells (a title or note; an unlabelled result, which has no
+    /// authored label to be found under, with the values it spills); or a
+    /// caption ([`Scan::captions`]) in the all-caption rows directly above a
+    /// table's field row and within its columns, each such row sparser than
+    /// the next. So a cell without a route is inert by construction:
+    /// whatever it is changed to, no other cell moves. A field has a
     /// route at its own address when it is a `p` or `k` cell, lies in a `t`
     /// column whose header is unique in its table (header row included; a
     /// blank corner over row keys counts), or is literal text that labels the
@@ -1017,7 +1017,8 @@ impl<'a> Scan<'a> {
             .collect();
         let mut fields: BTreeSet<(i32, i32)> = BTreeSet::new();
         for region in regions(sheet) {
-            let labelled = region.iter().any(|&at| text(at));
+            let authored = |at: &(i32, i32)| sheet.raw(*at).is_some_and(|raw| !raw.is_empty());
+            let alone = region.iter().filter(|at| authored(at)).count() == 1;
             let row = |r: i32| region.range((r, i32::MIN)..=(r, i32::MAX));
             let caption = |(r, c): (i32, i32)| {
                 heads.iter().any(|&(h, left, right)| {
@@ -1032,18 +1033,13 @@ impl<'a> Scan<'a> {
             };
             let exempt = |at: (i32, i32)| {
                 let shape = if sheet.is_formula(at) {
-                    !labelled
+                    alone
                 } else {
-                    text(at) && (region.len() == 1 || caption(at))
+                    text(at) && (alone || caption(at))
                 };
                 shape && self.unread(index, at)
             };
-            fields.extend(
-                region
-                    .iter()
-                    .filter(|&&at| sheet.raw(at).is_some_and(|raw| !raw.is_empty()))
-                    .filter(|&&at| !exempt(at)),
-            );
+            fields.extend(region.iter().filter(|at| authored(at) && !exempt(**at)));
         }
         let mut lost: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
         for &(r, c) in &fields {

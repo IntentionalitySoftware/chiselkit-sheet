@@ -10,11 +10,11 @@
 //! with a route checker that shares none of the engine's reasoning.
 //!
 //! The invariant: every authored non-empty cell is readable at its own
-//! address, unless it is **inert** and one of three ruled shapes. The
-//! shapes are what the locked round-one catalogues leave without a route:
-//! a lone literal text touching no other cell (a title or note); a formula
-//! in a group of touching cells with no literal text (an unlabelled
-//! result); and a caption, which is literal text with no occupied cell
+//! address, unless it is **inert** and one of the ruled shapes. The shapes
+//! are exactly what the locked catalogues leave without a route: literal
+//! text or a formula that is the only authored cell of its group of
+//! touching cells (a title or note; an unlabelled result with the values
+//! it spills); and a caption, which is literal text with no occupied cell
 //! directly left or right of it, in rows directly above a `t` field row
 //! and within its columns, each such row all captions and sparser than the
 //! next.
@@ -802,7 +802,7 @@ fn check(case: &Case, tally: &mut Tally) -> Vec<String> {
                 )
         };
         for region in regions(&occupied) {
-            let labelled = region.iter().any(|&at| literal_text(at));
+            let alone = region.iter().filter(|&&at| raw(at).is_some()).count() == 1;
             let row = |r: i32| region.range((r, i32::MIN)..=(r, i32::MAX));
             let captions = |(r, c): (i32, i32)| {
                 literal_text((r, c))
@@ -841,9 +841,9 @@ fn check(case: &Case, tally: &mut Tally) -> Vec<String> {
                         });
                 let routed = at_cell || labels || in_table(&tables, case, (sheet_id, r, c));
                 let shape = if input.starts_with('=') {
-                    !labelled
+                    alone
                 } else {
-                    literal_text((r, c)) && (region.len() == 1 || caption((r, c)))
+                    literal_text((r, c)) && (alone || caption((r, c)))
                 };
                 let read = spelled.contains((sheet_id, r, c));
                 let place = format!("{input:?} at sheet {sheet_id} {}{r}", letters(c));
@@ -1200,4 +1200,111 @@ fn the_checker_reads_references_without_the_engine() {
         &[],
     );
     assert!(!Spelled::scan(&quiet).contains((1, 1, 2)));
+}
+
+/// Whatever spells the read, a cell whose edit moves another cell has a
+/// route. This sweeps reader spellings the random generator does not write
+/// (and the checker's scan need not understand) through the counterfactual
+/// alone: lower case, quoted sheets, unions, intersections, relative names,
+/// lambdas, lookups, criteria, volatile selectors and nested dynamic
+/// references.
+#[test]
+fn round_six_no_reader_spelling_hides_a_live_cell() {
+    let readers: &[(&str, &[(&str, &str)])] = &[
+        ("=b1", &[]),
+        ("='Sheet1'!B1", &[]),
+        ("=SUM((A1,B1))", &[]),
+        ("=A1:C1 B1:B3", &[]),
+        ("=@B1:B1", &[]),
+        ("=Rel", &[("Rel", "Sheet1!B1")]),
+        ("=Rel", &[("Rel", "Sheet1!A1")]),
+        ("=LAMBDA(x,x&B1)(1)", &[]),
+        ("=INDIRECT(\"R1C2\",FALSE)", &[]),
+        ("=INDIRECT(ADDRESS(1,2))", &[]),
+        ("=OFFSET(INDIRECT(\"A1\"),0,1)", &[]),
+        ("=INDIRECT(\"Sheet1!B\"&ROW(A1))", &[]),
+        ("=INDIRECT(IF(RAND()>2,\"A1\",\"B1\"))", &[]),
+        ("=IF(RAND()>2,B1,0)", &[]),
+        ("=OFFSET(A1,0,1,1,1)", &[]),
+        ("=SUM(OFFSET(A1,0,0,1,3))", &[]),
+        ("=SUM(A1:INDEX(C1:C3,1))", &[]),
+        ("=SUM(A1:B1:C1)", &[]),
+        ("=XLOOKUP(\"HOLD\",B1:B3,B1:B3)", &[]),
+        ("=VLOOKUP(\"HOLD\",B1:C2,1,FALSE)", &[]),
+        ("=MATCH(\"HOLD\",A1:C1,0)", &[]),
+        ("=COUNTIF(A1:C1,\"HOLD\")", &[]),
+        ("=SUMIFS(C1:C1,B1:B1,\"HOLD\")", &[]),
+        ("=COUNTBLANK(A1:C1)", &[]),
+        ("=ISBLANK(B1)", &[]),
+        ("=ISTEXT(B1)", &[]),
+        ("=FORMULATEXT(B1)", &[]),
+        ("=SUBTOTAL(3,B1:B2)", &[]),
+        ("=CHOOSE(1,B1,C1)", &[]),
+        ("=SWITCH(B1,\"HOLD\",1,2)", &[]),
+        ("=IFS(B1=\"HOLD\",1,TRUE,2)", &[]),
+        ("=IFERROR(B1+1,0)", &[]),
+        ("=TEXTJOIN(\",\",TRUE,A1:C1)", &[]),
+        ("=LET(r,A1:C1,INDEX(r,1,2))", &[]),
+        ("=INDEX((A1:C1,A2:C2),1,2,1)", &[]),
+        ("=INDEX(A1:C3,1,0)", &[]),
+        ("=TRANSPOSE(A1:C1)", &[]),
+        ("=FILTER(A1:C1,A1:C1<>\"\")", &[]),
+        ("=UNIQUE(B1:B3)", &[]),
+        ("=SORT(B1:B3)", &[]),
+        ("=B1#", &[]),
+        ("=ROWS(B1:B3)", &[]),
+        ("=B1=\"HOLD\"", &[]),
+    ];
+    let live = |case: &Case, at: Addr| {
+        let digest = digest(case);
+        let scalar = ["p", "k"]
+            .iter()
+            .flat_map(|kind| digest[*kind].as_array().unwrap().clone())
+            .any(|e| {
+                (e[1].as_u64(), e[2].as_i64(), e[3].as_i64())
+                    == (
+                        Some(u64::from(at.0)),
+                        Some(i64::from(at.1)),
+                        Some(i64::from(at.2)),
+                    )
+            });
+        let routed = scalar || in_table(digest["t"].as_array().unwrap(), case, at);
+        (!routed).then(|| moves(case, at)).flatten()
+    };
+    let mut read = 0;
+    for (reader, names) in readers {
+        for host in [(1, 9, 9), (1, 3, 4)] {
+            let cells = [
+                (1, 1, 2, "HOLD"),
+                (1, 5, 5, "Qty"),
+                (1, 6, 5, "3"),
+                (host.0, host.1, host.2, *reader),
+            ];
+            let case = book(&cells, names);
+            assert_eq!(live(&case, (1, 1, 2)), None, "{reader} at {host:?}");
+            read += usize::from(moves(&case, (1, 1, 2)).is_some());
+        }
+    }
+    assert!(read > 50, "only {read} of the readers read the cell");
+    let quoted = Case {
+        sheets: vec![(1, "Sheet1".into()), (5, "Q1 Data".into())],
+        names: Vec::new(),
+        cells: [
+            ((5, 1, 2), "HOLD".to_string()),
+            ((1, 4, 4), "='Q1 Data'!B1".to_string()),
+        ]
+        .into(),
+    };
+    assert_eq!(live(&quoted, (5, 1, 2)), None);
+    assert!(moves(&quoted, (5, 1, 2)).is_some());
+    let indirect = Case {
+        cells: [
+            ((5, 1, 2), "HOLD".to_string()),
+            ((5, 9, 9), "=INDIRECT(\"'Q1 Data'!B1\")".to_string()),
+        ]
+        .into(),
+        ..quoted
+    };
+    assert_eq!(live(&indirect, (5, 1, 2)), None);
+    assert!(moves(&indirect, (5, 1, 2)).is_some());
 }
