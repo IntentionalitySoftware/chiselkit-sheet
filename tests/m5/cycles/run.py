@@ -12,6 +12,7 @@ from pathlib import Path
 
 from corpus import fixed, generated
 from rules import HERE, build_stock
+from workbooks import check_replay, journal_history, rand_chain
 
 ROOT = HERE.parents[2]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
@@ -133,7 +134,8 @@ def main():
     cases = 512 if args.deep else 64
     stock = build_stock("debug", "oracle")
     driver = build("property")
-    controls = list(fixed(stock))
+    journals = list(journal_history(stock))
+    controls = [*fixed(stock), *journals, *rand_chain(stock)]
     controls_on_comparison(controls)
 
     @lru_cache(maxsize=None)
@@ -146,6 +148,9 @@ def main():
           flush=True)
     if args.oracle_only:
         return
+    subprocess.run(["cargo", "build", "--manifest-path", ROOT / "crates/diff-harness/m5/tier-peer/Cargo.toml",
+                    "--features", "tier3_full", "--target-dir", TARGET], check=True)
+    check_replay(TARGET / "debug/m5-tier-peer", journals)
     with ExitStack() as stack:
         targets = []
         for profile in ("debug", "release"):

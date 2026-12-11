@@ -159,7 +159,8 @@ def dynamic_members(writes, sheets, pinned, *, reverse=False):
     return discovered
 
 
-def freeze(stock, sheets, names, writes, *, dynamic=False, labels=None, parse_errors=None):
+def freeze(stock, sheets, names, writes, *, dynamic=False, labels=None, parse_errors=None,
+           reverse_members=None):
     original, parsed = snapshot(stock, sheets, names, writes)
     if parse_errors is not None:
         assert set(map(tuple, parsed["parse_errors"])) == set(parse_errors)
@@ -175,7 +176,8 @@ def freeze(stock, sheets, names, writes, *, dynamic=False, labels=None, parse_er
     pinned = {a for group in static for a in group}
     runtime = dynamic_members(writes, sheets, pinned) if dynamic else set()
     if dynamic:
-        assert runtime == dynamic_members(writes, sheets, pinned, reverse=True)
+        reverse = dynamic_members(writes, sheets, pinned, reverse=True)
+        assert reverse == (runtime if reverse_members is None else reverse_members)
     cut = {**writes, **{a: "=M5Sentinel!$A$1" for a in pinned | runtime}, SENTINEL: "=A1"}
     _, isolated = snapshot(stock, [*sheets, (SENTINEL[0], "M5Sentinel")], names, cut)
     values = {tuple(c[:3]): c[4] for c in isolated["cells"]}

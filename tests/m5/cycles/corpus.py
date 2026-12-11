@@ -94,6 +94,28 @@ def dynamic_histories(stock):
                         tier=3)
     assert closed == {addr("A1"), addr("B1", 391)} and case.values[addr("D1")] == num(11)
     yield case
+    for member, catcher in (("A1", "B1"), ("B1", "A1")):
+        writes = at({member: f'=IFERROR(INDIRECT("{member}"),{catcher})',
+                     catcher: f'=IFERROR(INDIRECT("{member}"),7)'})
+        alone = {addr(member)}
+        both = {addr(member), addr(catcher)}
+        member_first = member == "A1"
+        case, closed = book(stock, f"already-pinned/{member}-self-loop", [SHEET], [writes], tier=3,
+                            dynamic=True, reverse_members=both if member_first else alone)
+        assert closed == (alone if member_first else both) and case.groups == []
+        assert case.values[addr(catcher)] == (num(7) if member_first else CIRC)
+        yield case
+    tabs = [(7, "Low"), (31, "Mid"), (91, "High")]
+    low, mid, high = (addr("A1", sid) for sid, _ in tabs)
+    writes = {low: '=IFERROR(INDIRECT("Mid!A1"),7)', mid: '=INDIRECT("High!A1")',
+              high: '=IFERROR(INDIRECT("Mid!A1"),INDIRECT("Low!A1"))'}
+    for reverse_tabs in (False, True):
+        order = [SHEET, *(reversed(tabs) if reverse_tabs else tabs)]
+        case, closed = book(stock, f"stable-roots/reverse-tabs={reverse_tabs}", order, [writes],
+                            tier=3, dynamic=True, reverse_members={mid, high})
+        assert closed == {low, mid, high} and case.groups == []
+        assert all(case.values[a] == CIRC for a in closed)
+        yield case
 
 
 def entropy(stock):
@@ -188,7 +210,7 @@ def fixed(stock):
     yield from dynamic_histories(stock)
     yield from entropy(stock)
     yield from depth(stock)
-    lengths = (1, 42, 64, 151)
+    lengths = (1, 42, 64, 151, 1023)
     for length in lengths:
         ring = {f"A{i}": f"=A{i+1}" for i in range(1, length + 1)}
         ring[f"A{length+1}"] = "=IF(FALSE,A1,7)"
