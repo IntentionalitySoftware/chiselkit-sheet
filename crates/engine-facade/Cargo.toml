@@ -15,5 +15,8 @@ exact_tokens = ["engine-core/exact_tokens"]
 [dependencies]
 engine-core = { path = "../engine-core", default-features = false, features = ["tier3_full"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 sha2 = "0.10"
+
+[dev-dependencies]
+proptest = "1.10"

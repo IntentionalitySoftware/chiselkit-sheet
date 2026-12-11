@@ -12,33 +12,27 @@
 // string.
 //
 // Storage: journal(seq, delta) holds one M2 RowDelta per committed
-// transaction, seq == tx_id, the load first. With HOST.audit, the private
+// transaction, seq == tx_id, the load first. With audit in HOST, the private
 // state_commitment row holds the M4 full-state SHA-256 after load, update and
 // restore. A new object with an existing journal replays it with the recorded
 // clocks and seeds; HOST inputs apply only to new transactions.
+//
+// No engine value is ever a JavaScript number. HOST is the raw host.json text
+// (a `text` binding), parsed by Rust; a `json` binding would already have
+// rounded a u64 seed above 2^53, so it is refused. Seeds, clocks and tx ids
+// live only inside the Rust-encoded RowDelta TEXT of each journal row, which
+// JavaScript stores and reads back without parsing; seq is only the row's
+// ordinal.
 
 import { DurableObject } from "cloudflare:workers";
 import wasmModule from "./facade.wasm";
 import { Facade, initSync } from "../build/pkg/engine_facade_wasm.js";
 
-interface HostInputs {
-  clock_ms: number;
-  seed: number;
-}
-
-interface HostConfig {
-  load?: HostInputs;
-  edit?: HostInputs;
-  audit?: boolean;
-  m7_trace?: boolean;
-}
-
-type Receipt = { rid: number; result: string };
-
 interface Env {
   FACADE: DurableObjectNamespace;
   BUNDLE: string;
-  HOST?: HostConfig;
+  /** The raw text of host.json. */
+  HOST?: unknown;
 }
 
 const ROUTE = /^\/mcp\/([A-Za-z0-9._~-]{1,128})$/;
@@ -54,10 +48,17 @@ function ensureWasm() {
   }
 }
 
-function inputs(configured: HostInputs | undefined): { clock: number; seed: bigint } {
-  if (configured) return { clock: configured.clock_ms, seed: BigInt(configured.seed) };
-  const words = crypto.getRandomValues(new Uint32Array(2));
-  return { clock: Date.now(), seed: (BigInt(words[0] & 0x7fffffff) << 32n) | BigInt(words[1]) };
+/** HOST's raw text for Rust to parse; anything but a `text` binding fails closed. */
+function hostText(host: unknown): string | undefined {
+  if (host === undefined || typeof host === "string") return host;
+  throw JSON.stringify({
+    code: "InvalidHost",
+    message: "HOST must be a text binding holding host.json: a json binding rounds u64 seeds above 2^53",
+  });
+}
+
+function entropy(): Uint8Array {
+  return crypto.getRandomValues(new Uint8Array(8));
 }
 
 function httpError(status: number, message: string): Response {
@@ -65,7 +66,11 @@ function httpError(status: number, message: string): Response {
   return new Response(body, { status, headers: { "content-type": "application/json" } });
 }
 
-/** The body bytes, at most MAX_MESSAGE + 1 of them. */
+/**
+ * The body bytes, at most MAX_MESSAGE + 1 of them. The rest of a longer body
+ * is read and discarded, so the client is never cut off mid-send and always
+ * receives the "Request too large" answer.
+ */
 async function body(request: Request): Promise<Uint8Array> {
   const out = new Uint8Array(MAX_MESSAGE + 1);
   let size = 0;
@@ -77,10 +82,6 @@ async function body(request: Request): Promise<Uint8Array> {
       const take = Math.min(value.length, out.length - size);
       out.set(value.subarray(0, take), size);
       size += take;
-      if (size === out.length) {
-        await reader.cancel();
-        break;
-      }
     }
   }
   return out.subarray(0, size);
@@ -95,60 +96,42 @@ export class FacadeObject extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY, delta TEXT NOT NULL)");
-    this.sql.exec("CREATE TABLE IF NOT EXISTS receipts(request_id INTEGER PRIMARY KEY, tx INTEGER NOT NULL UNIQUE REFERENCES journal(seq), result TEXT NOT NULL)");
-    if (env.HOST?.audit) this.sql.exec("CREATE TABLE IF NOT EXISTS state_commitment(digest TEXT NOT NULL)");
   }
 
-  private trace(action: string, rid: number, tx: number) {
-    if (this.env.HOST?.m7_trace) console.log("M7 " + JSON.stringify({ action, state: { rid, tx } }));
-  }
-
-  private async open(): Promise<Facade> {
+  private open(): Facade {
     if (this.facade) return this.facade;
     ensureWasm();
     const rows = this.sql.exec<{ seq: number; delta: string }>("SELECT seq, delta FROM journal ORDER BY seq").toArray();
     rows.forEach((row, i) => {
       if (row.seq !== i + 1) throw new Error("journal sequence is not contiguous from 1");
     });
+    const host = hostText(this.env.HOST);
     let facade: Facade;
     if (rows.length === 0) {
-      const load = inputs(this.env.HOST?.load);
-      facade = new Facade(this.env.BUNDLE, load.clock, load.seed);
-      this.trace("LoadApply", 0, 1);
+      facade = new Facade(this.env.BUNDLE, host, Date.now(), entropy());
     } else {
-      facade = Facade.restore(this.env.BUNDLE, "[" + rows.map((row) => row.delta).join(",") + "]");
+      facade = Facade.restore(this.env.BUNDLE, "[" + rows.map((row) => row.delta).join(",") + "]", host);
     }
     this.persisted = rows.length;
-    try {
-      await this.commit(facade, true);
-    } catch (error) {
-      facade.free();
-      throw error;
-    }
-    this.trace(rows.length ? "Restart" : "LoadAppend", 0, this.persisted);
+    this.commit(facade, true);
     this.facade = facade;
     return facade;
   }
 
   /** Appends the new journal rows and the commitment in one SQLite transaction. */
-  private async commit(facade: Facade, always: boolean, key?: number, receipt?: Receipt) {
+  private commit(facade: Facade, always: boolean) {
     const fresh = facade.journalSince(this.persisted);
-    const tx = this.persisted + fresh.length;
-    if (receipt && fresh.length !== 1) throw new Error("receipt without one new journal row");
     if (fresh.length === 0 && !always) return;
-    if (key !== undefined && !receipt) throw new Error("keyed journal row without receipt");
-    if (receipt) this.trace("Apply", receipt.rid, tx);
+    const digest = facade.stateDigest();
     this.ctx.storage.transactionSync(() => {
       fresh.forEach((delta, i) => this.sql.exec("INSERT INTO journal(seq, delta) VALUES (?, ?)", this.persisted + i + 1, delta));
-      if (receipt) this.sql.exec("INSERT INTO receipts(request_id, tx, result) VALUES (?, ?, ?)", receipt.rid, tx, receipt.result);
-      if (this.env.HOST?.audit) {
+      if (digest !== "") {
+        this.sql.exec("CREATE TABLE IF NOT EXISTS state_commitment(digest TEXT NOT NULL)");
         this.sql.exec("DELETE FROM state_commitment");
-        this.sql.exec("INSERT INTO state_commitment(digest) VALUES (?)", facade.stateDigest());
+        this.sql.exec("INSERT INTO state_commitment(digest) VALUES (?)", digest);
       }
     });
-    await this.ctx.storage.sync();
-    this.persisted = tx;
-    if (receipt) this.trace("JournalAppend", receipt.rid, tx);
+    this.persisted += fresh.length;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -164,45 +147,24 @@ export class FacadeObject extends DurableObject<Env> {
       return httpError(400, "Bad Request: Unsupported protocol version " + version);
     }
     const message = await body(request);
-    return this.ctx.blockConcurrencyWhile(() => this.serve(message));
-  }
-
-  private async serve(message: Uint8Array): Promise<Response> {
-    const facade = await this.open();
-    let edit: ReturnType<typeof inputs> | undefined;
-    const editInputs = () => edit ??= inputs(this.env.HOST?.edit);
-    let key: number | undefined;
-    let receipt: Receipt | undefined;
-    let ack: { rid: number; tx: number } | undefined;
-    let reply: string;
+    let facade: Facade;
     try {
-      reply = facade.call(message, {
-        get clock() { return editInputs().clock; },
-        get seed() { return editInputs().seed; },
-        lookup: (rid: number) => {
-          key = rid;
-          const [row] = this.sql.exec<{ tx: number; result: string }>(
-            "SELECT tx, result FROM receipts WHERE request_id = ?", rid,
-          ).toArray();
-          if (row) {
-            this.trace("Reuse", rid, row.tx);
-            ack = { rid, tx: row.tx };
-          }
-          return row?.result;
-        },
-        applied: (rid: number, result: string) => { receipt = { rid, result }; },
-      });
-      await this.commit(facade, false, key, receipt);
+      facade = this.open();
+    } catch (error) {
+      // A typed refusal (bad host configuration, or a load the engine
+      // rejects): the same JSON the CLI ends stderr with, and no journal row.
+      if (typeof error === "string") return new Response(error, { status: 500, headers: { "content-type": "application/json" } });
+      throw error;
+    }
+    const reply = facade.call(message, Date.now(), entropy());
+    try {
+      this.commit(facade, false);
     } catch (error) {
       this.facade = undefined;
-      facade.free();
       throw error;
     }
     if (reply === "") return new Response(null, { status: 202 });
-    const response = new Response(reply, { status: 200, headers: { "content-type": "application/json" } });
-    if (receipt) this.trace("Ack", receipt.rid, this.persisted);
-    else if (ack) this.trace("Ack", ack.rid, ack.tx);
-    return response;
+    return new Response(reply, { status: 200, headers: { "content-type": "application/json" } });
   }
 }
 

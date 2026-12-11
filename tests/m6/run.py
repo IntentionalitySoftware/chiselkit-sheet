@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from client import Client, Http, Stdio, exercise, observe_replay, read_state
+from client import Client, Http, RpcError, Stdio, exercise, observe_replay, read_state
 from host import HERE, ROOT, commitments, dump, journal_only, journals, server
 from scenario import prepare, tool
 import volatile
@@ -66,8 +66,8 @@ def generation_checks(directory, dcf):
 
 
 @contextmanager
-def stdio(directory):
-    dump(directory / "host.json", volatile.HOST)
+def stdio(directory, host=volatile.HOST):
+    dump(directory / "host.json", host)
     with subprocess.Popen([CLI, "stdio", "--bundle", "bundle.json", "--host", "host.json"],
                           cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
@@ -147,11 +147,61 @@ def signed_zero(directory):
             assert value == ["number", "8000000000000000"], f"{transport}: -0.0 returned {value}"
 
 
+def integer_limit(directory):
+    spec = volatile.spec()
+    limit = 2**53 + 1
+    spec["tools"][0]["inputSchema"]["properties"]["units"]["exclusiveMaximum"] = limit
+    generate(directory, volatile.BOOK, spec)
+    with stdio(directory) as cli, server(directory, directory / "integer-limit", volatile.HOST) as url:
+        results = {}
+        for transport, client in [("stdio", cli), ("workerd", isolated(url, "A"))]:
+            client.initialize()
+            tool = next(t for t in client.tools() if t["name"] == "book_lots")
+            assert tool["inputSchema"]["properties"]["units"]["exclusiveMaximum"] == limit
+            results[transport] = client.call("book_lots", {"units": limit - 1})
+        for transport, result in results.items():
+            assert not result.get("isError"), f"{transport}: {limit - 1} < {limit}: {result['content']}"
+
+
+def typed_number_literals(directory):
+    spec = volatile.spec()
+    integer = spec["tools"][0]
+    number = copy.deepcopy(integer)
+    number["name"] = "book_fractional_lots"
+    number["inputSchema"]["properties"]["units"]["type"] = "number"
+    spec["tools"].append(number)
+    generate(directory, volatile.BOOK, spec)
+    state = directory / "typed-literals"
+    wide = 2**53 + 1
+    with stdio(directory) as cli, server(directory, state, volatile.HOST) as url:
+        for client in (cli, isolated(url, "A")):
+            client.initialize()
+            result = client.success(integer["name"], {"units": wide})
+            assert result["exposure"] == volatile.num(float(wide) + 6)
+            try:
+                client.call(number["name"], {"units": wide})
+            except RpcError as e:
+                assert e.code == -32602, e
+            else:
+                raise AssertionError("number parameter did not refuse an inexact integer literal")
+            assert client.success("review_lots_0", {}) == result
+    (_, rows), = journals(state)
+    assert len(rows) == 2 and rows[1]["ops"] == [
+        {"op": "set", "sheet_id": 1, "row": 9, "col": 5, "input": str(wide)}]
+
+
 def volatility(directory, seed):
     book, spec = volatile.BOOK, volatile.spec(8)
     read = f"quote_{seed:016x}"
     spec["tools"][1]["name"] = read
     generate(directory, book, spec)
+    wide = {**volatile.HOST, "load": {**volatile.HOST["load"], "seed": 2**53 + 1}}
+    with stdio(directory, wide) as cli, server(directory, directory / "wide-seed", wide) as url:
+        for transport, client in [("stdio", cli), ("workerd", isolated(url, "A"))]:
+            client.initialize()
+            sample = client.success(read, {})["sample"]
+            expected = volatile.values(wide["load"], 1, 10)["sample"]
+            assert sample == expected, f"{transport} load seed {wide['load']['seed']}: {sample} != {expected}"
     updated = volatile.values(volatile.HOST["edit"], 2, 15)
     initial = volatile.values(volatile.HOST["load"], 1, 10)
 
@@ -210,6 +260,8 @@ def main():
             shutil.copy(WORKER / "dist" / f, directory)
         subprocess.run(["node", HERE / "exports.mjs", directory / "facade.wasm"], check=True)
         signed_zero(directory)
+        integer_limit(directory)
+        typed_number_literals(directory)
         volatility(directory, seed)
         for case in cases:
             business(directory, case)

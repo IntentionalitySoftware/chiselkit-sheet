@@ -6,8 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
+use std::cmp::Ordering;
+
+use crate::exact::{self, Unread};
 use crate::FacadeError;
 
 pub(crate) const MIN_TOOLS: usize = 3;
@@ -60,14 +64,48 @@ pub(crate) enum Kind {
     String,
 }
 
+/// A read number: an integer parameter's exact integer, or a number
+/// parameter's binary64.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Num {
+    Int(i128),
+    Float(f64),
+}
+
+impl Num {
+    fn read(kind: Kind, text: &str) -> Result<Num, Unread> {
+        match kind {
+            Kind::Integer => exact::integer(text).map(Num::Int),
+            _ => exact::binary64(text).map(Num::Float),
+        }
+    }
+
+    fn cmp(&self, other: &Num) -> Option<Ordering> {
+        match (self, other) {
+            (Num::Int(a), Num::Int(b)) => Some(a.cmp(b)),
+            (Num::Float(a), Num::Float(b)) => a.partial_cmp(b),
+            _ => None,
+        }
+    }
+}
+
+/// Why an argument was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The value does not satisfy the schema: an `isError` result.
+    Schema(String),
+    /// The literal denotes no value the host can keep: JSON-RPC `-32602`.
+    Inexact(String),
+}
+
 /// One argument's closed schema.
 #[derive(Debug, Clone)]
 pub(crate) struct Prop {
     kind: Kind,
-    minimum: Option<f64>,
-    maximum: Option<f64>,
-    exclusive_minimum: Option<f64>,
-    exclusive_maximum: Option<f64>,
+    minimum: Option<Num>,
+    maximum: Option<Num>,
+    exclusive_minimum: Option<Num>,
+    exclusive_maximum: Option<Num>,
     choices: Option<Vec<Value>>,
     min_length: Option<u64>,
     max_length: Option<u64>,
@@ -135,14 +173,57 @@ fn optional_text(
     }
 }
 
-fn finite(object: &Map<String, Value>, key: &str, what: &str) -> Result<Option<f64>, FacadeError> {
+fn unread(text: &str, why: Unread) -> String {
+    match why {
+        Unread::NotNumber => format!("{text} is not a number"),
+        Unread::NotInteger => format!("{text} is not an integer"),
+        Unread::Inexact(why) => why,
+    }
+}
+
+fn bound(
+    object: &Map<String, Value>,
+    key: &str,
+    kind: Kind,
+    what: &str,
+) -> Result<Option<Num>, FacadeError> {
     match object.get(key) {
         None => Ok(None),
-        Some(v) => v
-            .as_f64()
-            .filter(|x| x.is_finite())
-            .map(Some)
-            .ok_or_else(|| invalid(format!("{what}: '{key}' must be a finite number"))),
+        Some(Value::Number(n)) => {
+            let text = n.to_string();
+            Num::read(kind, &text)
+                .map(Some)
+                .map_err(|why| invalid(format!("{what}: '{key}': {}", unread(&text, why))))
+        }
+        Some(_) => Err(invalid(format!("{what}: '{key}' must be a finite number"))),
+    }
+}
+
+/// The canonical schema value of a numeric keyword or `enum` member written
+/// as `text` for a parameter of type `kind` (`"integer"` or `"number"`):
+/// an integer as a 64-bit integer, a number as an exact integer when it is
+/// one, else as the binary64 (which prints as its shortest spelling).
+pub(crate) fn canonical(kind: &str, text: &str) -> Result<Value, String> {
+    let as_integer = |n: i128| {
+        i64::try_from(n)
+            .map(Value::from)
+            .or_else(|_| u64::try_from(n).map(Value::from))
+            .ok()
+    };
+    match kind {
+        "integer" => exact::integer(text)
+            .map_err(|why| unread(text, why))
+            .and_then(|n| as_integer(n).ok_or_else(|| unread(text, Unread::NotNumber))),
+        _ => {
+            let x = exact::binary64(text).map_err(|why| unread(text, why))?;
+            let integer = (x.fract() == 0.0 && !(x == 0.0 && x.is_sign_negative()))
+                .then(|| exact::integer(&format!("{x:.0}")).ok())
+                .flatten()
+                .and_then(as_integer);
+            Ok(integer.unwrap_or_else(|| {
+                Value::Number(serde_json::Number::from_f64(x).expect("finite binary64"))
+            }))
+        }
     }
 }
 
@@ -157,7 +238,7 @@ fn length(object: &Map<String, Value>, key: &str, what: &str) -> Result<Option<u
 }
 
 impl Prop {
-    fn parse(value: &Value, what: &str) -> Result<Prop, FacadeError> {
+    pub(crate) fn parse(value: &Value, what: &str) -> Result<Prop, FacadeError> {
         let object = value
             .as_object()
             .ok_or_else(|| invalid(format!("{what}: a property schema is an object")))?;
@@ -185,25 +266,22 @@ impl Prop {
         optional_text(object, "title", what)?;
         let prop = Prop {
             kind,
-            minimum: finite(object, "minimum", what)?,
-            maximum: finite(object, "maximum", what)?,
-            exclusive_minimum: finite(object, "exclusiveMinimum", what)?,
-            exclusive_maximum: finite(object, "exclusiveMaximum", what)?,
+            minimum: bound(object, "minimum", kind, what)?,
+            maximum: bound(object, "maximum", kind, what)?,
+            exclusive_minimum: bound(object, "exclusiveMinimum", kind, what)?,
+            exclusive_maximum: bound(object, "exclusiveMaximum", kind, what)?,
             choices: None,
             min_length: length(object, "minLength", what)?,
             max_length: length(object, "maxLength", what)?,
         };
-        let low = prop
-            .minimum
-            .into_iter()
-            .chain(prop.exclusive_minimum)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let high = prop
-            .maximum
-            .into_iter()
-            .chain(prop.exclusive_maximum)
-            .fold(f64::INFINITY, f64::min);
-        if low > high {
+        let lows = prop.minimum.iter().chain(&prop.exclusive_minimum);
+        let crossed = lows.into_iter().any(|low| {
+            prop.maximum
+                .iter()
+                .chain(&prop.exclusive_maximum)
+                .any(|high| low.cmp(high) == Some(Ordering::Greater))
+        });
+        if crossed {
             return Err(invalid(format!(
                 "{what}: the lower bound exceeds the upper bound"
             )));
@@ -216,21 +294,24 @@ impl Prop {
         let choices = match object.get("enum") {
             None => None,
             Some(Value::Array(items)) if !items.is_empty() => {
-                let mut seen: Vec<&Value> = Vec::new();
+                let bare = Prop {
+                    choices: None,
+                    ..prop.clone()
+                };
+                let mut seen: Vec<Read> = Vec::new();
                 for item in items {
-                    let bare = Prop {
-                        choices: None,
-                        ..prop.clone()
+                    let read = match bare.read(&item.to_string()) {
+                        Ok(read) => read,
+                        Err(Refusal::Schema(why) | Refusal::Inexact(why)) => {
+                            return Err(invalid(format!(
+                                "{what}: enum member {item} is invalid: {why}"
+                            )))
+                        }
                     };
-                    if let Err(why) = bare.check(item) {
-                        return Err(invalid(format!(
-                            "{what}: enum member {item} is invalid: {why}"
-                        )));
-                    }
-                    if seen.iter().any(|s| same(s, item)) {
+                    if seen.contains(&read) {
                         return Err(invalid(format!("{what}: duplicate enum member {item}")));
                     }
-                    seen.push(item);
+                    seen.push(read);
                 }
                 Some(items.clone())
             }
@@ -239,71 +320,97 @@ impl Prop {
         Ok(Prop { choices, ..prop })
     }
 
-    /// Checks one argument value against this schema.
-    pub fn check(&self, value: &Value) -> Result<(), String> {
+    /// Reads one argument (its JSON text as the client wrote it) against
+    /// this schema, without its `enum`.
+    fn read(&self, text: &str) -> Result<Read, Refusal> {
+        let schema = |why: &str| Refusal::Schema(why.to_string());
         match self.kind {
             Kind::Number | Kind::Integer => {
-                let x = value
-                    .as_f64()
-                    .filter(|_| value.is_number())
-                    .ok_or("expected a number")?;
-                if self.kind == Kind::Integer
-                    && !(value.is_i64() || value.is_u64() || x.fract() == 0.0)
+                let x = Num::read(self.kind, text).map_err(|why| match why {
+                    Unread::NotNumber => schema("expected a number"),
+                    Unread::NotInteger => schema("expected an integer"),
+                    Unread::Inexact(why) => Refusal::Inexact(why),
+                })?;
+                let is = |bound: &Option<Num>, order: &[Ordering]| {
+                    bound
+                        .as_ref()
+                        .is_some_and(|b| x.cmp(b).is_some_and(|o| order.contains(&o)))
+                };
+                if is(&self.minimum, &[Ordering::Less])
+                    || is(&self.exclusive_minimum, &[Ordering::Less, Ordering::Equal])
                 {
-                    return Err("expected an integer".into());
+                    return Err(schema("below the minimum"));
                 }
-                if self.minimum.is_some_and(|m| x < m)
-                    || self.exclusive_minimum.is_some_and(|m| x <= m)
+                if is(&self.maximum, &[Ordering::Greater])
+                    || is(
+                        &self.exclusive_maximum,
+                        &[Ordering::Greater, Ordering::Equal],
+                    )
                 {
-                    return Err("below the minimum".into());
+                    return Err(schema("above the maximum"));
                 }
-                if self.maximum.is_some_and(|m| x > m)
-                    || self.exclusive_maximum.is_some_and(|m| x >= m)
-                {
-                    return Err("above the maximum".into());
+                Ok(Read::Num(x, exact::negative_zero(text)))
+            }
+            Kind::Boolean | Kind::String => {
+                let value: Value =
+                    serde_json::from_str(text).map_err(|_| schema("expected a JSON value"))?;
+                match (self.kind, &value) {
+                    (Kind::Boolean, Value::Bool(_)) => {}
+                    (Kind::Boolean, _) => return Err(schema("expected a boolean")),
+                    (_, Value::String(s)) => {
+                        let n = s.chars().count() as u64;
+                        if self.min_length.is_some_and(|m| n < m)
+                            || self.max_length.is_some_and(|m| n > m)
+                        {
+                            return Err(schema("string length out of range"));
+                        }
+                    }
+                    _ => return Err(schema("expected a string")),
                 }
+                Ok(Read::Value(value))
             }
-            Kind::Boolean => {
-                value.as_bool().ok_or("expected a boolean")?;
-            }
-            Kind::String => {
-                let s = value.as_str().ok_or("expected a string")?;
-                let n = s.chars().count() as u64;
-                if self.min_length.is_some_and(|m| n < m) || self.max_length.is_some_and(|m| n > m)
-                {
-                    return Err("string length out of range".into());
-                }
-            }
-        }
-        match &self.choices {
-            Some(choices) if !choices.iter().any(|c| same(c, value)) => {
-                Err("not one of the allowed values".into())
-            }
-            _ => Ok(()),
         }
     }
 
-    /// The verbatim M2 input for a checked value. Text is always quoted, so
-    /// no argument can author a formula.
-    pub fn input(&self, value: &Value) -> String {
-        match (self.kind, value) {
-            (Kind::Boolean, Value::Bool(b)) => if *b { "TRUE" } else { "FALSE" }.to_string(),
-            (Kind::String, Value::String(s)) => format!("'{s}"),
-            (_, Value::Number(n)) => match (n.as_i64(), n.as_u64()) {
-                (Some(i), _) => i.to_string(),
-                (_, Some(u)) => u.to_string(),
-                _ => format!("{}", n.as_f64().unwrap_or(f64::NAN)),
-            },
-            _ => unreachable!("input of an unchecked value"),
+    /// Checks one argument (its JSON text as the client wrote it) against
+    /// this schema, and returns its verbatim M2 input. Text is always quoted,
+    /// so no argument can author a formula.
+    pub(crate) fn check(&self, text: &str) -> Result<String, Refusal> {
+        let read = self.read(text)?;
+        if let Some(choices) = &self.choices {
+            if !choices
+                .iter()
+                .any(|c| self.read(&c.to_string()).is_ok_and(|c| c == read))
+            {
+                return Err(Refusal::Schema("not one of the allowed values".into()));
+            }
         }
+        Ok(match read {
+            Read::Num(Num::Int(_), true) => "-0".to_string(),
+            Read::Num(Num::Int(n), false) => n.to_string(),
+            Read::Num(Num::Float(x), _) => format!("{x}"),
+            Read::Value(Value::Bool(b)) => if b { "TRUE" } else { "FALSE" }.to_string(),
+            Read::Value(Value::String(s)) => format!("'{s}"),
+            Read::Value(_) => unreachable!("only booleans and strings are read as values"),
+        })
     }
 }
 
-/// JSON equality with numbers compared by value.
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
-        _ => a == b,
+/// A read argument: a number (with whether it was spelled as negative zero),
+/// or a boolean or string.
+#[derive(Debug, Clone)]
+enum Read {
+    Num(Num, bool),
+    Value(Value),
+}
+
+impl PartialEq for Read {
+    fn eq(&self, other: &Read) -> bool {
+        match (self, other) {
+            (Read::Num(a, _), Read::Num(b, _)) => a.cmp(b) == Some(Ordering::Equal),
+            (Read::Value(a), Read::Value(b)) => a == b,
+            _ => false,
+        }
     }
 }
 
@@ -571,4 +678,82 @@ pub(crate) fn tools_of(document: &Value) -> Result<&[Value], FacadeError> {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .ok_or_else(|| invalid("app.facade.json needs a 'tools' array"))
+}
+
+const NUMERIC_KEYWORDS: [&str; 4] = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"];
+
+/// Replaces every numeric bound and `enum` member of an `integer` or `number`
+/// parameter in `tools` (decoded from `facade_json`) with its [`canonical`]
+/// value, read from the literal as written; refuses a literal that denotes
+/// no value of its parameter's type. Shapes the grammar refuses are left for
+/// [`parse`].
+pub(crate) fn canonical_tools(facade_json: &str, tools: &mut [Value]) -> Result<(), FacadeError> {
+    type Raw<'a> = BTreeMap<String, &'a RawValue>;
+    fn object<'a>(raw: Option<&&'a RawValue>) -> Option<Raw<'a>> {
+        serde_json::from_str(raw?.get()).ok()
+    }
+    let Some(top) = serde_json::from_str::<Raw>(facade_json).ok() else {
+        return Ok(());
+    };
+    let Some(raw_tools) = top
+        .get("tools")
+        .and_then(|t| serde_json::from_str::<Vec<&RawValue>>(t.get()).ok())
+    else {
+        return Ok(());
+    };
+    for (tool, raw) in tools.iter_mut().zip(raw_tools) {
+        let name = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+            .to_string();
+        let raw_props = object(Some(&raw))
+            .and_then(|t| object(t.get("inputSchema")))
+            .and_then(|s| object(s.get("properties")));
+        let props = tool
+            .get_mut("inputSchema")
+            .and_then(|s| s.get_mut("properties"))
+            .and_then(Value::as_object_mut);
+        let (Some(raw_props), Some(props)) = (raw_props, props) else {
+            continue;
+        };
+        for (arg, raw_prop) in &raw_props {
+            let (Some(raw_prop), Some(Value::Object(prop))) =
+                (object(Some(raw_prop)), props.get_mut(arg))
+            else {
+                continue;
+            };
+            let kind = match prop.get("type").and_then(Value::as_str) {
+                Some(kind @ ("integer" | "number")) => kind.to_string(),
+                _ => continue,
+            };
+            let what = format!("{name}.inputSchema.properties.{arg}");
+            let literal = |raw: &RawValue| {
+                let text = raw.get();
+                text.starts_with(|c: char| c == '-' || c.is_ascii_digit())
+                    .then(|| text.to_string())
+            };
+            for key in NUMERIC_KEYWORDS {
+                if let Some(text) = raw_prop.get(key).and_then(|r| literal(r)) {
+                    let value = canonical(&kind, &text)
+                        .map_err(|why| invalid(format!("{what}: '{key}': {why}")))?;
+                    prop.insert(key.to_string(), value);
+                }
+            }
+            let raw_members = raw_prop
+                .get("enum")
+                .and_then(|e| serde_json::from_str::<Vec<&RawValue>>(e.get()).ok());
+            if let (Some(raw_members), Some(Value::Array(members))) =
+                (raw_members, prop.get_mut("enum"))
+            {
+                for (member, raw) in members.iter_mut().zip(raw_members) {
+                    if let Some(text) = literal(raw) {
+                        *member = canonical(&kind, &text)
+                            .map_err(|why| invalid(format!("{what}: enum member {text}: {why}")))?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
