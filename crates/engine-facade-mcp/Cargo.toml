@@ -10,4 +10,4 @@ description = "M6: the one MCP message policy both facade hosts apply to raw req
 engine-facade = { path = "../engine-facade", default-features = false }
 rmcp = { version = "=3.13.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }

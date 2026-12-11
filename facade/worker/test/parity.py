@@ -60,6 +60,10 @@ SPEC = {"tools": [
     tool("set_note", {"note": {"type": "string"}}, {"note": ["n", "Note", 0, 0]}),
     tool("set_flag", {"flag": {"type": "boolean"}}, {"flag": ["n", "Flag", 0, 0]}),
     tool("read_all", {}, {}),
+    tool("set_limited", {"count": {"type": "integer", "exclusiveMaximum": 2**53 + 1,
+                                   "minimum": -2**63}}, {"count": ["n", "Count", 0, 0]}),
+    tool("set_choice", {"count": {"type": "integer", "enum": [2**53 + 1, 2**64 - 1, -2**63]}},
+         {"count": ["n", "Count", 0, 0]}),
 ]}
 
 
@@ -93,6 +97,13 @@ def corpus():
     for raw in ["9007199254740993", "1.0", "1.5", "1e2", "-0", "-0.0"]:
         i += 1
         yield call(i, "set_count", '{"count":%s}' % raw)
+    exact = ["9007199254740992", "9007199254740992.0", "9.007199254740992e15", "9007199254740993",
+             "9007199254740993.0", "9007199254740991", "-0", "-9223372036854775808", "-9223372036854775809",
+             "-9.223372036854775808e18", "18446744073709551615", "1.8446744073709552e19"]
+    for name in ["set_limited", "set_choice"]:
+        for raw in exact:
+            i += 1
+            yield call(i, name, '{"count":%s}' % raw)
     strings = [r'"\ud800"', r'"\udc00"', r'"a\ud800b"', r'"\ud83d\ude00"', '"\U0001F600 \U0001D11E"',
                r'"\u0000"', r'"tab\there"', '"=1+1"', "\"'quoted\"", '"' + "x" * 100_000 + '"',
                '"' + "\u00e9" * 50_000 + '"', r'"\/"', '""']
@@ -135,7 +146,8 @@ def corpus():
                 '{"jsonrpc":"2.0","id":11,"method":"initialize","params":{}}',
                 '{"jsonrpc":"2.0","id":12,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"old","version":"0"}}}',
                 b'{"jsonrpc":"2.0","id":13,"method":"ping","params":{"s":"\xff"}}',
-                '{"jsonrpc":"2.0","id":14,"method":"ping","params":{"s":"' + "y" * (MAX_MESSAGE + 10) + '"}}']:
+                '{"jsonrpc":"2.0","id":14,"method":"ping","params":{"s":"' + "y" * (MAX_MESSAGE + 10) + '"}}',
+                '{"jsonrpc":"2.0","id":15,"method":"ping","params":{"s":"' + "z" * (16 * MAX_MESSAGE) + '"}}']:
         yield raw
     yield request(99, "tools/call", {"name": "read_all", "arguments": {}})
 
@@ -175,11 +187,14 @@ class Stdio:
         return line
 
     def exchange(self, raw):
-        self.proc.stdin.write(raw + b"\n")
-        self.proc.stdin.flush()
-        # A message without an answer is followed by a ping whose answer must come next.
-        self.proc.stdin.write(b'{"jsonrpc":"2.0","id":"probe","method":"ping"}\n')
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write(raw + b"\n")
+            self.proc.stdin.flush()
+            # A message without an answer is followed by a ping whose answer must come next.
+            self.proc.stdin.write(b'{"jsonrpc":"2.0","id":"probe","method":"ping"}\n')
+            self.proc.stdin.flush()
+        except BrokenPipeError:
+            raise AssertionError(f"stdio host exited with {self.proc.wait(timeout=10)} before {raw[:120]!r}")
         first = self.line(60)
         if first == b'{"jsonrpc":"2.0","id":"probe","result":{}}':
             return None
@@ -245,19 +260,19 @@ def host_text(load, edit):
 
 def run_both(directory, text, messages):
     """One stdio process and one workerd process (fresh or restarted) answer the same messages."""
-    (directory / "host.json").write_text(text)
-    stdio = Stdio(directory)
     answers = []
-    try:
-        with server(directory, directory / "state", json.loads(text)) as base:
-            (directory / "host.json").write_text(text)
+    # workerd embeds host.json as it starts; stdio reads it only after that.
+    with server(directory, directory / "state", json.loads(text)) as base:
+        (directory / "host.json").write_text(text)
+        stdio = Stdio(directory)
+        try:
             for raw in messages:
                 over_stdio, over_http = stdio.exchange(raw.encode()), http(base + "/mcp/wide", raw.encode())
                 assert over_stdio == over_http, f"{text}: {raw}\n  stdio: {over_stdio}\n  http:  {over_http}"
                 answers.append(over_stdio)
-    finally:
-        stdio.proc.stdin.close()
-        stdio.proc.wait(timeout=30)
+        finally:
+            stdio.proc.stdin.close()
+            stdio.proc.wait(timeout=30)
     return answers
 
 
@@ -328,10 +343,10 @@ def main():
     with tempfile.TemporaryDirectory() as name:
         directory = Path(name)
         generate(directory, BOOK, SPEC, HOST)
-        stdio = Stdio(directory)
         compared = answered = 0
-        try:
-            with server(directory, directory / "state", HOST) as base:
+        with server(directory, directory / "state", HOST) as base:
+            stdio = Stdio(directory)
+            try:
                 url = base + "/mcp/parity"
                 for message in corpus():
                     raw = message if isinstance(message, bytes) else message.encode()
@@ -345,9 +360,9 @@ def main():
                     answered += over_stdio is not None
                     if "--show" in sys.argv:
                         print(raw[:110], "=>", None if over_stdio is None else over_stdio[:230])
-        finally:
-            stdio.proc.stdin.close()
-            stdio.proc.wait(timeout=30)
+            finally:
+                stdio.proc.stdin.close()
+                stdio.proc.wait(timeout=30)
         stdio_journal, do_journal = stdio_journal_and_db(directory)
         assert stdio_journal == do_journal, "journals differ"
     wide_rows = wide_seeds()

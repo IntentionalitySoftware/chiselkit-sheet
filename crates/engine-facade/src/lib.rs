@@ -9,6 +9,7 @@
 //! committed transaction, the load included, is an M2 `RowDelta` the host
 //! journals and replays.
 
+pub mod exact;
 mod spec;
 
 use std::collections::BTreeMap;
@@ -311,6 +312,16 @@ fn parse_book(text: &str) -> Result<Book, FacadeError> {
         .map_err(|e| FacadeError::new("InvalidBook", format!("book.json: {e}")))
 }
 
+/// Why a number literal is refused: it does not read back as itself.
+pub fn inexact(literal: &str) -> String {
+    match serde_json::from_str::<serde_json::Number>(literal) {
+        Ok(decoded) => format!(
+            "the number {literal} reads back as {decoded}; write an integer within 64 bits or the shortest decimal of a binary64"
+        ),
+        Err(_) => format!("the number {literal} is out of range"),
+    }
+}
+
 /// Generates the bundle for an authored workbook and facade, or refuses it.
 ///
 /// Beyond the grammar, generation loads and describes the workbook, resolves
@@ -322,6 +333,12 @@ pub fn generate(book_json: &str, facade_json: &str, budget: usize) -> Result<Str
     let book = parse_book(book_json)?;
     let document: Value = serde_json::from_str(facade_json)
         .map_err(|e| FacadeError::new("InvalidFacade", format!("app.facade.json: {e}")))?;
+    if let Some(literal) = exact::first_inexact(facade_json) {
+        return Err(FacadeError::new(
+            "InvalidFacade",
+            format!("app.facade.json: {}", inexact(literal)),
+        ));
+    }
     let tools = spec::tools_of(&document)?.to_vec();
     let spec = spec::parse(&tools)?;
     let (pristine, _) = load(&book, 0, 0)?;
@@ -599,6 +616,10 @@ impl Facade {
     /// the `CallToolResult`, or `{"unknownTool":true}`.
     pub fn call_json(&mut self, name: &str, arguments: &str, clock_ms: i64, seed: u64) -> String {
         let outcome = match serde_json::from_str::<Value>(arguments) {
+            Ok(_) if self.knows(name) && exact::first_inexact(arguments).is_some() => {
+                let literal = exact::first_inexact(arguments).unwrap_or_default();
+                failure(format!("invalid arguments: {}", inexact(literal)))
+            }
             Ok(arguments) => self.call(name, &arguments, clock_ms, seed),
             Err(e) if self.knows(name) => failure(format!("invalid arguments: {e}")),
             Err(_) => Outcome::UnknownTool,
@@ -683,3 +704,5 @@ fn tool_entry(tool: &ToolDef) -> Value {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_exact;

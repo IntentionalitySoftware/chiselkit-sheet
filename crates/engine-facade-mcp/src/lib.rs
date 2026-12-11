@@ -21,6 +21,9 @@ use rmcp::model::{
     InitializeResult, ListToolsResult, NumberOrString, ProtocolVersion, RequestId,
     ServerCapabilities, ServerJsonRpcMessage, ServerResult, Tool, ToolsCapability,
 };
+use std::collections::BTreeMap;
+
+use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
 
 /// The largest message either host accepts, in bytes.
@@ -122,6 +125,15 @@ fn request_id(value: &Value) -> Option<RequestId> {
     }
 }
 
+/// The text of `params.arguments` as the client wrote it (the last of any
+/// duplicate keys, as serde_json decodes them).
+fn raw_arguments(message: &[u8]) -> Option<String> {
+    let top: BTreeMap<String, &RawValue> = serde_json::from_slice(message).ok()?;
+    let params: BTreeMap<String, &RawValue> =
+        serde_json::from_str(top.get("params")?.get()).ok()?;
+    Some(params.get("arguments")?.get().to_owned())
+}
+
 /// Decides what a host does with one message's raw bytes (one NDJSON line
 /// without its terminator, or one HTTP body).
 pub fn route(message: &[u8]) -> Route {
@@ -184,6 +196,12 @@ pub fn route(message: &[u8]) -> Route {
                     format!("null value not allowed for field `{field}`"),
                     id,
                 );
+            }
+            if let Some(literal) = raw_arguments(message)
+                .as_deref()
+                .and_then(engine_facade::exact::first_inexact)
+            {
+                return invalid_params(&method, engine_facade::inexact(literal), id);
             }
             match serde_json::from_value::<CallToolRequestParams>(Value::Object(params.clone())) {
                 Ok(call) => Request::CallTool {

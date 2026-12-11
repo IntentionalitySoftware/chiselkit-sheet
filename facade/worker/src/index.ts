@@ -66,7 +66,11 @@ function httpError(status: number, message: string): Response {
   return new Response(body, { status, headers: { "content-type": "application/json" } });
 }
 
-/** The body bytes, at most MAX_MESSAGE + 1 of them. */
+/**
+ * The body bytes, at most MAX_MESSAGE + 1 of them. The rest of a longer body
+ * is read and discarded, so the client is never cut off mid-send and always
+ * receives the "Request too large" answer.
+ */
 async function body(request: Request): Promise<Uint8Array> {
   const out = new Uint8Array(MAX_MESSAGE + 1);
   let size = 0;
@@ -78,10 +82,6 @@ async function body(request: Request): Promise<Uint8Array> {
       const take = Math.min(value.length, out.length - size);
       out.set(value.subarray(0, take), size);
       size += take;
-      if (size === out.length) {
-        await reader.cancel();
-        break;
-      }
     }
   }
   return out.subarray(0, size);

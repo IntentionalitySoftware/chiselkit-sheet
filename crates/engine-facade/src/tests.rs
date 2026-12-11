@@ -259,3 +259,42 @@ fn text_arguments_never_author_formulas() {
         input: "'=1+1".into()
     }));
 }
+
+#[test]
+fn generation_refuses_inexact_numbers_and_advertises_exact_bounds() {
+    let text = spec(3).to_string();
+    assert!(text.contains("\"maximum\":100"));
+    for inexact in [
+        "100.0000000000000000001",
+        "9007199254740993.0",
+        "18446744073709551616",
+    ] {
+        let refused = generate(
+            &book().to_string(),
+            &text.replace("\"maximum\":100", &format!("\"maximum\":{inexact}")),
+            1_000_000,
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "InvalidFacade");
+        assert!(
+            refused.message.contains(&crate::inexact(inexact)),
+            "{}",
+            refused.message
+        );
+    }
+    let wide = text.replace(
+        "\"maximum\":100",
+        "\"maximum\":18446744073709551615,\"exclusiveMaximum\":9007199254740993",
+    );
+    let bundle = generate(&book().to_string(), &wide, 1_000_000).unwrap();
+    let facade = Facade::load(&bundle, 0, 0).unwrap();
+    let listed = facade.tools().to_string();
+    assert!(
+        listed.contains("\"exclusiveMaximum\":9007199254740993"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("\"maximum\":18446744073709551615"),
+        "{listed}"
+    );
+}

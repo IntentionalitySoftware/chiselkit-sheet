@@ -178,3 +178,40 @@ fn host_seeds_keep_all_64_bits() {
         }
     );
 }
+
+#[test]
+fn inexact_argument_numbers_are_refused_before_dispatch() {
+    for literal in [
+        "9007199254740993.0",
+        "18446744073709551616",
+        "1e-400",
+        "0.1000000000000000000001",
+    ] {
+        let message = format!(
+            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"t","arguments":{{"u":"9.0e1","v":[{literal}]}}}}}}"#
+        );
+        let error = &replied(&message)["error"];
+        assert_eq!(error["code"], -32602, "{literal}");
+        assert_eq!(
+            error["data"]["detail"],
+            engine_facade::inexact(literal),
+            "{literal}"
+        );
+    }
+    for literal in [
+        "9007199254740993",
+        "9007199254740992.0",
+        "9.007199254740992e15",
+        "-0",
+        "0.1",
+        "5e-324",
+    ] {
+        let message = format!(
+            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"t","arguments":{{"u":{literal}}}}}}}"#
+        );
+        assert!(
+            matches!(route(message.as_bytes()), Route::Serve { .. }),
+            "{literal}"
+        );
+    }
+}

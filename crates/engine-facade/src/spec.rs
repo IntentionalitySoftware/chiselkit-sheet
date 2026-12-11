@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
+use crate::exact::Decimal;
 use crate::FacadeError;
 
 pub(crate) const MIN_TOOLS: usize = 3;
@@ -64,10 +65,10 @@ pub(crate) enum Kind {
 #[derive(Debug, Clone)]
 pub(crate) struct Prop {
     kind: Kind,
-    minimum: Option<f64>,
-    maximum: Option<f64>,
-    exclusive_minimum: Option<f64>,
-    exclusive_maximum: Option<f64>,
+    minimum: Option<Decimal>,
+    maximum: Option<Decimal>,
+    exclusive_minimum: Option<Decimal>,
+    exclusive_maximum: Option<Decimal>,
     choices: Option<Vec<Value>>,
     min_length: Option<u64>,
     max_length: Option<u64>,
@@ -135,14 +136,15 @@ fn optional_text(
     }
 }
 
-fn finite(object: &Map<String, Value>, key: &str, what: &str) -> Result<Option<f64>, FacadeError> {
+fn finite(
+    object: &Map<String, Value>,
+    key: &str,
+    what: &str,
+) -> Result<Option<Decimal>, FacadeError> {
     match object.get(key) {
         None => Ok(None),
-        Some(v) => v
-            .as_f64()
-            .filter(|x| x.is_finite())
-            .map(Some)
-            .ok_or_else(|| invalid(format!("{what}: '{key}' must be a finite number"))),
+        Some(Value::Number(n)) => Ok(Some(Decimal::of(n))),
+        Some(_) => Err(invalid(format!("{what}: '{key}' must be a finite number"))),
     }
 }
 
@@ -157,7 +159,7 @@ fn length(object: &Map<String, Value>, key: &str, what: &str) -> Result<Option<u
 }
 
 impl Prop {
-    fn parse(value: &Value, what: &str) -> Result<Prop, FacadeError> {
+    pub(crate) fn parse(value: &Value, what: &str) -> Result<Prop, FacadeError> {
         let object = value
             .as_object()
             .ok_or_else(|| invalid(format!("{what}: a property schema is an object")))?;
@@ -193,17 +195,9 @@ impl Prop {
             min_length: length(object, "minLength", what)?,
             max_length: length(object, "maxLength", what)?,
         };
-        let low = prop
-            .minimum
-            .into_iter()
-            .chain(prop.exclusive_minimum)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let high = prop
-            .maximum
-            .into_iter()
-            .chain(prop.exclusive_maximum)
-            .fold(f64::INFINITY, f64::min);
-        if low > high {
+        let low = prop.minimum.iter().chain(&prop.exclusive_minimum).max();
+        let high = prop.maximum.iter().chain(&prop.exclusive_maximum).min();
+        if low.zip(high).is_some_and(|(low, high)| low > high) {
             return Err(invalid(format!(
                 "{what}: the lower bound exceeds the upper bound"
             )));
@@ -240,25 +234,23 @@ impl Prop {
     }
 
     /// Checks one argument value against this schema.
-    pub fn check(&self, value: &Value) -> Result<(), String> {
+    pub(crate) fn check(&self, value: &Value) -> Result<(), String> {
         match self.kind {
             Kind::Number | Kind::Integer => {
-                let x = value
-                    .as_f64()
-                    .filter(|_| value.is_number())
-                    .ok_or("expected a number")?;
-                if self.kind == Kind::Integer
-                    && !(value.is_i64() || value.is_u64() || x.fract() == 0.0)
-                {
+                let Value::Number(n) = value else {
+                    return Err("expected a number".into());
+                };
+                let x = Decimal::of(n);
+                if self.kind == Kind::Integer && !x.is_integer() {
                     return Err("expected an integer".into());
                 }
-                if self.minimum.is_some_and(|m| x < m)
-                    || self.exclusive_minimum.is_some_and(|m| x <= m)
+                if self.minimum.as_ref().is_some_and(|m| x < *m)
+                    || self.exclusive_minimum.as_ref().is_some_and(|m| x <= *m)
                 {
                     return Err("below the minimum".into());
                 }
-                if self.maximum.is_some_and(|m| x > m)
-                    || self.exclusive_maximum.is_some_and(|m| x >= m)
+                if self.maximum.as_ref().is_some_and(|m| x > *m)
+                    || self.exclusive_maximum.as_ref().is_some_and(|m| x >= *m)
                 {
                     return Err("above the maximum".into());
                 }
@@ -299,10 +291,10 @@ impl Prop {
     }
 }
 
-/// JSON equality with numbers compared by value.
+/// JSON equality with numbers compared by exact value.
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Number(x), Value::Number(y)) => Decimal::of(x) == Decimal::of(y),
         _ => a == b,
     }
 }
