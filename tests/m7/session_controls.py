@@ -1,15 +1,46 @@
 """Synthetic controls for the observer only; never inputs to candidate conformance."""
 
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from session import check_observations, event, expected_deltas, extract, volatile
 from session_policy import result_bytes
+from session_atomic import commit_prefixes, materialize, wal_snapshot
 
 
 class RecorderControls(unittest.TestCase):
+    def test_wal_prefixes_include_intermediate_commits_not_partial_transactions(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            file = root / "control.sqlite"
+            with closing(sqlite3.connect(file)) as writer, closing(sqlite3.connect(file)) as reader:
+                writer.executescript("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; "
+                                     "CREATE TABLE entries(id INTEGER, data BLOB)")
+                reader.execute("BEGIN")
+                self.assertEqual(reader.execute("SELECT id FROM entries").fetchall(), [])
+                base = file.read_bytes()
+                start = wal_snapshot(file)
+                for ident in (1, 2):
+                    writer.execute("INSERT INTO entries VALUES (?, zeroblob(16384))", (ident,))
+                    writer.commit()
+                end = wal_snapshot(file)
+            prefixes = list(commit_prefixes(start, end))
+            self.assertEqual(len(prefixes), 3)
+            self.assertGreater(end[1] - start[1], 2)
+            for count, (frame, wal) in enumerate(prefixes):
+                path = root / str(frame) / "recovered.sqlite"
+                materialize(path, base, wal, frame)
+                with closing(sqlite3.connect(path)) as db:
+                    self.assertEqual(db.execute("SELECT id FROM entries ORDER BY id").fetchall(),
+                                     [(i,) for i in range(1, count + 1)])
+            frame, wal = prefixes[-1]
+            with self.assertRaises((ValueError, sqlite3.DatabaseError)):
+                materialize(root / "corrupt" / "db", base, wal[:-1] + bytes([wal[-1] ^ 1]), frame)
+
     def test_receipt_preserves_wire_bytes_not_the_rpc_envelope(self):
         raw = '{ "content": [{"text":"\\u0061,result: ☃"}], "x":1e+01 }'.encode()
         for left, right in [

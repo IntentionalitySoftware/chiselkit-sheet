@@ -172,7 +172,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - *checkout_head
-      - *node_toolchain
       - run: scripts/m7-gate.sh tlc
   protocol-conformance:
     if: *run_gate

@@ -3,9 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="$PWD/target"
 
-if [[ "$(everystate -version 2>/dev/null || true)" == 'everystate 0.4.9' ]]; then
-    checker=everystate
-else
+checker=everystate
+if [[ ${1:-} != tlc && "$(everystate -version 2>/dev/null || true)" != 'everystate 0.4.9' ]]; then
     prefix="$PWD/target/m7-tools"
     checker="$prefix/node_modules/.bin/everystate"
     if [[ "$("$checker" -version 2>/dev/null || true)" != 'everystate 0.4.9' ]]; then
@@ -43,6 +42,7 @@ case "${1:-}" in
             python3 -Bu tests/m7/session_policy.py "$kind" || rc=1
         done
         python3 -Bu tests/m7/session.py --contention || rc=1
+        python3 -Bu tests/m7/session_atomic.py || rc=1
         exit "$rc"
         ;;
     tlc)
