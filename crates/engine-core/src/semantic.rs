@@ -1163,9 +1163,18 @@ impl Workbook {
     }
 
     /// A token-minimal semantic catalogue of the committed workbook as one
-    /// compact JSON object, or `Err` when the complete catalogue exceeds
-    /// `token_budget` o200k_base tokens. Read-only, apart from remembering
-    /// the handles of the last successful description for later patches.
+    /// compact JSON object, or `Err` when the complete catalogue does not
+    /// provably fit `token_budget` o200k_base tokens. Read-only, apart from
+    /// remembering the handles of the last successful description for later
+    /// patches.
+    ///
+    /// An o200k_base token spans at least one UTF-8 byte, so a text no longer
+    /// in bytes than the budget always fits. A longer one is counted exactly
+    /// and refused as `{"code":"BudgetExceeded","budget","required"}` with
+    /// `required` its exact token count. A build without `exact_tokens` has
+    /// no tokenizer: it refuses a longer text as
+    /// `{"code":"BudgetUnverified","budget","upper_bound_bytes"}`. Either
+    /// refusal keeps the previous handles. `usize::MAX` is unbounded.
     pub fn describe_model(&self, token_budget: usize) -> Result<String, String> {
         let (catalogue, templates) = self.catalogue();
         let text = serde_json::to_string(&Wire {
@@ -1177,22 +1186,26 @@ impl Workbook {
             f: &templates,
         })
         .map_err(|e| e.to_string())?;
-        // A token spans at least one byte, so a short enough text always fits.
         if text.len() > token_budget {
             #[cfg(feature = "exact_tokens")]
-            let required = count_tokens(&text);
-            // Without exact counting this build admits by byte length, so
-            // the byte length is the budget it needs.
-            #[cfg(not(feature = "exact_tokens"))]
-            let required = text.len();
-            if required > token_budget {
-                return Err(serde_json::json!({
-                    "code": "BudgetExceeded",
-                    "budget": token_budget,
-                    "required": required,
-                })
-                .to_string());
+            {
+                let required = count_tokens(&text);
+                if required > token_budget {
+                    return Err(serde_json::json!({
+                        "code": "BudgetExceeded",
+                        "budget": token_budget,
+                        "required": required,
+                    })
+                    .to_string());
+                }
             }
+            #[cfg(not(feature = "exact_tokens"))]
+            return Err(serde_json::json!({
+                "code": "BudgetUnverified",
+                "budget": token_budget,
+                "upper_bound_bytes": text.len(),
+            })
+            .to_string());
         }
         *self.handles.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(catalogue));
         Ok(text)
@@ -1565,10 +1578,41 @@ mod tests {
         );
         assert_eq!(book.describe_model(1500).unwrap(), text);
         let refused: Value = serde_json::from_str(&book.describe_model(1).unwrap_err()).unwrap();
-        assert_eq!(refused["code"], "BudgetExceeded");
+        #[cfg(feature = "exact_tokens")]
+        {
+            assert_eq!(refused["code"], "BudgetExceeded");
+            assert_eq!(refused["required"], count_tokens(&text));
+        }
+        #[cfg(not(feature = "exact_tokens"))]
+        {
+            assert_eq!(refused["code"], "BudgetUnverified");
+            assert_eq!(refused["upper_bound_bytes"], text.len());
+        }
         assert_eq!(refused["budget"], 1);
-        assert_eq!(refused["required"], count_tokens(&text));
         assert_eq!(book.describe_model(1500).unwrap(), text);
+    }
+
+    #[cfg(not(feature = "exact_tokens"))]
+    #[test]
+    fn describe_without_a_tokenizer_admits_only_by_byte_bound() {
+        let book = book();
+        let text = book.describe_model(usize::MAX).unwrap();
+        assert_eq!(book.describe_model(text.len()).unwrap(), text);
+        let refused: Value =
+            serde_json::from_str(&book.describe_model(text.len() - 1).unwrap_err()).unwrap();
+        assert_eq!(
+            refused,
+            serde_json::json!({
+                "code": "BudgetUnverified",
+                "budget": text.len() - 1,
+                "upper_bound_bytes": text.len(),
+            })
+        );
+        assert!(refused.get("required").is_none());
+        let before = book.handles.lock().unwrap().clone().unwrap();
+        assert!(book.describe_model(1).is_err());
+        let after = book.handles.lock().unwrap().clone().unwrap();
+        assert!(Arc::ptr_eq(&before, &after));
     }
 
     #[test]
