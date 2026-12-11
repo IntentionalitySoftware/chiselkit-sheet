@@ -83,8 +83,9 @@ A1 in `Sheet!A1:B3` inherits the first cell's sheet. Whole-column ranges,
 R1C1 text, 3D ranges, other implicit reads, array predicates and unlisted
 functions are not claimed as differential coverage.
 
-`tests/m3/lineage.py` supplies `proofs(scenario,snapshots)` and the same
-independently derived graph for integrity checks. `lineage_cases()` includes
+`tests/m3/lineage.py` supplies `proofs(scenario,snapshots)` for active-read
+explanations. Integrity uses a [separate static relation](m3-integrity.md);
+its flags are not obtained by traversing these proofs. `lineage_cases()` includes
 equal-value retargeting, sparse blanks, coalesced journal writes, verbatim
 signed formulas, three stable sheet IDs in nonnumeric tab order, a diamond,
 an active-branch cycle and its recovery, and spill ownership transitions.
