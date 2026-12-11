@@ -83,4 +83,14 @@ for profile in "${profiles[@]}"; do
     echo "M3 round 2 $profile: selectors=$selectors templates=$templates lazy=$lazy"
     if (( selectors || templates || lazy )); then failed=1; fi
 done
+echo '==> Checking M3 probe context, formula metadata and query isolation'
+for profile in "${profiles[@]}"; do
+    context=0; metadata=0; isolation=0
+    python3 -B tests/m3/round3_context.py --profile "$profile" || context=$?
+    python3 -B tests/m3/round3_metadata.py --profile "$profile" || metadata=$?
+    cargo test --quiet --manifest-path crates/diff-harness/m3/candidate/Cargo.toml \
+        --profile "${profile/debug/dev}" --test isolation || isolation=$?
+    echo "M3 round 3 $profile: context=$context metadata=$metadata isolation=$isolation"
+    if (( context || metadata || isolation )); then failed=1; fi
+done
 exit "$failed"
