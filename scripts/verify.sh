@@ -5,15 +5,21 @@ export LC_ALL=C
 profiles=(debug release)
 scope=all
 case ${1:-} in
-    --m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3) scope=${1#--}; shift ;;
+    --m7-only|--m7-oracle-only|--m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3) scope=${1#--}; shift ;;
 esac
 if (( $# )); then
     if [[ $# != 2 || $1 != --profile || ! $2 =~ ^(debug|release)$ ]]; then
-        echo 'Usage: scripts/verify.sh [--m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3] [--profile debug|release]' >&2
+        echo 'Usage: scripts/verify.sh [--m7-only|--m7-oracle-only|--m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3] [--profile debug|release]' >&2
         exit 2
     fi
     profiles=("$2")
     export M4_PROFILE="$2"
+fi
+
+m7_model=0
+if [[ $scope == all || $scope == m7-only ]]; then
+    echo '==> Exhaustively checking the bounded M7 workbook protocol'
+    scripts/m7-gate.sh model || m7_model=$?
 fi
 
 echo '==> Checking oracle contents'
@@ -30,6 +36,15 @@ bash tests/boundaries.sh
 scripts/check-boundaries.sh
 
 export CARGO_TARGET_DIR="$PWD/target"
+run_m7() {
+    local controls=0 candidate=0
+    scripts/m7-gate.sh controls || controls=$?
+    scripts/m7-gate.sh candidate || candidate=$?
+    echo "M7 exit codes: model=$m7_model controls=$controls candidate=$candidate"
+    ((m7_model == 0 && controls == 0 && candidate == 0))
+}
+if [[ $scope == m7-only ]]; then run_m7; exit; fi
+if [[ $scope == m7-oracle-only ]]; then exec scripts/m7-gate.sh controls; fi
 if [[ $scope == m6-only ]]; then exec scripts/verify-m6.sh; fi
 if [[ $scope == m6-oracle-only ]]; then exec scripts/verify-m6.sh --oracle-only; fi
 if [[ $scope == m2-frames-only ]]; then
@@ -152,9 +167,10 @@ for profile in "${profiles[@]}"; do
     if (( context || metadata || isolation )); then failed=1; fi
 done
 if [[ $scope == through-m3 ]]; then exit "$failed"; fi
-m4=0; m5=0; m6=0
+m4=0; m5=0; m6=0; m7=0
 run_m4 || m4=$?
 scripts/verify-m5.sh || m5=$?
 scripts/verify-m6.sh || m6=$?
-echo "Semantic gates: M3=$failed M4=$m4 M5=$m5 M6=$m6"
-((failed == 0 && m4 == 0 && m5 == 0 && m6 == 0))
+run_m7 || m7=$?
+echo "Semantic gates: M3=$failed M4=$m4 M5=$m5 M6=$m6 M7=$m7"
+((failed == 0 && m4 == 0 && m5 == 0 && m6 == 0 && m7 == 0))

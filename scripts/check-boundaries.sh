@@ -21,7 +21,7 @@ require_owner() {
                 owner=gate
             fi ;;
         tiers.toml|crates/engine-*|facade/worker/*|STATUS.md) owner=builder ;;
-        scripts/*|oracle/*|crates/diff-harness/*|tests/*|.github/*|docs/*) owner=gate ;;
+        scripts/*|oracle/*|crates/diff-harness/*|tests/*|.github/*|docs/*|spec/*) owner=gate ;;
         *) owner=unassigned ;;
     esac
     if [[ $role != "$owner" ]]; then
