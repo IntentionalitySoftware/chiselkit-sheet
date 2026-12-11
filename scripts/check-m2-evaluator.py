@@ -2,6 +2,7 @@
 """Compare the fork's evaluator sources directly with the SHA-locked oracle."""
 
 from pathlib import Path
+import difflib
 import hashlib
 import sys
 
@@ -9,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = ROOT / "oracle/ironcalc-upstream/base/src"
 FORK = ROOT / "crates/engine-base/src"
 RANDOM = Path("functions/math_and_trigonometry/random.rs")
+EVALUATION = Path("evaluation.rs")
+M5_EVAL_1 = ROOT / "scripts/m5-eval-1.patch"
 TIER_DISPATCH = b"        crate::tiers::tier_dispatch!(self, kind, args, cell);\n"
 DISPATCH_POINT = b"        match kind {\n            Function::And => self.fn_and(args, cell),"
 TZ_SELECTOR = b"""#[cfg(feature = "tz_db")]
@@ -25,6 +28,12 @@ pub(crate) use utc_tz::*;
 def allowed(path, upstream, candidate):
     if candidate == upstream:
         return True
+    if path == EVALUATION:
+        name = b"crates/engine-base/src/evaluation.rs"
+        diff = difflib.diff_bytes(
+            difflib.unified_diff, upstream.splitlines(True), candidate.splitlines(True),
+            b"a/" + name, b"b/" + name, n=1)
+        return b"".join(diff) == M5_EVAL_1.read_bytes()
     if path == Path("lib.rs"):
         base = upstream.rstrip() + b"\n\npub mod host_entropy;"
         return candidate.rstrip() in (base, base.replace(b"mod tz;", b"mod tiers;\nmod tz;"))
@@ -63,7 +72,7 @@ def main():
         for path in bad:
             print(f"  crates/engine-base/src/{path}")
         return 1
-    print("Evaluator sources OK (entropy leaf, mechanical tier dispatch, timezone selector only)")
+    print("Evaluator sources OK (entropy leaf, mechanical tier dispatch, timezone selector, M5-EVAL-1 only)")
     return 0
 
 

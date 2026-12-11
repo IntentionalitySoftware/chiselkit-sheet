@@ -1,6 +1,8 @@
 from copy import deepcopy
 import importlib.util
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 from tiers import compare, scenario, schema_admission
@@ -28,6 +30,22 @@ class RefereeControls(unittest.TestCase):
         self.assertFalse(lock.allowed(path, src, lock.TIER_DISPATCH + src))
         self.assertFalse(lock.allowed(path, src, good.replace(b"self.fn_sum(args, cell)", b"self.fn_min(args, cell)")))
         self.assertFalse(lock.allowed(Path("evaluation.rs"), b"original", b"hook"))
+
+    def test_m5_eval_1_is_one_exact_patch(self):
+        src = (lock.UPSTREAM / lock.EVALUATION).read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "crates/engine-base/src" / lock.EVALUATION
+            file.parent.mkdir(parents=True)
+            file.write_bytes(src)
+            subprocess.run(["git", "apply", lock.M5_EVAL_1], cwd=tmp, check=True)
+            good = file.read_bytes()
+        self.assertNotEqual(src, good)
+        self.assertTrue(lock.allowed(lock.EVALUATION, src, good))
+        call = b"crate::host_entropy::begin_run(cell_reference);"
+        self.assertEqual(good.count(call), 1)
+        for bad in (good.replace(call, b""), good.replace(call, call + b"\n        " + call),
+                    good.replace(b"self.evaluation.depth += 1;", b"self.evaluation.depth += 2;")):
+            self.assertFalse(lock.allowed(lock.EVALUATION, src, bad))
 
     def test_refinement_fails_on_one_bit_or_a_changed_diff(self):
         q = scenario("SUM", -80, 30, 0, 4)
