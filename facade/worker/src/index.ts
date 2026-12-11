@@ -30,7 +30,10 @@ interface HostConfig {
   load?: HostInputs;
   edit?: HostInputs;
   audit?: boolean;
+  m7_trace?: boolean;
 }
+
+type Receipt = { rid: number; result: string };
 
 interface Env {
   FACADE: DurableObjectNamespace;
@@ -92,7 +95,12 @@ export class FacadeObject extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY, delta TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS receipts(request_id INTEGER PRIMARY KEY, tx INTEGER NOT NULL UNIQUE REFERENCES journal(seq), result TEXT NOT NULL)");
     if (env.HOST?.audit) this.sql.exec("CREATE TABLE IF NOT EXISTS state_commitment(digest TEXT NOT NULL)");
+  }
+
+  private trace(action: string, rid: number, tx: number) {
+    if (this.env.HOST?.m7_trace) console.log("M7 " + JSON.stringify({ action, state: { rid, tx } }));
   }
 
   private open(): Facade {
@@ -106,27 +114,40 @@ export class FacadeObject extends DurableObject<Env> {
     if (rows.length === 0) {
       const load = inputs(this.env.HOST?.load);
       facade = new Facade(this.env.BUNDLE, load.clock, load.seed);
+      this.trace("LoadApply", 0, 1);
     } else {
       facade = Facade.restore(this.env.BUNDLE, "[" + rows.map((row) => row.delta).join(",") + "]");
     }
     this.persisted = rows.length;
-    this.commit(facade, true);
+    try {
+      this.commit(facade, true);
+    } catch (error) {
+      facade.free();
+      throw error;
+    }
+    this.trace(rows.length ? "Restart" : "LoadAppend", 0, this.persisted);
     this.facade = facade;
     return facade;
   }
 
   /** Appends the new journal rows and the commitment in one SQLite transaction. */
-  private commit(facade: Facade, always: boolean) {
+  private commit(facade: Facade, always: boolean, key?: number, receipt?: Receipt) {
     const fresh = facade.journalSince(this.persisted);
+    const tx = this.persisted + fresh.length;
+    if (receipt && fresh.length !== 1) throw new Error("receipt without one new journal row");
     if (fresh.length === 0 && !always) return;
+    if (key !== undefined && !receipt) throw new Error("keyed journal row without receipt");
+    if (receipt) this.trace("Apply", receipt.rid, tx);
     this.ctx.storage.transactionSync(() => {
       fresh.forEach((delta, i) => this.sql.exec("INSERT INTO journal(seq, delta) VALUES (?, ?)", this.persisted + i + 1, delta));
+      if (receipt) this.sql.exec("INSERT INTO receipts(request_id, tx, result) VALUES (?, ?, ?)", receipt.rid, tx, receipt.result);
       if (this.env.HOST?.audit) {
         this.sql.exec("DELETE FROM state_commitment");
         this.sql.exec("INSERT INTO state_commitment(digest) VALUES (?)", facade.stateDigest());
       }
     });
-    this.persisted += fresh.length;
+    this.persisted = tx;
+    if (receipt) this.trace("JournalAppend", receipt.rid, tx);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -143,14 +164,37 @@ export class FacadeObject extends DurableObject<Env> {
     }
     const message = await body(request);
     const facade = this.open();
-    const edit = inputs(this.env.HOST?.edit);
-    const reply = facade.call(message, edit.clock, edit.seed);
+    let edit: ReturnType<typeof inputs> | undefined;
+    const editInputs = () => edit ??= inputs(this.env.HOST?.edit);
+    let key: number | undefined;
+    let receipt: Receipt | undefined;
+    let ack: { rid: number; tx: number } | undefined;
+    let reply: string;
     try {
-      this.commit(facade, false);
+      reply = facade.call(message, {
+        get clock() { return editInputs().clock; },
+        get seed() { return editInputs().seed; },
+        lookup: (rid: number) => {
+          key = rid;
+          const [row] = this.sql.exec<{ tx: number; result: string }>(
+            "SELECT tx, result FROM receipts WHERE request_id = ?", rid,
+          ).toArray();
+          if (row) {
+            this.trace("Reuse", rid, row.tx);
+            ack = { rid, tx: row.tx };
+          }
+          return row?.result;
+        },
+        applied: (rid: number, result: string) => { receipt = { rid, result }; },
+      });
+      this.commit(facade, false, key, receipt);
     } catch (error) {
       this.facade = undefined;
+      facade.free();
       throw error;
     }
+    if (receipt) this.trace("Ack", receipt.rid, this.persisted);
+    else if (ack) this.trace("Ack", ack.rid, ack.tx);
     if (reply === "") return new Response(null, { status: 202 });
     return new Response(reply, { status: 200, headers: { "content-type": "application/json" } });
   }

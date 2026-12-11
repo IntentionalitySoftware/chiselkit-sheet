@@ -7,7 +7,7 @@
 
 use engine_core::RowDelta;
 use engine_facade::{Facade as Runtime, FacadeError};
-use engine_facade_mcp::Endpoint;
+use engine_facade_mcp::{CallHost, Endpoint};
 use wasm_bindgen::prelude::*;
 
 fn refuse(error: FacadeError) -> JsValue {
@@ -22,6 +22,36 @@ fn clock(clock_ms: f64) -> Result<i64, JsValue> {
         Err(JsValue::from_str(
             "{\"code\":\"InvalidHost\",\"message\":\"clock_ms must be an integer\"}",
         ))
+    }
+}
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(
+        typescript_type = "{ lookup(id: number): string | undefined; applied(id: number, result: string): void; readonly clock: number; readonly seed: bigint }"
+    )]
+    pub type Host;
+
+    #[wasm_bindgen(method, catch)]
+    fn lookup(this: &Host, id: f64) -> Result<Option<String>, JsValue>;
+    #[wasm_bindgen(method)]
+    fn applied(this: &Host, id: f64, result: &str);
+    #[wasm_bindgen(method, getter, catch, js_name = clock)]
+    fn edit_clock(this: &Host) -> Result<f64, JsValue>;
+    #[wasm_bindgen(method, getter, catch, js_name = seed)]
+    fn edit_seed(this: &Host) -> Result<u64, JsValue>;
+}
+
+impl CallHost for Host {
+    type Error = JsValue;
+    fn lookup(&self, id: u64) -> Result<Option<String>, JsValue> {
+        Host::lookup(self, id as f64)
+    }
+    fn applied(&self, id: u64, result: &str) {
+        Host::applied(self, id as f64, result);
+    }
+    fn edit_inputs(&self) -> Result<(i64, u64), JsValue> {
+        Ok((clock(self.edit_clock()?)?, self.edit_seed()?))
     }
 }
 
@@ -56,12 +86,8 @@ impl Facade {
 
     /// The response to one JSON-RPC message (its raw UTF-8 bytes), or the
     /// empty string when it has none (a notification).
-    pub fn call(&mut self, message: &[u8], clock_ms: f64, seed: u64) -> Result<String, JsValue> {
-        let clock_ms = clock(clock_ms)?;
-        Ok(self
-            .endpoint
-            .handle(message, clock_ms, seed)
-            .unwrap_or_default())
+    pub fn call(&mut self, message: &[u8], host: &Host) -> Result<String, JsValue> {
+        Ok(self.endpoint.handle(message, host)?.unwrap_or_default())
     }
 
     /// The whole journal as a JSON array.

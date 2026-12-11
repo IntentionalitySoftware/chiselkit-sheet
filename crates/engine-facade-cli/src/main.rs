@@ -9,17 +9,18 @@
 //! the four protocol requests. rmcp runs without a forced handshake
 //! ([`rmcp::service::serve_directly`]), as each stateless HTTP request does.
 
+mod journal;
+
 use std::borrow::Cow;
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use engine_core::RowDelta;
 use engine_facade::{Facade, FacadeError};
-use engine_facade_mcp::{Route, MAX_MESSAGE, PROTOCOL};
+use engine_facade_mcp::{mutation_key, Route, MAX_MESSAGE, PROTOCOL, REQUEST_ID};
+use journal::Journal;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, ListToolsResult,
     PaginatedRequestParams, ProtocolVersion, ServerConfig, Tool,
@@ -31,6 +32,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const USAGE: &str = "usage: engine-facade-cli generate --book <book.json> --facade <app.facade.json> --out <bundle.json> --budget <tokens>\n       engine-facade-cli stdio --bundle <bundle.json> [--host <host.json>] [--journal <journal.jsonl>]";
+const RETRY_GUIDANCE: &str = "Optional request_id: set tools/call.params._meta[\"chiselkit.dev/requestId\"] to a positive safe integer unique to this operation within the workbook. Retry the same operation with the same key, not merely the same JSON-RPC id. Without a key, each successful call writes again. Use --journal to retain receipts across stdio restarts.";
 
 /// Trusted host inputs. A missing `load` or `edit` uses the real clock and fresh entropy.
 #[derive(Debug, Default, Deserialize)]
@@ -121,43 +123,87 @@ fn generate(args: &[String]) -> Result<(), FacadeError> {
 
 struct State {
     facade: Facade,
-    journal: Option<std::fs::File>,
+    journal: Journal,
+}
+
+#[derive(Clone, Copy)]
+struct Trace(bool);
+
+impl Trace {
+    fn event(self, action: &str, rid: u64, tx: u64) {
+        if self.0 {
+            let mut log = io::stderr().lock();
+            let _ = writeln!(
+                log,
+                "M7 {{\"action\":\"{action}\",\"state\":{{\"rid\":{rid},\"tx\":{tx}}}}}"
+            );
+            let _ = log.flush();
+        }
+    }
 }
 
 struct Server {
     tools: Vec<Tool>,
     edit: Option<HostInputs>,
-    state: Mutex<State>,
+    trace: Trace,
+    state: Mutex<Option<State>>,
 }
 
 impl Server {
-    fn dispatch(&self, name: &str, arguments: Value) -> Result<CallToolResult, ErrorData> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+    fn dispatch(
+        &self,
+        name: &str,
+        arguments: Value,
+        key: Option<&Value>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let stopped = || ErrorData::internal_error("journal unavailable; restart stdio", None);
+        let mut slot = self.state.lock().map_err(|_| stopped())?;
+        let State { facade, journal } = slot.as_mut().ok_or_else(stopped)?;
+        let rid = mutation_key(facade, name, key)?;
+        if let Some(id) = rid {
+            if let Some((tx, bytes)) = journal.lookup(id) {
+                let result = serde_json::from_str(bytes).map_err(|e| {
+                    ErrorData::internal_error(format!("invalid receipt: {e}"), None)
+                })?;
+                self.trace.event("Reuse", id, tx);
+                self.trace.event("Ack", id, tx);
+                return Ok(result);
+            }
+        }
         let host = live(self.edit);
-        let State { facade, journal } = &mut *state;
         let before = facade.tx();
-        let result =
-            engine_facade_mcp::call_tool(facade, name, &arguments, host.clock_ms, host.seed)?;
-        if let Some(file) = journal {
-            append(file, &facade.journal()[before as usize..]).map_err(|e| {
-                ErrorData::internal_error(format!("journal write failed: {e}"), None)
-            })?;
+        let reply =
+            engine_facade_mcp::call_tool(facade, name, &arguments, host.clock_ms, host.seed);
+        let tx = facade.tx();
+        if tx == before {
+            return reply;
+        }
+        if let Some(id) = rid {
+            self.trace.event("Apply", id, tx);
+        }
+        let result = match reply {
+            Ok(result) if result.is_error != Some(true) => result,
+            failed => {
+                *slot = None;
+                return failed;
+            }
+        };
+        if let Err(e) = journal.append(
+            &facade.journal()[before as usize],
+            rid.map(|id| (id, &result)),
+        ) {
+            *slot = None;
+            return Err(ErrorData::internal_error(
+                format!("journal write failed: {e}"),
+                None,
+            ));
+        }
+        if let Some(id) = rid {
+            self.trace.event("JournalAppend", id, tx);
+            self.trace.event("Ack", id, tx);
         }
         Ok(result)
     }
-}
-
-fn append(file: &mut std::fs::File, deltas: &[RowDelta]) -> std::io::Result<()> {
-    if deltas.is_empty() {
-        return Ok(());
-    }
-    let mut text = String::new();
-    for delta in deltas {
-        text.push_str(&serde_json::to_string(delta)?);
-        text.push('\n');
-    }
-    file.write_all(text.as_bytes())?;
-    file.sync_data()
 }
 
 impl ServerHandler for Server {
@@ -180,10 +226,10 @@ impl ServerHandler for Server {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let arguments = Value::Object(request.arguments.unwrap_or_default());
-        self.dispatch(&request.name, arguments)
+        self.dispatch(&request.name, arguments, context.meta.get(REQUEST_ID))
             .map(CallToolResponse::from)
     }
 }
@@ -200,14 +246,10 @@ fn serve_setup(args: &[String]) -> Result<Server, String> {
         }
         None => HostConfig::default(),
     };
-    let recorded: Vec<RowDelta> = match journal {
-        Some(path) if Path::new(path).exists() => read(Path::new(path))?
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(serde_json::from_str)
-            .collect::<Result<_, _>>()
-            .map_err(|e| format!("{path}: {e}"))?,
-        _ => Vec::new(),
+    let trace = Trace(std::env::var("M7_TRACE").as_deref() == Ok("1"));
+    let (mut journal, recorded) = match journal {
+        Some(path) => Journal::open(Path::new(path)).map_err(|e| format!("{path}: {e}"))?,
+        None => (Journal::default(), Vec::new()),
     };
     let facade = if recorded.is_empty() {
         let load = live(host.load);
@@ -216,27 +258,21 @@ fn serve_setup(args: &[String]) -> Result<Server, String> {
         Facade::restore(&bundle, &recorded)
     }
     .map_err(|e| e.to_json())?;
-    let mut file = match journal {
-        Some(path) => Some(
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .map_err(|e| format!("{path}: {e}"))?,
-        ),
-        None => None,
-    };
-    if let Some(file) = &mut file {
-        append(file, &facade.journal()[recorded.len()..]).map_err(|e| e.to_string())?;
+    if recorded.is_empty() {
+        trace.event("LoadApply", 0, facade.tx());
+        journal
+            .append(&facade.journal()[0], None)
+            .map_err(|e| e.to_string())?;
+        trace.event("LoadAppend", 0, facade.tx());
+    } else {
+        trace.event("Restart", 0, facade.tx());
     }
     let tools = engine_facade_mcp::tools(&facade);
     Ok(Server {
         tools,
         edit: host.edit,
-        state: Mutex::new(State {
-            facade,
-            journal: file,
-        }),
+        trace,
+        state: Mutex::new(Some(State { facade, journal })),
     })
 }
 
@@ -319,6 +355,10 @@ async fn serve(server: Server) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--help"] || args == ["stdio", "--help"] {
+        println!("{USAGE}\n{RETRY_GUIDANCE}");
+        return ExitCode::SUCCESS;
+    }
     match args.first().map(String::as_str) {
         Some("generate") => match generate(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
@@ -349,7 +389,7 @@ fn main() -> ExitCode {
             runtime.block_on(serve(server))
         }
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{USAGE}\n{RETRY_GUIDANCE}");
             ExitCode::from(2)
         }
     }

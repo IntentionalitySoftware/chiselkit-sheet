@@ -25,6 +25,24 @@ use serde_json::{json, Map, Value};
 
 /// The largest message either host accepts, in bytes.
 pub const MAX_MESSAGE: usize = 1 << 20;
+pub const REQUEST_ID: &str = "chiselkit.dev/requestId";
+
+pub fn mutation_key(
+    facade: &Facade,
+    name: &str,
+    key: Option<&Value>,
+) -> Result<Option<u64>, ErrorData> {
+    let Some(key) = key else { return Ok(None) };
+    if !facade.is_mutation(name) {
+        return Ok(None);
+    }
+    key.as_u64()
+        .filter(|id| (1..=9_007_199_254_740_991).contains(id))
+        .map(Some)
+        .ok_or_else(|| {
+            ErrorData::invalid_params("request_id must be a positive safe integer", None)
+        })
+}
 
 /// The protocol revision both hosts implement.
 pub const PROTOCOL: ProtocolVersion = ProtocolVersion::V_2025_06_18;
@@ -46,10 +64,11 @@ pub enum Route {
     /// A notification or a response: nothing to write.
     Silent,
     /// Serve this request. `canonical` is the message re-encoded by serde_json
-    /// without its `_meta`; a host that forwards text forwards this.
+    /// with only the operation key from `_meta`; stdio forwards this to rmcp.
     Serve {
         id: RequestId,
         request: Request,
+        key: Option<Value>,
         canonical: String,
     },
 }
@@ -164,7 +183,10 @@ pub fn route(message: &[u8]) -> Route {
         Some(Value::Object(params)) => params,
         Some(_) => return invalid_params(&method, "params must be an object".into(), id),
     };
-    params.remove("_meta");
+    let meta = params.remove("_meta");
+    let key = meta
+        .filter(|_| method == "tools/call")
+        .and_then(|mut meta| meta.as_object_mut()?.remove(REQUEST_ID));
     let request = match method.as_str() {
         "initialize" => {
             match serde_json::from_value::<InitializeRequestParams>(Value::Object(params.clone())) {
@@ -210,6 +232,9 @@ pub fn route(message: &[u8]) -> Route {
         serde_json::to_value(&id).expect("serializable id"),
     );
     canonical.insert("method".into(), json!(method));
+    if let Some(key) = &key {
+        params.insert("_meta".into(), json!({(REQUEST_ID): key}));
+    }
     if !params.is_empty() {
         canonical.insert("params".into(), Value::Object(params));
     }
@@ -217,6 +242,7 @@ pub fn route(message: &[u8]) -> Route {
     Route::Serve {
         id,
         request,
+        key,
         canonical,
     }
 }
@@ -250,6 +276,18 @@ fn unrepresentable(message: &[u8], detail: String) -> Route {
 
 mod scan;
 
+pub trait CallHost {
+    type Error;
+    fn lookup(&self, key: u64) -> Result<Option<String>, Self::Error>;
+    fn edit_inputs(&self) -> Result<(i64, u64), Self::Error>;
+    fn applied(&self, key: u64, result: &str);
+}
+
+fn keyed_reply(id: &RequestId, result: &str) -> String {
+    let id = serde_json::to_string(id).expect("serializable id");
+    format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#)
+}
+
 /// The Durable Object's endpoint: [`route`], then the four protocol
 /// requests served with rmcp's model types and rmcp's legacy result shaping.
 pub struct Endpoint {
@@ -268,12 +306,19 @@ impl Endpoint {
     }
 
     /// The response bytes for one message, or `None` when there is none.
-    pub fn handle(&mut self, message: &[u8], clock_ms: i64, seed: u64) -> Option<String> {
-        let (id, request) = match route(message) {
-            Route::Reply(text) => return Some(text),
-            Route::Silent => return None,
-            Route::Serve { id, request, .. } => (id, request),
+    pub fn handle<H: CallHost>(
+        &mut self,
+        message: &[u8],
+        host: &H,
+    ) -> Result<Option<String>, H::Error> {
+        let (id, request, key) = match route(message) {
+            Route::Reply(text) => return Ok(Some(text)),
+            Route::Silent => return Ok(None),
+            Route::Serve {
+                id, request, key, ..
+            } => (id, request, key),
         };
+        let mut applied_key = None;
         let result = match request {
             Request::Initialize => Ok(ServerResult::InitializeResult(server_info())),
             Request::Ping => Ok(ServerResult::empty(())),
@@ -281,8 +326,22 @@ impl Endpoint {
                 ListToolsResult::with_all_items(self.tools.clone()),
             )),
             Request::CallTool { name, arguments } => {
-                call_tool(&mut self.facade, &name, &arguments, clock_ms, seed)
-                    .map(ServerResult::CallToolResult)
+                match mutation_key(&self.facade, &name, key.as_ref()) {
+                    Err(error) => Err(error),
+                    Ok(key) => {
+                        if let Some(key) = key {
+                            if let Some(raw) = host.lookup(key)? {
+                                return Ok(Some(keyed_reply(&id, &raw)));
+                            }
+                        }
+                        let (clock_ms, seed) = host.edit_inputs()?;
+                        let result = call_tool(&mut self.facade, &name, &arguments, clock_ms, seed);
+                        if result.as_ref().is_ok_and(|r| r.is_error != Some(true)) {
+                            applied_key = key;
+                        }
+                        result.map(ServerResult::CallToolResult)
+                    }
+                }
             }
         };
         let message = match result {
@@ -290,11 +349,18 @@ impl Endpoint {
                 result.strip_result_type_for_legacy_peer();
                 result.strip_cache_hints_for_legacy_peer();
                 result.strip_non_object_output_for_legacy_peer();
+                if let Some(key) = applied_key {
+                    let raw = serde_json::to_string(&result).expect("serializable result");
+                    host.applied(key, &raw);
+                    return Ok(Some(keyed_reply(&id, &raw)));
+                }
                 ServerJsonRpcMessage::response(result, id)
             }
             Err(error) => ServerJsonRpcMessage::error(error, Some(id)),
         };
-        Some(serde_json::to_string(&message).expect("serializable response"))
+        Ok(Some(
+            serde_json::to_string(&message).expect("serializable response"),
+        ))
     }
 }
 

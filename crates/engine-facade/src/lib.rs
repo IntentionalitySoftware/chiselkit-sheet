@@ -613,6 +613,13 @@ impl Facade {
         name == TRACE || self.spec.tools.iter().any(|t| t.name == name)
     }
 
+    pub fn is_mutation(&self, name: &str) -> bool {
+        self.spec
+            .tools
+            .iter()
+            .any(|t| t.name == name && !t.is_read())
+    }
+
     fn value(&self, alias: &str) -> Result<Value, String> {
         let (index, (_, row, col)) = self.bound.kpis[alias];
         let value = self.bound.book.cell_value(index, row, col)?;
