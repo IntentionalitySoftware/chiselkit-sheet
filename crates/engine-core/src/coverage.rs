@@ -61,8 +61,8 @@ const CORPUS: &[u64] = &[
 ];
 
 /// Seeds of the reader generator that found a hole at round six
-/// (`54f96a6`): in 7,246 of 20,000 cases a formula read 8,785 cells that had
-/// no route, 7,075 found by the checker's scan of the formula text and 1,710
+/// (`54f96a6`): in 6,493 of 20,036 cases a formula read 7,709 cells that had
+/// no route, 6,158 found by the checker's scan of the formula text and 1,551
 /// only by the counterfactual (INDIRECT and OFFSET targets, a formula whose
 /// spilled values are read, a note blocking a spill). They cover a status
 /// line above a table, a blocked spill, INDIRECT, OFFSET, range and computed

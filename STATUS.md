@@ -427,10 +427,48 @@ A text cell's route at its own address is a `p`/`k` at the cell, a `t` column wh
 
 Budgets are unchanged: the regression families' catalogues still match exactly. Worst over this round's runs (full gate, `M4_DEEP=1` seed 73 and fresh 3795278300234930950, debug and release): 90 books + declared mirrors 1,137 / 141.
 
+### Verification round 6 (CHIS-65): no read cell without a route
+
+Round six found a live input inside an exemption: `Status | HOLD` above `Order ID | Units | To ship`, with `=IF(B1="HOLD",0,B3)` below, was skipped as a caption, and the property checker skipped it for the same reason before testing anything. Rounds four to six are one class: an authored cell that matters and that an agent cannot address. The exemptions were defined by layout alone, and layout cannot tell a caption from a control input.
+
+**The rule.** A cell may go without a read route only if nothing reads it, so that whatever it is changed to, and even if it is cleared, no other cell of the committed workbook moves. "Reads" (`Readers` in `semantic.rs`) is:
+
+- every formula's static mentions on every branch: references, ranges, whole columns and rows, cross-sheet references and names, with names expanded. This is the M3 static audit (`lineage::static_mentions`), unchanged;
+- for a formula that can read beyond its own syntax (`INDIRECT`, `OFFSET`, a range with a computed endpoint), the cells the M3 lineage graph says it reads or may read in the committed state; a reference with no enumerable destination, or a graph that cannot be built, reads every cell;
+- a formula whose spilled values are read is read itself;
+- every cell of a sheet that holds a `#SPILL!` formula: clearing a cell in its way would unblock it.
+
+A blanket "a workbook with `INDIRECT` or `OFFSET` exempts nothing" was not possible: all ten locked fixtures use both and their lone sheet titles are compared exactly. The catalogue describes the committed state, so the current destination is the right question, and a describe after an edit that redirects a reference routes the new destination.
+
+**The shapes shrink to what the locked catalogues pin.** A cell nothing reads still needs a route unless it is (1) literal text that is the only authored cell of its group of touching cells (the fixtures' sheet titles), (2) a formula that is the only authored cell of its group, with the values it spills (`red_spill_diff`), or (3) caption text with no occupied cell directly left or right of it, in all-caption rows directly above a table's field row, each sparser than the next (`multirow_header`, `side_by_side`). Narrower than round five: an unlabelled literal number, date or boolean is always routed, a formula beside other authored cells is always routed (a total under bare numbers joins their `t`), and a label beside its value above a table is a labelled line, not a caption. `Status | HOLD` is now `p` `["Status",1,1,2]` over one table `[1,2,1,3,["Order ID","Units","To ship"]]`, the same reading the sheet gets with a blank row between them. A read title is a one-cell `t` under its own text.
+
+**By construction.** The last pass still computes fields as *authored cells minus exemptions* and routes every unrouted field, so the layout rules can only add routes. The exemption is one predicate, `shape && unread`, and nothing else removes a cell.
+
+**The oracle no longer shares the exemption** (`coverage.rs`). For every cell without a route the checker requires one of those shapes, and then proves it inert twice without asking the engine what it exempted or using its formula graph: it lexes the authored formula text and schema names itself, and it overwrites the cell with a number, with text, and clears it on a fresh workbook, where no other cell may move. The generator adds titles, side-by-side titles, status lines, stacked captions, notes, lone values and text-free groups, and formulas that read them directly, in a branch never taken, in a range, through single-cell, rectangle and computed names, across sheets, through `INDIRECT`, `OFFSET`, `INDEX` and `LET`, and through a spilled value. A run fails if it stops exercising exemptions (fewer than one inert cell or one read decoration per twenty cases).
+
+| Engine | Checker result, 20,036 cases |
+| --- | --- |
+| round five (`54f96a6`) | 15,861 fail. In 6,493 a formula reads a cell in an exempt shape with no route (7,709 cells: 6,158 found by the text scan, 1,551 only by the counterfactual); the rest are unlabelled values and formulas. |
+| this fix | 0 fail |
+| this fix without dynamic destinations | 1,044 fail, all by the counterfactual |
+| this fix without the blocked-spill rule | 13 fail, all by the counterfactual |
+| this fix without "a read spilled value reads its formula" | 324 fail, all by the counterfactual |
+| this fix with ranges not counted | 2,344 fail |
+| this fix with adjacent captions allowed | 2,361 fail |
+
+`M4_COVERAGE_CASES=200000 cargo test --release -p engine-core --lib` passes in about 100 s on 4 threads (200,036 cases: 514,016 inert cells accepted without a route, 64,068 read decorations required to have one). Whole-column and whole-row readers cost IronCalc about 0.2 s each to evaluate, so the random generator bounds them and fixed regressions cover `B:B` and `1:1`. Twelve round-six seeds are kept in `READ_CORPUS`. A fixed sweep (`round_six_no_reader_spelling_hides_a_live_cell`) runs 43 more reader spellings the generator does not write (lower case, quoted sheets, unions, intersections, relative names, lambdas, lookups, criteria, volatile selectors, nested dynamic references) through the counterfactual alone: none leaves a cell that moves another without a route.
+
+Budgets are unchanged: every locked and regression catalogue still matches exactly. Worst over this round's runs (full gate, `M4_DEEP=1` seed 73 and fresh 3668850477958748006, release): 90 books + declared mirrors 1,135 / 141; detection 485 / 118; round 2 357 / 106; round 3 headers 218 / 59; freight 223 / 63. A describe of a locked fixture takes 26 to 68 ms (22 to 47 ms before), including the lineage graph. Write authority is unchanged: only `p` and `n` write, `t`/`k` reject as `UndeclaredExtent`, no evaluator hooks.
+
+**Not done: zero exemptions.** Routing every authored cell would delete the shape logic from engine and checker alike. It costs 4 `t` rows and about 80 tokens per locked fixture (6 rows and 120 tokens on `three-statement`, 873 to 993), which fits, but it changes every file in `tests/m4/labels/`, the variant generator, `multirow_header` (+1 `t`), `side_by_side` (+2) and `red_spill_diff` (+2). That is a gate re-rule, not a builder change.
+
 ### Verify (4 vCPU cloud machine, rustc 1.99.0)
 
 | Run | Result | Wall |
 | --- | --- | --- |
+| `scripts/verify.sh`, round-six fix `0255a0c` (M2 seed 1861344791815281618, M4 seed 1023836161140371076) | exit 0, `Semantic gates: M3=0 M4=0` | 1,608 s |
+| `M4_SEED=73 scripts/verify.sh --m4-only`, round-six fix | exit 0, `original=0 novel-safety=0`, round 4 0/3 | 463 s |
+| `M4_DEEP=1 scripts/verify.sh --m4-only --profile release`, round-six fix, seeds 73 and 3668850477958748006 | exit 0 each, 90 books, detection 0/17, reducers 0/5 | |
 | `scripts/verify.sh`, round-five fix (M2 seed 1211015332591424912, M4 seed 4547708713572243442) | exit 0, `Semantic gates: M3=0 M4=0` | 1,732 s |
 | `scripts/verify.sh`, round-four fix (M2 seed 1913152915529256732, M4 seed 833259490396016136) | exit 0, `Semantic gates: M3=0 M4=0` | about 1,700 s |
 | `scripts/verify.sh`, round-three fix (M2/M3 seed 2344547671734033085, M4 seed 1077110365918981311) | exit 0, `Semantic gates: M3=0 M4=0` | 1,142 s |
