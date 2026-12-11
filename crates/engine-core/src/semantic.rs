@@ -445,8 +445,10 @@ impl Readers {
     /// spells on any branch, names expanded, as the M3 integrity audit
     /// reads them), plus, for a formula that can read beyond its own syntax
     /// (`INDIRECT`, `OFFSET`, a computed range endpoint), the cells the M3
-    /// lineage graph says it reads or may read in the committed state. A
-    /// formula whose spilled values are read is read itself.
+    /// lineage graph says it reads or may read in the committed state. The
+    /// mentions include the implicit extent of a criteria range read in the
+    /// shape of the range its function walks (`SUMIFS(A1:A2,D1,"x")` reads
+    /// D2). A formula whose spilled values are read is read itself.
     fn new(book: &Workbook) -> Self {
         let mut out = Readers::default();
         let mut dynamic = Vec::new();
@@ -461,6 +463,7 @@ impl Readers {
             if mentions.dynamic {
                 dynamic.push(key);
             }
+            out.anywhere |= mentions.unbounded;
             if book.cell_value(key.0, key.1, key.2) == Ok(CellValue::Error("#SPILL!".into())) {
                 out.blocked.insert(key.0);
             }

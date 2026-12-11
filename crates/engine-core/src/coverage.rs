@@ -5,7 +5,8 @@
 //! then titles, notes, captions and status lines above tables, groups with
 //! no text, and formulas that read those cells every way a formula can:
 //! directly, in a branch never taken, in a range, a whole column or row,
-//! through a schema name, across sheets, and through INDIRECT and OFFSET.
+//! through a schema name, across sheets, through INDIRECT and OFFSET, and
+//! through criteria functions over ranges of different shapes.
 //! It describes the book through the public API and checks the catalogue
 //! with a route checker that shares none of the engine's reasoning.
 //!
@@ -23,8 +24,12 @@
 //! exempted or uses its formula graph. First the checker scans the authored
 //! formula text and the schema names itself: a cell inside any reference,
 //! range or name a formula spells is read. Then it runs the counterfactual
-//! on a fresh workbook: it overwrites the cell with a number, with text,
-//! and clears it, and no other cell may move. A cell that anything reads
+//! on a fresh workbook: it overwrites the cell with every literal and
+//! criterion operand of the case's formulas (a criterion answers only to
+//! its own value), with a number, with text, and clears it, and no other
+//! cell may move. The counterfactual knows nothing of how a function reads
+//! its ranges, so it also finds reads outside the formula text, such as a
+//! criteria range read in the shape of the range its function walks. A cell that anything reads
 //! therefore needs a route whatever its shape, so an exemption can no longer
 //! hide a live input.
 //!
@@ -80,6 +85,14 @@ const READ_CORPUS: &[u64] = &[
     953604618831271506,
     17909439574738852134,
     4686776384682728581,
+    // Round seven (`3592d14`): 2,005 of 20,036 cases had a cell that a
+    // criteria function reads in the walked range's shape and that had no
+    // route, every one found only by a probe taken from the criterion.
+    13917105671847110609,
+    6094235306669788960,
+    17085912917153415332,
+    2702474950017950630,
+    6398282073572291538,
 ];
 
 const DEFAULT_CASES: u64 = 3000;
@@ -490,7 +503,174 @@ fn generate_read(seed: u64) -> Case {
         };
         case.cells.insert(host, input);
     }
+    // Criteria functions over ranges of different shapes. IronCalc walks
+    // one range and reads the others at the same offsets from their own top
+    // left corners, so a criteria range smaller than the walked one reads
+    // cells its text does not span: here, the decoration.
+    for i in 0..rng.range(0, 2) {
+        let (ts, tr, tc) = if !targets.is_empty() && rng.chance(80) {
+            targets[rng.below(targets.len() as u64) as usize]
+        } else if !case.cells.is_empty() {
+            *case
+                .cells
+                .keys()
+                .nth(rng.below(case.cells.len() as u64) as usize)
+                .unwrap()
+        } else {
+            continue;
+        };
+        let (h, w) = [(2, 1), (3, 1), (4, 1), (1, 2), (1, 3), (2, 2)][rng.below(6) as usize];
+        // The decoration's offset in the walked shape, not its first cell.
+        let (dr, dc) = loop {
+            let at = (rng.range(0, h - 1), rng.range(0, w - 1));
+            if at != (0, 0) {
+                break at;
+            }
+        };
+        let (ar, ac) = (tr - dr, tc - dc);
+        if ar < 1 || ac < 1 {
+            continue;
+        }
+        // The walked range: numbers wherever its cells are free.
+        let ws = if rng.chance(70) {
+            ts
+        } else {
+            sheet(&mut rng, &case)
+        };
+        let (wr, wc) = (rng.range(1, 28), rng.range(1, 10));
+        let walked: Vec<Addr> = (0..h)
+            .flat_map(|r| (0..w).map(move |c| (ws, wr + r, wc + c)))
+            .collect();
+        let host = (0..8)
+            .map(|_| (ts, rng.range(1, 32), rng.range(1, 12)))
+            .find(|at| !case.cells.contains_key(at) && *at != (ts, ar, ac) && !walked.contains(at));
+        let Some(host) = host else { continue };
+        if walked.contains(&(ts, tr, tc)) || walked.contains(&(ts, ar, ac)) {
+            continue;
+        }
+        for at in &walked {
+            let n = rng.range(1, 9).to_string();
+            case.cells.entry(*at).or_insert(n);
+        }
+        let name = |id: u32| case.sheets.iter().find(|x| x.0 == id).unwrap().1.clone();
+        let q = |id: u32| {
+            if id == host.0 {
+                String::new()
+            } else {
+                format!("{}!", name(id))
+            }
+        };
+        let (tab, on_walked, on_target) = (name(ts), q(ws), q(ts));
+        let sum = format!(
+            "{on_walked}{}{wr}:{}{}",
+            letters(wc),
+            letters(wc + w - 1),
+            wr + h - 1
+        );
+        let anchor = format!("{}{ar}", letters(ac));
+        let range = match rng.below(4) {
+            0 => {
+                case.names
+                    .push((format!("Crit{i}"), format!("{tab}!${}${ar}", letters(ac))));
+                format!("Crit{i}")
+            }
+            1 => format!("{on_target}{anchor}:{anchor}"),
+            _ => format!("{on_target}{anchor}"),
+        };
+        let test = rng.pick(&[
+            "\"SHIP\"", "\">5\"", "\"<>\"", "\"HOLD\"", "7", "\"S*\"", "\"<>x\"",
+        ]);
+        let input = match rng.below(8) {
+            0 => format!("=SUMIFS({sum},{range},{test})"),
+            1 => format!("=COUNTIFS({sum},\"<>~none~\",{range},{test})"),
+            2 => format!("=SUMIF({range},{test},{sum})"),
+            3 => format!("=AVERAGEIF({range},{test},{sum})"),
+            4 => format!("=AVERAGEIFS({sum},{range},{test})"),
+            5 => format!("=MAXIFS({sum},{range},{test})"),
+            6 => format!("=MINIFS({sum},{range},{test})"),
+            _ => format!("=SUMIFS({sum},{sum},\"<>~none~\",{range},{test})"),
+        };
+        case.cells.insert(host, input);
+    }
     case
+}
+
+/// Values worth writing into a cell to see whether a formula reads it: a
+/// number, a text and (last) nothing, and before those the literals of the
+/// case's own formulas and names and the authored values of the single
+/// cells they spell, where a criterion may be kept. A criterion or
+/// comparison only answers to its own value (`"SHIP"`, the 5 of `">5"`, with
+/// its neighbours), so arbitrary probes alone would call a cell it tests
+/// inert.
+fn probes(case: &Case) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |text: String| {
+        if !text.is_empty() && !out.contains(&text) && out.len() < 32 {
+            out.push(text);
+        }
+    };
+    let number = |text: &str, push: &mut dyn FnMut(String)| {
+        if let Ok(n) = text.parse::<f64>() {
+            if n.is_finite() && n.abs() < 1e12 {
+                push(format!("{}", n + 1.0));
+                push(format!("{}", n - 1.0));
+            }
+        }
+    };
+    let formulas = case
+        .cells
+        .values()
+        .filter(|input| input.starts_with('='))
+        .chain(case.names.iter().map(|(_, expression)| expression));
+    for text in formulas {
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let start = i;
+            if chars[i] == '"' {
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    i += 1;
+                }
+                let literal: String = chars[start + 1..i.min(chars.len())].iter().collect();
+                i += 1;
+                // A criterion: its operator, then its operand, then the
+                // operand without wildcards.
+                let operand = literal.trim_start_matches(['<', '>', '=']);
+                let plain: String = operand.chars().filter(|c| !"*?~".contains(*c)).collect();
+                push(literal.clone());
+                push(operand.to_string());
+                push(plain.clone());
+                number(&plain, &mut push);
+            } else if chars[i].is_ascii_alphanumeric() || chars[i] == '.' {
+                while i < chars.len()
+                    && (chars[i].is_ascii_alphanumeric() || "._$!:".contains(chars[i]))
+                {
+                    i += 1;
+                }
+                let word: String = chars[start..i].iter().collect();
+                if word.parse::<f64>().is_ok() {
+                    push(word.clone());
+                    number(&word, &mut push);
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+    for &(s, r1, c1, r2, c2) in &Spelled::scan(case).rects {
+        let held = case.cells.get(&(s, r1, c1)).filter(|x| !x.starts_with('='));
+        if let (true, Some(input)) = ((r1, c1) == (r2, c2), held) {
+            push(input.clone());
+        }
+    }
+    for fixed in ["987654.25", "~probe~", "TRUE"] {
+        if !out.iter().any(|x| x == fixed) {
+            out.push(fixed.into());
+        }
+    }
+    out.push(String::new());
+    out
 }
 
 /// The checker's own reading of formula text: the rectangles
@@ -637,8 +817,9 @@ fn values(book: &Workbook) -> BTreeMap<Addr, CellValue> {
 }
 
 /// The counterfactual: the first other cell that moves when `at` is
-/// overwritten with a number, with text, or cleared, on a fresh workbook.
-/// The values a formula at `at` spills are its own, not another cell's.
+/// overwritten with each of [`probes`], ending with a clear, on a fresh
+/// workbook. The values a formula at `at` spills are its own, not another
+/// cell's.
 fn moves(case: &Case, at: Addr) -> Option<String> {
     let mut book = load(case).ok()?;
     let before = values(&book);
@@ -655,12 +836,12 @@ fn moves(case: &Case, at: Addr) -> Option<String> {
         })
         .copied()
         .collect();
-    for input in ["987654.25", "~probe~", ""] {
+    for input in probes(case) {
         let op = Edit::Set {
             sheet_id: at.0,
             row: at.1,
             col: at.2,
-            input: input.into(),
+            input: input.clone(),
         };
         if let Err(e) = book.apply_batch(vec![op], 1_700_000_000_000, 7) {
             return Some(format!("the edit {input:?} was rejected: {e}"));
@@ -764,6 +945,10 @@ struct Tally {
     /// Routed cells in an exempt shape that a formula spells: without the
     /// read they would have needed no route.
     read: u64,
+    /// Routed cells in an exempt shape that no formula spells and that the
+    /// counterfactual finds live: reads beyond the formula text, through a
+    /// dynamic reference, a spill, or a criteria range's implicit extent.
+    unspelled: u64,
 }
 
 /// Every violation of the invariant in one case, as readable lines.
@@ -849,6 +1034,9 @@ fn check(case: &Case, tally: &mut Tally) -> Vec<String> {
                 let place = format!("{input:?} at sheet {sheet_id} {}{r}", letters(c));
                 if routed {
                     tally.read += u64::from(shape && read);
+                    if shape && !read && moves(case, (sheet_id, r, c)).is_some() {
+                        tally.unspelled += 1;
+                    }
                 } else if !shape {
                     problems.push(format!("no read route for {place}"));
                 } else if read {
@@ -973,6 +1161,7 @@ fn every_authored_field_has_a_read_route() {
     for (part, failed) in results {
         tally.exempt += part.exempt;
         tally.read += part.read;
+        tally.unspelled += part.unspelled;
         failures.extend(failed);
     }
     assert!(
@@ -983,16 +1172,23 @@ fn every_authored_field_has_a_read_route() {
         failures[..failures.len().min(8)].join("\n")
     );
     eprintln!(
-        "{} cases: {} inert cells without a route, {} read decorations with one",
+        "{} cases: {} inert cells without a route, {} read decorations with one, {} more live \
+         beyond the formula text",
         books.len(),
         tally.exempt,
-        tally.read
+        tally.read,
+        tally.unspelled
     );
     assert!(
-        cases < 1000 || (tally.exempt > cases / 20 && tally.read > cases / 20),
-        "the generator no longer exercises exemptions: {} exempt, {} read in {cases} cases",
+        cases < 1000
+            || (tally.exempt > cases / 20
+                && tally.read > cases / 20
+                && tally.unspelled > cases / 100),
+        "the generator no longer exercises exemptions: {} exempt, {} read, {} unspelled in \
+         {cases} cases",
         tally.exempt,
-        tally.read
+        tally.read,
+        tally.unspelled
     );
 }
 
@@ -1307,4 +1503,277 @@ fn round_six_no_reader_spelling_hides_a_live_cell() {
     };
     assert_eq!(live(&indirect, (5, 1, 2)), None);
     assert!(moves(&indirect, (5, 1, 2)).is_some());
+}
+
+/// Round seven: `=SUMIFS(A1:A2,D1,"SHIP")` walks A1:A2 and reads D1 and D2.
+/// Only the criterion's own value shows it: D2 = `SHIP` moves the sum.
+#[test]
+fn round_seven_a_criteria_range_is_read_in_the_walked_shape() {
+    let case = book(
+        &[
+            (1, 2, 1, "7"),
+            (1, 2, 4, "HOLD"),
+            (1, 5, 7, "=SUMIFS(A1:A2,D1,\"SHIP\")"),
+        ],
+        &[],
+    );
+    assert_eq!(
+        digest(&case)["t"],
+        serde_json::json!([[1, 2, 1, 2, ["7"]], [1, 2, 4, 2, ["HOLD"]]])
+    );
+    assert!(moves(&case, (1, 2, 4)).is_some_and(|m| m.contains("\"SHIP\"")));
+    assert_eq!(check(&case, &mut Tally::default()), Vec::<String>::new());
+    // Without the formula the same cell is a note.
+    let quiet = book(&[(1, 2, 1, "7"), (1, 2, 4, "HOLD")], &[]);
+    assert_eq!(
+        digest(&quiet)["t"],
+        serde_json::json!([[1, 2, 1, 2, ["7"]]])
+    );
+    assert_eq!(check(&quiet, &mut Tally::default()), Vec::<String>::new());
+}
+
+/// Every criteria function, in each argument layout and both directions,
+/// routes the note that only its implicit extent reaches; the layouts that
+/// walk the authored range itself leave it alone.
+#[test]
+fn round_seven_every_criteria_function_reads_its_implicit_extent() {
+    // Down: A1:A4 walked, C1 or C1:C2 followed, the note at C4.
+    // Across: A8:D8 walked, A10 followed, the note at D10.
+    let cells = |formula: &'static str| {
+        book(
+            &[
+                (1, 1, 1, "1"),
+                (1, 2, 1, "2"),
+                (1, 3, 1, "3"),
+                (1, 4, 1, "4"),
+                (1, 1, 3, "x"),
+                (1, 4, 3, "note"),
+                (1, 8, 1, "1"),
+                (1, 8, 2, "2"),
+                (1, 8, 3, "3"),
+                (1, 8, 4, "4"),
+                (1, 10, 4, "note"),
+                (7, 3, 3, "note"),
+                (1, 14, 7, formula),
+            ],
+            &[("Walked", "Sheet1!$A$1:$A$4"), ("Follows", "Sheet1!$C$1")],
+        )
+    };
+    let routed = |case: &Case, at: Addr| in_table(digest(case)["t"].as_array().unwrap(), case, at);
+    let (down, across, other) = ((1, 4, 3), (1, 10, 4), (7, 3, 3));
+    for (formula, reached) in [
+        ("=SUMIFS(A1:A4,C1,\"SHIP\")", Some(down)),
+        ("=SUMIFS(A1:A4,C1:C2,\"SHIP\")", Some(down)),
+        ("=SUMIFS(A1:A4,A1:A4,\">0\",C1,\"SHIP\")", Some(down)),
+        ("=AVERAGEIFS(A1:A4,C1,\"SHIP\")", Some(down)),
+        ("=MINIFS(A1:A4,C1,\"SHIP\")", Some(down)),
+        ("=MAXIFS(A1:A4,C1,\"SHIP\")", Some(down)),
+        ("=COUNTIFS(A1:A4,\">0\",C1,\"SHIP\")", Some(down)),
+        ("=SUMIF(C1,\"SHIP\",A1:A4)", Some(down)),
+        ("=AVERAGEIF(C1,\"SHIP\",A1:A4)", Some(down)),
+        ("=SUMIFS(Walked,Follows,\"SHIP\")", Some(down)),
+        ("=SUMIFS(IF(1=1,A1:A4,A1),C1,\"SHIP\")", Some(down)),
+        ("=SUMIFS(OFFSET(A1,0,0,4,1),C1,\"SHIP\")", Some(down)),
+        ("=SUMIFS(A1:A4,INDIRECT(\"C1\"),\"SHIP\")", Some(down)),
+        ("=SUMIFS(A8:D8,A10,\"SHIP\")", Some(across)),
+        ("=COUNTIFS(A8:D8,\">0\",A10,\"SHIP\")", Some(across)),
+        ("=SUMIF(A10,\"SHIP\",A8:D8)", Some(across)),
+        ("=SUMIFS(A1:A4,S7!C1:C1,\"SHIP\")", Some(other)),
+        ("=SUMIFS(A:A,C1,\"SHIP\")", Some(down)),
+        // The authored range is the walked one: nothing beyond it is read.
+        ("=COUNTIF(C1,\"SHIP\")", None),
+        ("=SUMIF(C1,\"SHIP\")", None),
+        ("=AVERAGEIF(C1,\">0\")", None),
+        ("=COUNTIFS(C1,\"x\",A1:A4,\">0\")", None),
+        ("=SUMIFS(C1,A1:A4,\">0\")", None),
+        ("=SUMIF(A1:A4,\">0\",C1)", None),
+    ] {
+        let case = cells(formula);
+        for note in [down, across, other] {
+            assert_eq!(
+                routed(&case, note),
+                reached == Some(note),
+                "{formula}: the note at {note:?}"
+            );
+        }
+        assert_eq!(
+            check(&case, &mut Tally::default()),
+            Vec::<String>::new(),
+            "{formula}"
+        );
+    }
+}
+
+/// A criterion kept in a cell is found by its value, and a criteria function
+/// inside a named function, whose ranges are parameters, by treating what
+/// it reads as unbounded.
+#[test]
+fn round_seven_criteria_in_cells_and_named_functions() {
+    let routed = |case: &Case, at: Addr| in_table(digest(case)["t"].as_array().unwrap(), case, at);
+    let cells = |formula: &'static str| {
+        [
+            (1, 1, 5, "1"),
+            (1, 2, 5, "2"),
+            (1, 3, 5, "3"),
+            (1, 4, 5, "4"),
+            (1, 4, 2, "note"),
+            (1, 1, 8, "SHIP"),
+            (1, 9, 9, formula),
+        ]
+    };
+    for (formula, names) in [
+        ("=SUMIFS(E1:E4,B1,H1)", vec![]),
+        (
+            "=G(E1:E4,B1)",
+            vec![("G", "LAMBDA(a,b,SUMIFS(a,b,\"SHIP\"))")],
+        ),
+        ("=F(\"B4\")", vec![("F", "LAMBDA(x,INDIRECT(x))")]),
+        ("=F(B3)", vec![("F", "LAMBDA(x,OFFSET(x,1,0))")]),
+        ("=LAMBDA(a,b,SUMIFS(a,b,\"SHIP\"))(E1:E4,B1)", vec![]),
+        ("=LET(a,E1:E4,b,B1,SUMIFS(a,b,\"SHIP\"))", vec![]),
+        ("=SUMIFS(INDEX(E1:E4,0,1),B1,\"SHIP\")", vec![]),
+        ("=SUMIFS(E1:E4,CHOOSE(1,B1,C1),\"SHIP\")", vec![]),
+        (
+            "=SUMIFS(E1:E4,Nm,\"SHIP\")",
+            vec![("Nm", "OFFSET(Sheet1!$B$1,0,0)")],
+        ),
+    ] {
+        let case = book(&cells(formula), &names);
+        assert!(moves(&case, (1, 4, 2)).is_some(), "{formula}: not live");
+        assert!(routed(&case, (1, 4, 2)), "{formula}: no route");
+        assert_eq!(
+            check(&case, &mut Tally::default()),
+            Vec::<String>::new(),
+            "{formula}"
+        );
+    }
+}
+
+/// A black-box sweep for reshaping this engine does not model: functions
+/// of two or more ranges, called with ranges of different sizes, next to a
+/// note that only an implicit extent could reach. The checker knows nothing
+/// of implicit extents; it writes the probes into every unrouted cell.
+#[test]
+fn round_seven_no_function_reads_an_unrouted_implicit_extent() {
+    let pairs = [
+        // (long, short, the notes an extent of the short one would reach)
+        ("A1:A4", "C1:C2", "down"),
+        ("A8:D8", "A10:B10", "across"),
+    ];
+    let templates = [
+        "=SUMIFS({L},{S},\">0\")",
+        "=SUMIFS({S},{L},\">0\")",
+        "=COUNTIFS({L},\">0\",{S},\">0\")",
+        "=COUNTIFS({S},\">0\",{L},\">0\")",
+        "=SUMIF({S},\">0\",{L})",
+        "=SUMIF({L},\">0\",{S})",
+        "=AVERAGEIF({S},\">0\",{L})",
+        "=AVERAGEIF({L},\">0\",{S})",
+        "=AVERAGEIFS({L},{S},\">0\")",
+        "=MAXIFS({L},{S},\">0\")",
+        "=MINIFS({L},{S},\">0\")",
+        "=SUMPRODUCT({L},{S})",
+        "=SUMPRODUCT({S},{L})",
+        "=SUMX2MY2({L},{S})",
+        "=SUMX2PY2({S},{L})",
+        "=SUMXMY2({L},{S})",
+        "=XLOOKUP(4,{L},{S})",
+        "=XLOOKUP(6,{S},{L})",
+        "=XLOOKUP(4,{L},{S},0,-1,2)",
+        "=LOOKUP(4,{L},{S})",
+        "=LOOKUP(6,{S},{L})",
+        "=INDEX({S},4,1)",
+        "=INDEX({S},1,4)",
+        "=INDEX(({S},{L}),4,1,1)",
+        "=MATCH(4,{L},0)+MATCH(6,{S},0)",
+        "=XMATCH(4,{L})",
+        "=VLOOKUP(5,{S},4,FALSE)",
+        "=HLOOKUP(5,{S},4,FALSE)",
+        "=CORREL({L},{S})",
+        "=COVARIANCE.P({L},{S})",
+        "=COVARIANCE.S({S},{L})",
+        "=PEARSON({L},{S})",
+        "=RSQ({L},{S})",
+        "=SLOPE({L},{S})",
+        "=INTERCEPT({S},{L})",
+        "=FORECAST(1,{L},{S})",
+        "=STEYX({L},{S})",
+        "=T.TEST({L},{S},2,1)",
+        "=F.TEST({L},{S})",
+        "=CHISQ.TEST({L},{S})",
+        "=XNPV(0.1,{L},{S})",
+        "=XIRR({L},{S})",
+        "=NPV(0.1,{S},{L})",
+        "=MIRR({L},0.1,0.1)+SUM({S})",
+        "=SUM(FILTER({L},{S}>0))",
+        "=SUM(SORTBY({L},{S}))",
+        "=SUM({L}*{S})",
+        "=SUM({L}+{S})",
+        "=SUM(IF({S}>0,{L},0))",
+        "=SUM(MMULT({L},{S}))",
+        "=SUM(TAKE({S},4))",
+        "=SUM(DROP({S},-4))",
+        "=SUM(CHOOSEROWS({S},1,2))",
+        "=SUM(EXPAND({S},4,4,0))",
+        "=SUM(HSTACK({L},{S}))",
+        "=SUM(VSTACK({L},{S}))",
+        "=SUM(TRANSPOSE({S}))",
+        "=NETWORKDAYS(1,30,{S})",
+        "=WORKDAY(1,5,{S})",
+        "=PERCENTRANK.INC({S},5)",
+        "=RANK(5,{S})",
+        "=SUM(FREQUENCY({L},{S}))",
+        "=SUBTOTAL(9,{L},{S})",
+        "=AGGREGATE(9,0,{L},{S})",
+        "=DSUM({L},1,{S})",
+        "=DCOUNT({S},1,{L})",
+        "=SUM({S}#)",
+        "=SUM({S} {L})",
+        "=SUM(({S},{L}))",
+        "=TEXTJOIN(\",\",TRUE,{S})",
+        "=CONCAT({S},{L})",
+        "=AND({S},{L})",
+        "=COUNTA({S})+COUNTBLANK({L})",
+    ];
+    let mut evaluated = 0;
+    for (long, short, direction) in pairs {
+        for template in templates {
+            let formula = template.replace("{L}", long).replace("{S}", short);
+            let case = book(
+                &[
+                    (1, 1, 1, "1"),
+                    (1, 2, 1, "2"),
+                    (1, 3, 1, "3"),
+                    (1, 4, 1, "4"),
+                    (1, 1, 3, "5"),
+                    (1, 2, 3, "6"),
+                    (1, 4, 3, "note"),
+                    (1, 6, 3, "note"),
+                    (1, 1, 6, "note"),
+                    (1, 8, 1, "1"),
+                    (1, 8, 2, "2"),
+                    (1, 8, 3, "3"),
+                    (1, 8, 4, "4"),
+                    (1, 10, 1, "5"),
+                    (1, 10, 2, "6"),
+                    (1, 10, 4, "note"),
+                    (1, 10, 6, "note"),
+                    (1, 12, 1, "note"),
+                    (1, 16, 8, &formula),
+                ],
+                &[],
+            );
+            let value = load(&case).unwrap().cell_value(0, 16, 8);
+            evaluated += usize::from(!matches!(value, Ok(CellValue::Error(_)) | Err(_)));
+            assert_eq!(
+                check(&case, &mut Tally::default()),
+                Vec::<String>::new(),
+                "{formula} ({direction}) = {value:?}"
+            );
+        }
+    }
+    assert!(
+        evaluated > 60,
+        "only {evaluated} of the calls returned a value"
+    );
 }
