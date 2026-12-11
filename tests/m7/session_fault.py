@@ -4,7 +4,9 @@ workerd runs with a soft RLIMIT_FSIZE at the current size of its largest state
 file (SIGXFSZ ignored), so the next SQLite write fails with EFBIG. A keyed write
 may then fail. Afterwards the limit is lifted and the client retries the same key.
 Data: exactly one delta and receipt per key. Trace: a logged JournalAppend/Ack
-must be durable, i.e. the run must conform to the spec.
+must be durable, i.e. the run must conform to the spec. The model allows one
+timeout/retry per run, used here by key 3, so the trace ends after that retry;
+key 1's receipt is checked afterwards, outside the conformed trace.
 """
 
 import json
@@ -94,7 +96,7 @@ def main(checker):
                 observe("Send", 3)
                 status, body = post(url, keyed(3, 3, 8))
                 result_bytes(body)
-                observe("Send", 1)
+                cut = os.fstat(log.fileno()).st_size
                 status, body = post(url, keyed(4, 1, 2))
                 require(result_bytes(body) == first, "key 1 changed after the fault")
             finally:
@@ -105,6 +107,11 @@ def main(checker):
             receipts = dict(db.execute("SELECT request_id, tx FROM receipts"))
         require([d["tx_id"] for d in deltas] == [1, 2, 3] and receipts == {1: 2, 3: 3},
                 f"data after fault: journal {[d['tx_id'] for d in deltas]}, receipts {receipts}")
+        raw = path.read_bytes()
+        probe = [decode(line[3:]) for line in raw[cut:].splitlines() if line.startswith(b"M7 ")]
+        require(probe == [event("Reuse", 1, 2), event("Ack", 1, 2)],
+                f"key 1 receipt probe after the trace: {probe}")
+        path.write_bytes(raw[:cut])
         events = extract(path, marks)
         actions = [(e["action"], e["state"]["rid"], e["state"]["tx"]) for e in events]
         print(f"write fault trace: {actions}")
