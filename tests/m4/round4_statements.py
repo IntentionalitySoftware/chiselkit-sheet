@@ -64,6 +64,24 @@ def repeated(exe, oracle, rng, qualified):
                       f"wrong diff for {key!r}")
 
 
+def dispatch_status(exe, oracle, _rng):
+    book = {"sheets": [[1, "Sheet1"]], "names": [],
+            "cells": [[1, 1, 1, "Status"], [1, 1, 2, "HOLD"],
+                      [1, 2, 1, "Order ID"], [1, 2, 2, "Units"], [1, 2, 3, "To ship"],
+                      [1, 3, 1, "BK-017"], [1, 3, 2, "4"], [1, 3, 3, '=IF(B1="HOLD",0,B3)']]}
+    before, after = snapshots(oracle, book, [[[1, 1, 2, "OPEN"]]])
+    check(after["moved"] == [[1, 3, 3, ["number", "0000000000000000"],
+                              ["number", "4010000000000000"]]], "status must control shipment")
+    with session(exe) as ask:
+        check(ask(book) == {"state": before["state"]}, "dispatch load parity")
+        digest = catalogue(ask)
+        scalar = any(entry[1:] == [1, 1, 2] for kind in ("p", "k") for entry in digest[kind])
+        table = any(s == 1 and h == 1 and 0 <= 2-left < len(heads)
+                    and heads[2-left] == "HOLD" and heads.count("HOLD") == 1
+                    for s, h, left, _, heads in digest["t"])
+        check(scalar or table, f"dispatch status B1 drives C3 but has no read route: {digest}")
+
+
 def statement(exe, oracle, rng, copies, text):
     row, col = rng.randint(1, 9), rng.randint(1, 7)
     heading = "=2026+1"
@@ -111,7 +129,8 @@ def main():
     cases = [("inventory", inventory, ()), ("text-sku", inventory, ("SKU", "BK-017")),
              ("repeated", repeated, (False,)),
              ("authored-suffix", repeated, (True,)), ("cash", statement, (1, False)),
-             ("status", statement, (1, True)), ("ledger", statement, (9, False))]
+             ("status", statement, (1, True)), ("ledger", statement, (9, False)),
+             ("dispatch-status", dispatch_status, ())]
     for family, test, params in cases:
         try:
             test(exe, oracle, random.Random(f"{family}/{args.seed}"), *params)
