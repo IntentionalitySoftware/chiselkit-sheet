@@ -103,7 +103,7 @@ export class FacadeObject extends DurableObject<Env> {
     if (this.env.HOST?.m7_trace) console.log("M7 " + JSON.stringify({ action, state: { rid, tx } }));
   }
 
-  private open(): Facade {
+  private async open(): Promise<Facade> {
     if (this.facade) return this.facade;
     ensureWasm();
     const rows = this.sql.exec<{ seq: number; delta: string }>("SELECT seq, delta FROM journal ORDER BY seq").toArray();
@@ -120,7 +120,7 @@ export class FacadeObject extends DurableObject<Env> {
     }
     this.persisted = rows.length;
     try {
-      this.commit(facade, true);
+      await this.commit(facade, true);
     } catch (error) {
       facade.free();
       throw error;
@@ -131,7 +131,7 @@ export class FacadeObject extends DurableObject<Env> {
   }
 
   /** Appends the new journal rows and the commitment in one SQLite transaction. */
-  private commit(facade: Facade, always: boolean, key?: number, receipt?: Receipt) {
+  private async commit(facade: Facade, always: boolean, key?: number, receipt?: Receipt) {
     const fresh = facade.journalSince(this.persisted);
     const tx = this.persisted + fresh.length;
     if (receipt && fresh.length !== 1) throw new Error("receipt without one new journal row");
@@ -146,6 +146,7 @@ export class FacadeObject extends DurableObject<Env> {
         this.sql.exec("INSERT INTO state_commitment(digest) VALUES (?)", facade.stateDigest());
       }
     });
+    await this.ctx.storage.sync();
     this.persisted = tx;
     if (receipt) this.trace("JournalAppend", receipt.rid, tx);
   }
@@ -163,7 +164,11 @@ export class FacadeObject extends DurableObject<Env> {
       return httpError(400, "Bad Request: Unsupported protocol version " + version);
     }
     const message = await body(request);
-    const facade = this.open();
+    return this.ctx.blockConcurrencyWhile(() => this.serve(message));
+  }
+
+  private async serve(message: Uint8Array): Promise<Response> {
+    const facade = await this.open();
     let edit: ReturnType<typeof inputs> | undefined;
     const editInputs = () => edit ??= inputs(this.env.HOST?.edit);
     let key: number | undefined;
@@ -187,16 +192,17 @@ export class FacadeObject extends DurableObject<Env> {
         },
         applied: (rid: number, result: string) => { receipt = { rid, result }; },
       });
-      this.commit(facade, false, key, receipt);
+      await this.commit(facade, false, key, receipt);
     } catch (error) {
       this.facade = undefined;
       facade.free();
       throw error;
     }
+    if (reply === "") return new Response(null, { status: 202 });
+    const response = new Response(reply, { status: 200, headers: { "content-type": "application/json" } });
     if (receipt) this.trace("Ack", receipt.rid, this.persisted);
     else if (ack) this.trace("Ack", ack.rid, ack.tx);
-    if (reply === "") return new Response(null, { status: 202 });
-    return new Response(reply, { status: 200, headers: { "content-type": "application/json" } });
+    return response;
   }
 }
 
