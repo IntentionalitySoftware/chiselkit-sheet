@@ -3,7 +3,7 @@ import importlib.util
 from pathlib import Path
 import unittest
 
-from tiers import compare, scenario
+from tiers import compare, scenario, schema_admission
 
 
 spec = importlib.util.spec_from_file_location(
@@ -13,6 +13,13 @@ spec.loader.exec_module(lock)
 
 
 class RefereeControls(unittest.TestCase):
+    def test_named_finance_requires_tier_two_not_full(self):
+        value = {"sheet_id": 1, "row": 2, "col": 1, "value": ["number", "4020000000000000"]}
+        oracle = lambda q: {"sheets": [[1, "Sheet1"]], "cells": [value]}
+        wrong = lambda q: {"schema_error": "CapabilityNotInstalled { required_tier: tier3_full }"}
+        with self.assertRaisesRegex(AssertionError, "tier3_full"):
+            schema_admission(oracle, [wrong], [])
+
     def test_evaluator_lock_is_positional(self):
         path = Path("functions/mod.rs")
         src = (lock.UPSTREAM / path).read_bytes()

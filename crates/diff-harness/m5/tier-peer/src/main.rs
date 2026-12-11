@@ -34,7 +34,11 @@ fn run(q: Value) -> Value {
     let mut direct = vec![];
     for b in q["batches"].as_array().unwrap() {
         if let Some(text) = b["direct"].as_str() {
-            direct.push(book.set_user_input(0, 9, 5, text));
+            let result = book.set_user_input(0, 9, 5, text);
+            if result.is_ok() {
+                book.evaluate().unwrap();
+            }
+            direct.push(result);
         } else {
             let ops: Vec<Edit> = serde_json::from_value(b["ops"].clone()).unwrap();
             match book.apply_batch(

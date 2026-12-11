@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import struct
 import subprocess
 import tempfile
 import tomllib
@@ -157,6 +158,15 @@ def code(error, tier):
         rf"\brequired_tier\s*[:=]\s*{TIERS[tier]}\b", error), (tier, error)
 
 
+def value_at(reply, row, col):
+    return next(c["value"] for c in reply["cells"]
+                if (c["sheet_id"], c["row"], c["col"]) == (1, row, col))
+
+
+def tagged(value):
+    return ["number", struct.pack(">d", value).hex()] if isinstance(value, int) else value
+
+
 def compare(q, name, required, k, oracle, peers, native):
     want = oracle(q)
     assert want["cells"] and want["sheets"] == [[1, "Sheet1"], [37, "Side"]]
@@ -224,6 +234,118 @@ def lexical(oracles, pools):
     for peer in pools[0]:
         bad = peer({"batches":[{"direct":formula}, batch([])]})
         assert "FormulaNestingExceeded" in bad["direct"][0]["Err"] and not bad["raw"]
+
+
+def admission_examples(oracles, pools):
+    # Ordered tiers are for real calls, not identifiers in strings or bindings.
+    for text, calls, result in [
+        ("=IF(FALSE,ABS(-2),NPV(0,4,5))", [0, 1, 2], 9),
+        ("=IF(FALSE,NPV(0,4,5),ABS(-2))", [0, 2, 1], 2),
+        ("=IF(TRUE,\r\n 7,\n IF(FALSE,SLN(12,0,2),PI()))", [0, 2, 3], 7),
+        ("+sLn\t(12,0,2)", [2], 6),
+        ("'=_xlfn.NPV(0,2,3)", [], ["text", "=_xlfn.NPV(0,2,3)"]),
+        ('=IF(TRUE,"a ""PI("" label",4)', [0], ["text", 'a "PI(" label']),
+        ("=LET(PI,4,PI+1)", [2], 5),
+        ("=LAMBDA(PI,PI+1)(4)", [2], 5),
+        ("=LET(f,LAMBDA(n,n+1),f(4))", [2], 5),
+        ("=_xludf.PI(4)", [], ["error", "#NAME?"]),
+        ('=IFERROR(INDIRECT("PI()"),9)', [1, 3], 9),
+        ('=INDIRECT("A"&2)', [3], 36),
+    ]:
+        q = scenario("SUM", -90, 35, 0, 7)
+        q["batches"][1]["ops"][-1]["input"] = text
+        for i, (oracle, peers) in enumerate(zip(oracles, pools)):
+            for k in range(4):
+                first = next((t for t in calls if t > k), 0)
+                want = compare(q, text, first, k, oracle, peers, i == 0)
+                assert value_at(want, 12, 5) == tagged(result), (text, want)
+
+    q = scenario("SUM", -90, 35, 0, 7)
+    q["batches"][1]["ops"][-1:] = [
+        write(12, 5, "=-ABS(-4)"), write(12, 6, "=sLn(12,0,2)"),
+        write(13, 5, '=IF(FALSE,PI(),7)'), write(13, 6, '="PI()"'),
+        write(12, 5, 11),
+    ]
+    for oracle, peers in zip(oracles, pools):
+        for k, first in enumerate([1, 2, 3, 0]):
+            want = compare(q, "ordered block paste", first, k, oracle, peers, False)
+            assert [value_at(want, r, c) for r in (12, 13) for c in (5, 6)] == [
+                tagged(11), tagged(6), tagged(7), ["text", "PI()"]]
+
+
+def schema_admission(oracle, peers, financial):
+    for names, read, calls, result in [
+        ([["Amount", "=3"], ["Payout", "=NPV(0,Amount,5)"]], "=Payout", [2], 8),
+        ([["IncByOne", "=LAMBDA(n,n+1)"]], "=IncByOne(5)", [2], 6),
+        ([["Budget", "=LET(v,4,LAMBDA(n,n+v)(1))"]], "=Budget", [2], 5),
+        ([["Label", '="RATE("']], "=Label", [], ["text", "RATE("]),
+        ([["Target", '=INDIRECT("A1")']], "=Target", [3], 6),
+        ([["Minimum", "=ABS(-5)"], ["Quoted", "=IF(FALSE,PI(),Minimum)"]],
+         "=Quoted", [1, 3], 5),
+        *[([["Trial", f"=IF(FALSE,{n.lower()}(1),19)"]], "=Trial", [2], 19)
+          for n in financial],
+    ]:
+        q = {"names": names, "batches": [batch([write(1, 1, 6), write(2, 1, read)])]}
+        want = oracle(q)
+        assert value_at(want, 2, 1) == tagged(result), (names, want)
+        for k, peer in enumerate(peers):
+            actual = peer(q)
+            missing = next((t for t in calls if t > k), None)
+            if missing is not None:
+                code(actual["schema_error"], missing)
+            else:
+                assert endpoints(actual) == want and actual == peers[3](q), (names, k, actual, want)
+
+    for depth in (64, 65):
+        q = {"names": [["Total", "=" + "(" * depth + "3" + ")" * depth]],
+             "batches": [batch([write(1, 1, "=Total+1")])]}
+        want = oracle(q)
+        assert value_at(want, 1, 1) == tagged(4)
+        for k, peer in enumerate(peers):
+            actual = peer(q)
+            if depth == 65:
+                assert "FormulaNestingExceeded" in actual["schema_error"], (k, actual)
+            else:
+                assert endpoints(actual) == want, (k, actual, want)
+
+
+def reference_nesting(oracles, pools):
+    # In @A1:(A2), only the left endpoint is intersected. Explicit grouping
+    # on each side documents the parse: SUM of the entire range is -54,
+    # whereas intersecting the completed range from E12 produces #VALUE!.
+    for formula, result, depth in [
+        ("=SUM((@A1):(A2))", -54, 4),
+        ("=SUM(@(A1:(A2)))", ["error", "#VALUE!"], 5),
+        *[("=SUM(" + left + ":" + "(" * n + "A2" + ")" * n + ")", -54, n + 2)
+          for left, n in [("A1", 62), ("@A1", 61), ("@A1", 63), ("@A1", 62)]],
+    ]:
+        q = scenario("SUM", -90, 35, 0, 7)
+        q["batches"][1]["ops"][-1]["input"] = formula
+        for i, (oracle, peers) in enumerate(zip(oracles, pools)):
+            want = oracle(q)
+            assert value_at(want, 12, 5) == tagged(result), (formula, want)
+            direct_setup = q["batches"][0]
+            if i == 0:
+                entered = oracle({"batches": [direct_setup, batch([write(9, 5, formula)])]})
+            for k, peer in enumerate(peers):
+                reply = peer(q)
+                outcome = reply["diffs"][1]
+                if i == 0:
+                    direct = peer({"batches": [direct_setup, {"direct": formula}]})
+                if depth <= 64:
+                    assert "Ok" in outcome, ("valid reference formula", depth, TIERS[k], outcome)
+                    assert endpoints(reply) == want and reply == peers[3](q), (formula, k, reply)
+                    if i == 0:
+                        assert direct["direct"] == [{"Ok": None}] and endpoints(direct) == entered
+                else:
+                    assert "FormulaNestingExceeded" in outcome["Err"], (k, outcome)
+                    clean = {"batches": q["batches"][::2]}
+                    control = peer(clean)
+                    assert endpoints(control) == endpoints(oracle(clean))
+                    assert {**reply, "diffs": reply["diffs"][::2]} == control, (formula, k)
+                    if i == 0:
+                        assert "FormulaNestingExceeded" in direct["direct"][0]["Err"]
+                        assert endpoints(direct) == endpoints(oracle({"batches": [direct_setup]}))
 
 
 def promote(q, k, peers):
@@ -343,6 +465,11 @@ def main():
                     cell = next(c for c in want["cells"] if (c["sheet_id"],c["row"],c["col"]) == (1,offset+5,5))
                     assert cell["value"][0] != "error", (n, cell)
         lexical(oracles, pools)
+        admission_examples(oracles, pools)
+        financial = [n for n, fin in names if fin]
+        assert len(financial) == 55
+        schema_admission(oracles[0], pools[0], financial)
+        reference_nesting(oracles, pools)
         for n in sorted(required):
             for k in range(4):
                 check(k, n, -90, 35, 0, 7, True)
