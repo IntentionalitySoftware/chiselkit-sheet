@@ -29,7 +29,7 @@ BOOK = "m6book"
 KEY = "chiselkit.dev/requestId"
 LEGACY_WRITER = """
 export class FacadeObject {
-  constructor(ctx, env) { this.sql = ctx.storage.sql; this.fixture = env.HOST; }
+  constructor(ctx, env) { this.sql = ctx.storage.sql; this.fixture = typeof env.HOST === "string" ? JSON.parse(env.HOST) : env.HOST; }
   fetch() {
     this.sql.exec("CREATE TABLE journal(seq INTEGER PRIMARY KEY, delta TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE state_commitment(digest TEXT NOT NULL)");
