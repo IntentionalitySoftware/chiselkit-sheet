@@ -483,3 +483,18 @@ host returned the original 374 result bytes after an intervening edit and
 restart. Concurrent duplicate DO writes produced just load tx 1 and write
 tx 2; distinct writes produced txs 1–3. The M6 raw transport differential
 matched on all 113 messages and all 37 journal rows.
+
+**Verification round 1:** `transactionSync` groups the SQL writes but can
+return before workerd detects a disk I/O failure. The DO now awaits
+`storage.sync()` before publishing the durable head, `LoadAppend` /
+`JournalAppend`, or the acknowledgement. It holds the object's concurrency
+gate across apply and sync, so other requests cannot observe speculative
+rows. On failure the request returns an error, not an acknowledgement; the
+next open replays the last durable head. Stdio already called `sync_data()`
+before `JournalAppend` and `Ack`.
+
+The real workerd I/O-fault regression passed three consecutive times. An
+M6 database without a receipts table needs no journal rewrite: the existing
+schema initialization adds the table on open. After building the hosts, run
+`python3 -Bu facade/worker/test/m6_upgrade.py` to verify the old journal
+bytes, the first keyed receipt, an unkeyed write, and replay after restart.
