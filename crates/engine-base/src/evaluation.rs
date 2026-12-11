@@ -971,8 +971,9 @@ impl<'a> Model<'a> {
         // M5-EVAL-1 (c): a replayed cell found on a cycle still runs its
         // formula, so an unwind never cuts the reads it makes; it stores
         // #CIRC! below. A fresh run still honors the pin.
-        let pinned = self.evaluation.circular.contains(&key);
-        let result = if pinned && !(cfg!(feature = "tier0_calc") && replayed) {
+        let result = if self.evaluation.circular.contains(&key)
+            && !(cfg!(feature = "tier0_calc") && replayed)
+        {
             circular_reference(cell_reference)
         } else {
             self.compute_formula(cell_reference, cell.f)
