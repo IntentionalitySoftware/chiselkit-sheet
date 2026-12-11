@@ -1,10 +1,13 @@
 //! The only WASM surface of a generated facade. A host can construct a
-//! facade from a bundle, restore it from its journal, list and call its
-//! tools, and read the private journal and full-state commitment it persists.
-//! No cell, edit, batch, patch or workbook access is exported.
+//! facade from a bundle, restore it from its journal, hand it the raw bytes of
+//! one MCP message, and read the private journal and full-state commitment it
+//! persists. No cell, edit, batch, patch or workbook access is exported, and
+//! the host never decodes a client value: [`engine_facade_mcp::Endpoint`]
+//! does, exactly as the stdio CLI does.
 
 use engine_core::RowDelta;
 use engine_facade::{Facade as Runtime, FacadeError};
+use engine_facade_mcp::Endpoint;
 use wasm_bindgen::prelude::*;
 
 fn refuse(error: FacadeError) -> JsValue {
@@ -24,7 +27,7 @@ fn clock(clock_ms: f64) -> Result<i64, JsValue> {
 
 #[wasm_bindgen]
 pub struct Facade {
-    runtime: Runtime,
+    endpoint: Endpoint,
 }
 
 #[wasm_bindgen]
@@ -33,43 +36,44 @@ impl Facade {
     #[wasm_bindgen(constructor)]
     pub fn new(bundle: &str, clock_ms: f64, seed: u64) -> Result<Facade, JsValue> {
         let runtime = Runtime::load(bundle, clock(clock_ms)?, seed).map_err(refuse)?;
-        Ok(Facade { runtime })
+        Ok(Facade {
+            endpoint: Endpoint::new(runtime),
+        })
     }
 
     /// Replays a complete journal (a JSON array of RowDeltas, the load first).
     pub fn restore(bundle: &str, journal: &str) -> Result<Facade, JsValue> {
         let runtime = Runtime::restore_json(bundle, journal).map_err(refuse)?;
-        Ok(Facade { runtime })
+        Ok(Facade {
+            endpoint: Endpoint::new(runtime),
+        })
     }
 
     /// The MCP `tools/list` entries as JSON.
     pub fn tools(&self) -> String {
-        self.runtime.tools().to_string()
+        self.endpoint.facade().tools().to_string()
     }
 
-    /// A `CallToolResult` as JSON, or `{"unknownTool":true}`.
-    pub fn call(
-        &mut self,
-        name: &str,
-        arguments: &str,
-        clock_ms: f64,
-        seed: u64,
-    ) -> Result<String, JsValue> {
+    /// The response to one JSON-RPC message (its raw UTF-8 bytes), or the
+    /// empty string when it has none (a notification).
+    pub fn call(&mut self, message: &[u8], clock_ms: f64, seed: u64) -> Result<String, JsValue> {
+        let clock_ms = clock(clock_ms)?;
         Ok(self
-            .runtime
-            .call_json(name, arguments, clock(clock_ms)?, seed))
+            .endpoint
+            .handle(message, clock_ms, seed)
+            .unwrap_or_default())
     }
 
     /// The whole journal as a JSON array.
     pub fn journal(&self) -> String {
-        serde_json::to_string(self.runtime.journal()).unwrap_or_default()
+        serde_json::to_string(self.endpoint.facade().journal()).unwrap_or_default()
     }
 
     /// The journal entries after transaction `tx`, as a JSON array of
     /// compact RowDelta texts, one per committed transaction.
     #[wasm_bindgen(js_name = journalSince)]
     pub fn journal_since(&self, tx: u32) -> Vec<String> {
-        let journal: &[RowDelta] = self.runtime.journal();
+        let journal: &[RowDelta] = self.endpoint.facade().journal();
         journal
             .iter()
             .skip(tx as usize)
@@ -80,6 +84,6 @@ impl Facade {
     /// The M4 full-state SHA-256 commitment of the committed workbook.
     #[wasm_bindgen(js_name = stateDigest)]
     pub fn state_digest(&self) -> String {
-        self.runtime.state_digest()
+        self.endpoint.facade().state_digest()
     }
 }

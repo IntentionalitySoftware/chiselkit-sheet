@@ -1,0 +1,302 @@
+//! The MCP message policy shared by both facade hosts, applied to the raw
+//! bytes of each JSON-RPC message.
+//!
+//! A host never parses or re-serializes a message itself: the stdio CLI hands
+//! each NDJSON line, and the Worker each HTTP body, to [`route`]. Only Rust's
+//! serde_json ever decodes a client value, so the f64 bits of every argument
+//! (negative zero, subnormals, integers above 2^53) and the scalar values of
+//! every string are the same on both hosts.
+//!
+//! [`route`] answers every message outside the protocol's four requests
+//! itself, with the same bytes on both hosts: malformed or unrepresentable
+//! JSON, batches, notifications, unknown methods and invalid parameters.
+//! The four protocol requests (`initialize`, `ping`, `tools/list`,
+//! `tools/call`) are forwarded as one canonical message. On stdio rmcp serves
+//! them; in the Durable Object [`Endpoint`] serves them with rmcp's own model
+//! types, so the response bytes are rmcp's.
+
+use engine_facade::{Facade, Outcome};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ErrorData, Implementation, InitializeRequestParams,
+    InitializeResult, ListToolsResult, NumberOrString, ProtocolVersion, RequestId,
+    ServerCapabilities, ServerJsonRpcMessage, ServerResult, Tool, ToolsCapability,
+};
+use serde_json::{json, Map, Value};
+
+/// The largest message either host accepts, in bytes.
+pub const MAX_MESSAGE: usize = 1 << 20;
+
+/// The protocol revision both hosts implement.
+pub const PROTOCOL: ProtocolVersion = ProtocolVersion::V_2025_06_18;
+
+/// The four requests a host serves.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    Initialize,
+    Ping,
+    ListTools,
+    CallTool { name: String, arguments: Value },
+}
+
+/// What a host does with one message.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Route {
+    /// Write this response; the request goes no further.
+    Reply(String),
+    /// A notification or a response: nothing to write.
+    Silent,
+    /// Serve this request. `canonical` is the message re-encoded by serde_json
+    /// without its `_meta`; a host that forwards text forwards this.
+    Serve {
+        id: RequestId,
+        request: Request,
+        canonical: String,
+    },
+}
+
+/// The `initialize` result of both hosts.
+pub fn server_info() -> InitializeResult {
+    let mut capabilities = ServerCapabilities::default();
+    capabilities.tools = Some(ToolsCapability::default());
+    InitializeResult::new(capabilities)
+        .with_protocol_version(PROTOCOL)
+        .with_server_info(Implementation::new(
+            "chiselkit-facade",
+            env!("CARGO_PKG_VERSION"),
+        ))
+}
+
+/// The `tools/list` entries of a facade as rmcp tools.
+pub fn tools(facade: &Facade) -> Vec<Tool> {
+    serde_json::from_value(facade.tools().clone()).expect("facade tools are MCP tools")
+}
+
+/// A `tools/call` through the facade: a result, or the unknown-tool error.
+pub fn call_tool(
+    facade: &mut Facade,
+    name: &str,
+    arguments: &Value,
+    clock_ms: i64,
+    seed: u64,
+) -> Result<CallToolResult, ErrorData> {
+    match facade.call(name, arguments, clock_ms, seed) {
+        Outcome::UnknownTool => Err(ErrorData::invalid_params(
+            format!("Unknown tool: {name}"),
+            None,
+        )),
+        Outcome::Result(result) => serde_json::from_value(result)
+            .map_err(|e| ErrorData::internal_error(format!("invalid tool result: {e}"), None)),
+    }
+}
+
+/// An error response. JSON-RPC 2.0 requires `"id":null` when the request's ID
+/// cannot be determined.
+fn reply(error: ErrorData, id: Option<RequestId>) -> Route {
+    let text = match id {
+        Some(id) => serde_json::to_string(&ServerJsonRpcMessage::error(error, Some(id))),
+        None => serde_json::to_string(&error)
+            .map(|e| format!(r#"{{"jsonrpc":"2.0","id":null,"error":{e}}}"#)),
+    };
+    Route::Reply(text.expect("serializable error"))
+}
+
+fn invalid_request(id: Option<RequestId>) -> Route {
+    reply(ErrorData::invalid_request("Invalid request", None), id)
+}
+
+fn invalid_params(method: &str, detail: String, id: RequestId) -> Route {
+    reply(
+        ErrorData::invalid_params(
+            format!("invalid parameters for {method}"),
+            Some(json!({"detail": detail})),
+        ),
+        Some(id),
+    )
+}
+
+fn request_id(value: &Value) -> Option<RequestId> {
+    match value {
+        Value::Number(n) => n.as_i64().map(NumberOrString::Number),
+        Value::String(s) => Some(NumberOrString::String(s.as_str().into())),
+        _ => None,
+    }
+}
+
+/// Decides what a host does with one message's raw bytes (one NDJSON line
+/// without its terminator, or one HTTP body).
+pub fn route(message: &[u8]) -> Route {
+    let message = message.strip_suffix(b"\r").unwrap_or(message);
+    if message.len() > MAX_MESSAGE {
+        return reply(ErrorData::invalid_request("Request too large", None), None);
+    }
+    if message.iter().all(u8::is_ascii_whitespace) {
+        return Route::Silent;
+    }
+    let value: Value = match serde_json::from_slice(message) {
+        Ok(value) => value,
+        Err(error) => return unrepresentable(message, error.to_string()),
+    };
+    let Value::Object(mut object) = value else {
+        return invalid_request(None);
+    };
+    let id = match object.get("id") {
+        None => None,
+        Some(raw) => match request_id(raw) {
+            Some(id) => Some(id),
+            None => return invalid_request(None),
+        },
+    };
+    if object.get("jsonrpc") != Some(&json!("2.0")) {
+        return invalid_request(id);
+    }
+    let method = match object.get("method") {
+        Some(Value::String(method)) => method.clone(),
+        None if id.is_some() && (object.contains_key("result") || object.contains_key("error")) => {
+            return Route::Silent
+        }
+        _ => return invalid_request(id),
+    };
+    let Some(id) = id else {
+        return Route::Silent;
+    };
+    let mut params = match object.remove("params") {
+        None => Map::new(),
+        Some(Value::Object(params)) => params,
+        Some(_) => return invalid_params(&method, "params must be an object".into(), id),
+    };
+    params.remove("_meta");
+    let request = match method.as_str() {
+        "initialize" => {
+            match serde_json::from_value::<InitializeRequestParams>(Value::Object(params.clone())) {
+                Ok(_) => Request::Initialize,
+                Err(e) => return invalid_params(&method, e.to_string(), id),
+            }
+        }
+        "ping" => Request::Ping,
+        "tools/list" => Request::ListTools,
+        "tools/call" => {
+            if let Some(field) = ["arguments", "inputResponses", "requestState"]
+                .into_iter()
+                .find(|field| params.get(*field) == Some(&Value::Null))
+            {
+                return invalid_params(
+                    &method,
+                    format!("null value not allowed for field `{field}`"),
+                    id,
+                );
+            }
+            match serde_json::from_value::<CallToolRequestParams>(Value::Object(params.clone())) {
+                Ok(call) => Request::CallTool {
+                    name: call.name.into_owned(),
+                    arguments: call
+                        .arguments
+                        .map(Value::Object)
+                        .unwrap_or_else(|| json!({})),
+                },
+                Err(e) => return invalid_params(&method, e.to_string(), id),
+            }
+        }
+        _ => {
+            return reply(
+                ErrorData::new(rmcp::model::ErrorCode::METHOD_NOT_FOUND, method, None),
+                Some(id),
+            )
+        }
+    };
+    let mut canonical = Map::new();
+    canonical.insert("jsonrpc".into(), json!("2.0"));
+    canonical.insert(
+        "id".into(),
+        serde_json::to_value(&id).expect("serializable id"),
+    );
+    canonical.insert("method".into(), json!(method));
+    if !params.is_empty() {
+        canonical.insert("params".into(), Value::Object(params));
+    }
+    let canonical = Value::Object(canonical).to_string();
+    Route::Serve {
+        id,
+        request,
+        canonical,
+    }
+}
+
+/// A message serde_json cannot decode. Syntactically valid JSON that holds
+/// something Rust cannot represent (a lone surrogate, a number beyond f64,
+/// nesting beyond 128 levels) is answered under its own ID; anything else is
+/// a parse error.
+fn unrepresentable(message: &[u8], detail: String) -> Route {
+    let Some(top) = scan::top_level(message) else {
+        return reply(ErrorData::parse_error("Parse error", None), None);
+    };
+    let Some(members) = top else {
+        return invalid_request(None);
+    };
+    let decode = |raw: Option<&[u8]>| raw.and_then(|r| serde_json::from_slice::<Value>(r).ok());
+    let id = match members.id {
+        None => None,
+        Some(raw) => match decode(Some(raw)).as_ref().and_then(request_id) {
+            Some(id) => Some(id),
+            None => return invalid_request(None),
+        },
+    };
+    let method = decode(members.method).and_then(|m| m.as_str().map(str::to_string));
+    match (id, method) {
+        (None, Some(_)) => Route::Silent,
+        (Some(id), Some(method)) => invalid_params(&method, detail, id),
+        (id, None) => invalid_request(id),
+    }
+}
+
+mod scan;
+
+/// The Durable Object's endpoint: [`route`], then the four protocol
+/// requests served with rmcp's model types and rmcp's legacy result shaping.
+pub struct Endpoint {
+    facade: Facade,
+    tools: Vec<Tool>,
+}
+
+impl Endpoint {
+    pub fn new(facade: Facade) -> Self {
+        let tools = tools(&facade);
+        Endpoint { facade, tools }
+    }
+
+    pub fn facade(&self) -> &Facade {
+        &self.facade
+    }
+
+    /// The response bytes for one message, or `None` when there is none.
+    pub fn handle(&mut self, message: &[u8], clock_ms: i64, seed: u64) -> Option<String> {
+        let (id, request) = match route(message) {
+            Route::Reply(text) => return Some(text),
+            Route::Silent => return None,
+            Route::Serve { id, request, .. } => (id, request),
+        };
+        let result = match request {
+            Request::Initialize => Ok(ServerResult::InitializeResult(server_info())),
+            Request::Ping => Ok(ServerResult::empty(())),
+            Request::ListTools => Ok(ServerResult::ListToolsResult(
+                ListToolsResult::with_all_items(self.tools.clone()),
+            )),
+            Request::CallTool { name, arguments } => {
+                call_tool(&mut self.facade, &name, &arguments, clock_ms, seed)
+                    .map(ServerResult::CallToolResult)
+            }
+        };
+        let message = match result {
+            Ok(mut result) => {
+                result.strip_result_type_for_legacy_peer();
+                result.strip_cache_hints_for_legacy_peer();
+                result.strip_non_object_output_for_legacy_peer();
+                ServerJsonRpcMessage::response(result, id)
+            }
+            Err(error) => ServerJsonRpcMessage::error(error, Some(id)),
+        };
+        Some(serde_json::to_string(&message).expect("serializable response"))
+    }
+}
+
+#[cfg(test)]
+mod tests;

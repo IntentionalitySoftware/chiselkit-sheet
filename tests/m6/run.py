@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 
 from client import Client, Http, Stdio, exercise, observe_replay, read_state
 from host import HERE, ROOT, commitments, dump, journal_only, journals, server
-from scenario import prepare
+from scenario import prepare, tool
 import volatile
 
 
@@ -133,6 +133,20 @@ def business(directory, case):
     print(case["id"], "stdio = workerd = journal-only restart; second workbook isolated")
 
 
+def signed_zero(directory):
+    book = {"sheets": [[1, "Sheet1"]], "names": [["Units", "Sheet1!$D$4"]],
+            "cells": [[1, 1, 1, "Quantity"], [1, 1, 2, "=D4"], [1, 4, 4, "1"]]}
+    outputs = {"quantity": ["k", 1, "Quantity"]}
+    generate(directory, book, {"tools": [
+        tool("set_units", {"units": {"type": "number"}}, {"units": ["n", "Units", 0, 0]}, outputs),
+        tool("read_units", {}, {}, outputs), tool("quote_units", {}, {}, outputs)]})
+    with stdio(directory) as cli, server(directory, directory / "signed-zero", volatile.HOST) as url:
+        for transport, client in [("stdio", cli), ("workerd", isolated(url, "A"))]:
+            client.initialize()
+            value = client.success("set_units", {"units": -0.0})["quantity"]
+            assert value == ["number", "8000000000000000"], f"{transport}: -0.0 returned {value}"
+
+
 def volatility(directory, seed):
     book, spec = volatile.BOOK, volatile.spec(8)
     read = f"quote_{seed:016x}"
@@ -195,6 +209,7 @@ def main():
         for f in ["worker.mjs", "facade.wasm"]:
             shutil.copy(WORKER / "dist" / f, directory)
         subprocess.run(["node", HERE / "exports.mjs", directory / "facade.wasm"], check=True)
+        signed_zero(directory)
         volatility(directory, seed)
         for case in cases:
             business(directory, case)
