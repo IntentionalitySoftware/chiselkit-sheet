@@ -66,8 +66,8 @@ def generation_checks(directory, dcf):
 
 
 @contextmanager
-def stdio(directory):
-    dump(directory / "host.json", volatile.HOST)
+def stdio(directory, host=volatile.HOST):
+    dump(directory / "host.json", host)
     with subprocess.Popen([CLI, "stdio", "--bundle", "bundle.json", "--host", "host.json"],
                           cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
@@ -152,6 +152,13 @@ def volatility(directory, seed):
     read = f"quote_{seed:016x}"
     spec["tools"][1]["name"] = read
     generate(directory, book, spec)
+    wide = {**volatile.HOST, "load": {**volatile.HOST["load"], "seed": 2**53 + 1}}
+    with stdio(directory, wide) as cli, server(directory, directory / "wide-seed", wide) as url:
+        for transport, client in [("stdio", cli), ("workerd", isolated(url, "A"))]:
+            client.initialize()
+            sample = client.success(read, {})["sample"]
+            expected = volatile.values(wide["load"], 1, 10)["sample"]
+            assert sample == expected, f"{transport} load seed {wide['load']['seed']}: {sample} != {expected}"
     updated = volatile.values(volatile.HOST["edit"], 2, 15)
     initial = volatile.values(volatile.HOST["load"], 1, 10)
 
