@@ -12,7 +12,7 @@ const config :W.Config = (
       bindings = [
         (name = "FACADE", durableObjectNamespace = "FacadeObject"),
         (name = "BUNDLE", text = embed "bundle.json"),
-        (name = "HOST", json = embed "host.json")
+        (name = "HOST", text = embed "host.json")
       ],
       durableObjectNamespaces = [(className = "FacadeObject", uniqueKey = "m6-book", enableSql = true)],
       durableObjectStorage = (localDisk = "state")
