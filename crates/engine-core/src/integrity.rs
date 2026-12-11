@@ -9,7 +9,7 @@ use engine_base::expressions::token::{OpSum, OpUnary, TokenType};
 use engine_base::expressions::types::{CellReferenceRC, ParsedReference};
 use engine_base::Model;
 
-use crate::lineage::{self, FxMap, Graph, Role, Values};
+use crate::lineage::{self, FxMap, Rect, Values};
 use crate::{Addr, CellValue, Certainty, IntegrityFlag, IntegrityKind, Key, LAST_ROW};
 
 pub(crate) struct State<'a> {
@@ -17,7 +17,6 @@ pub(crate) struct State<'a> {
     pub ids: &'a [u32],
     pub inputs: &'a BTreeMap<Key, Arc<str>>,
     pub values: &'a Values,
-    pub graph: &'a Graph,
     /// Literals whose committed preimage was a stored formula.
     pub overrides: &'a BTreeSet<Key>,
 }
@@ -72,22 +71,15 @@ impl State<'_> {
                 Certainty::Exact,
             );
         }
-        for group in self.orphans() {
+        let graph = StaticGraph::build(self.model);
+        for group in self.orphans(&graph) {
             flag(IntegrityKind::OrphanNumericRow, group, Certainty::Exact);
         }
-        let (exact, possible) = self.cycles();
-        for component in exact {
+        for component in self.cycles(&graph) {
             flag(
                 IntegrityKind::CircularReference,
                 component,
                 Certainty::Exact,
-            );
-        }
-        for component in possible {
-            flag(
-                IntegrityKind::CircularReference,
-                component,
-                Certainty::Possible,
             );
         }
         flags.into_iter().collect()
@@ -114,79 +106,138 @@ impl State<'_> {
         holes
     }
 
-    /// Numeric literals just outside a summed rectangle that nothing reads,
-    /// confirmed or possibly. A cell an unsettled selector or dynamic
-    /// reference may read is not established as unread, and no cell is
-    /// while some formula may read any cell.
-    fn orphans(&self) -> BTreeSet<Vec<Key>> {
-        let mut groups = BTreeSet::new();
-        if self.graph.has_wild() {
-            return groups;
-        }
-        for rect in &self.graph.sums {
+    /// Numeric literals just outside a statically known `SUM` rectangle,
+    /// grouped per row, none of which any formula mentions.
+    fn orphans(&self, graph: &StaticGraph) -> BTreeSet<Vec<Key>> {
+        let mut groups: Vec<Vec<Key>> = Vec::new();
+        let mut sums = graph.sums.clone();
+        sums.sort_unstable();
+        sums.dedup();
+        for rect in &sums {
             for row in [rect.r1 - 1, rect.r2 + 1] {
                 if !(1..=LAST_ROW).contains(&row) {
                     continue;
                 }
-                let numbers: Vec<Key> = (rect.c1..=rect.c2)
+                let numbers: Vec<Key> = self
+                    .model
+                    .workbook
+                    .worksheets
+                    .get(rect.sheet as usize)
+                    .map(|ws| {
+                        ws.sheet_data
+                            .cells_in_row_between(row, rect.c1, rect.c2)
+                            .map(|(col, _)| col)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
                     .map(|col| (rect.sheet, row, col))
                     .filter(|key| {
                         self.literal(*key)
                             && matches!(self.values.get(key), Some(CellValue::Number(_)))
                     })
                     .collect();
-                let read = numbers.iter().any(|key| {
-                    self.graph
-                        .vertex(*key)
-                        .is_some_and(|v| self.graph.inbound[v])
-                });
-                if !numbers.is_empty() && !read {
-                    groups.insert(numbers);
+                if !numbers.is_empty() {
+                    groups.push(numbers);
                 }
             }
         }
+        let candidates: BTreeSet<Key> = groups.iter().flatten().copied().collect();
+        let mentioned = graph.mentioned(&candidates);
         groups
+            .into_iter()
+            .filter(|numbers| !numbers.iter().any(|k| mentioned.contains(k)))
+            .collect()
     }
 
-    /// Strongly connected components of formula and spill vertices that
-    /// have more than one member or a self-edge, over confirmed reads; then
-    /// those that possible reads would add or change, which a consumer must
-    /// not take for confirmed cycles.
-    fn cycles(&self) -> (Vec<Vec<Key>>, Vec<Vec<Key>>) {
-        let g = self.graph;
-        let inner = |v: usize| g.roles[v] != Role::Leaf;
-        let keys = |members: Vec<usize>| -> Vec<Key> {
-            let mut keys: Vec<Key> = members.into_iter().map(|v| g.keys[v]).collect();
-            keys.sort_unstable();
-            keys
-        };
-        let exact: Vec<Vec<Key>> = lineage::cycles(g.len(), |v| g.successors(v), inner)
+    /// Strongly connected components of the static graph with more than
+    /// one member or a self-edge.
+    fn cycles(&self, graph: &StaticGraph) -> Vec<Vec<Key>> {
+        lineage::cycles(graph.keys.len(), |v| &graph.edges[v], |_| true)
             .into_iter()
-            .map(keys)
-            .collect();
-        if !g.has_possible() && !g.has_wild() {
-            return (exact, Vec::new());
-        }
-        // A vertex that may read any cell may read every formula.
-        let everything: Vec<u32> = (0..g.len() as u32).filter(|v| inner(*v as usize)).collect();
-        let union: Vec<Vec<u32>> = (0..g.len())
-            .map(|v| {
-                let wild: &[u32] = if g.wild[v] { &everything } else { &[] };
-                g.successors(v)
-                    .iter()
-                    .chain(g.possible(v))
-                    .chain(wild)
-                    .copied()
-                    .collect()
+            .map(|members| {
+                let mut keys: Vec<Key> = members.into_iter().map(|v| graph.keys[v]).collect();
+                keys.sort_unstable();
+                keys
             })
-            .collect();
-        let known: BTreeSet<&Vec<Key>> = exact.iter().collect();
-        let possible = lineage::cycles(g.len(), |v| &union[v], inner)
-            .into_iter()
-            .map(keys)
-            .filter(|component| !known.contains(component))
-            .collect();
-        (exact, possible)
+            .collect()
+    }
+}
+
+/// The static graph of the committed formulas: an edge from each formula
+/// to every formula inside a rectangle it mentions, every mentioned
+/// rectangle, and every statically known `SUM` rectangle.
+pub(crate) struct StaticGraph {
+    keys: Vec<Key>,
+    edges: Vec<Vec<u32>>,
+    /// Every mentioned rectangle, by sheet.
+    areas: FxMap<u32, Vec<Rect>>,
+    sums: Vec<Rect>,
+}
+
+impl StaticGraph {
+    pub(crate) fn build(model: &Model<'static>) -> StaticGraph {
+        let mentions = lineage::static_mentions(model);
+        let keys: Vec<Key> = mentions.iter().map(|(k, _)| *k).collect();
+        // Formula vertices by sheet and row, columns ascending.
+        let mut rows: FxMap<u32, BTreeMap<i32, Vec<(i32, u32)>>> = FxMap::default();
+        for (v, &(sheet, row, col)) in keys.iter().enumerate() {
+            rows.entry(sheet)
+                .or_default()
+                .entry(row)
+                .or_default()
+                .push((col, v as u32));
+        }
+        for sheet in rows.values_mut() {
+            for cols in sheet.values_mut() {
+                cols.sort_unstable();
+            }
+        }
+        let mut edges = Vec::with_capacity(keys.len());
+        let mut areas: FxMap<u32, Vec<Rect>> = FxMap::default();
+        let mut sums = Vec::new();
+        for (_, m) in mentions {
+            let mut out: Vec<u32> = Vec::new();
+            for rect in &m.areas {
+                if let Some(sheet) = rows.get(&rect.sheet) {
+                    for cols in sheet.range(rect.r1..=rect.r2).map(|(_, cols)| cols) {
+                        let from = cols.partition_point(|(c, _)| *c < rect.c1);
+                        out.extend(
+                            cols[from..]
+                                .iter()
+                                .take_while(|(c, _)| *c <= rect.c2)
+                                .map(|(_, v)| *v),
+                        );
+                    }
+                }
+                areas.entry(rect.sheet).or_default().push(*rect);
+            }
+            out.sort_unstable();
+            out.dedup();
+            edges.push(out);
+            sums.extend(m.sums);
+        }
+        StaticGraph {
+            keys,
+            edges,
+            areas,
+            sums,
+        }
+    }
+
+    /// The members of `cells` that some formula mentions.
+    fn mentioned(&self, cells: &BTreeSet<Key>) -> BTreeSet<Key> {
+        let mut found = BTreeSet::new();
+        for &(sheet, row, col) in cells {
+            if self.areas.get(&sheet).is_some_and(|areas| {
+                areas
+                    .iter()
+                    .any(|r| r.r1 <= row && row <= r.r2 && r.c1 <= col && col <= r.c2)
+            }) {
+                found.insert((sheet, row, col));
+            }
+        }
+        found
     }
 }
 

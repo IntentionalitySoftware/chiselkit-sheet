@@ -412,14 +412,12 @@ impl Workbook {
     /// Formula overrides, orphan numeric rows next to summed ranges and
     /// structural cycles in the current committed workbook, sorted.
     pub fn verify_integrity(&self) -> Result<Vec<IntegrityFlag>, String> {
-        let graph = self.graph()?;
         let values = self.values()?;
         Ok(integrity::State {
             model: &self.model,
             ids: &self.ids,
             inputs: &self.inputs,
             values: &values,
-            graph: &graph,
             overrides: &self.overrides,
         }
         .flags())
@@ -1282,7 +1280,7 @@ mod batch_tests {
         );
         assert_eq!(
             flags_json(&wb),
-            r#"[{"kind":"OrphanNumericRow","cells":[[1,2,1]]},{"kind":"OrphanNumericRow","cells":[[1,3,2]]}]"#
+            r#"[{"kind":"OrphanNumericRow","cells":[[1,2,1]]}]"#
         );
         apply(&mut wb, vec![set(1, 1, 1, "2")]);
         assert_eq!(
@@ -1298,10 +1296,14 @@ mod batch_tests {
     #[test]
     fn ironcalc_decides_what_a_selector_reads() {
         let mut wb = Workbook::new().unwrap();
-        // Nonfinite results are #NUM! after each node: no arm, no cycle.
+        // Nonfinite results are #NUM! after each node: no arm is read, but
+        // the static audit keeps the self-mention.
         apply(&mut wb, vec![set(1, 1, 26, "=IF(1E200*1E200,Z1,17)")]);
         assert_eq!(reads_of(&wb, (1, 1, 26), (1, 1, 26)), vec![]);
-        assert_eq!(flags_json(&wb), "[]");
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"CircularReference","cells":[[1,1,26]]}]"#
+        );
         // #N/A survives INDIRECT and OFFSET, so IFNA takes its fallback.
         apply(
             &mut wb,
@@ -1338,7 +1340,11 @@ mod batch_tests {
         // A wrong number of arguments reads nothing, whatever the function.
         apply(&mut wb, vec![set(1, 5, 26, "=NOT(J1,Z5)")]);
         assert_eq!(reads_of(&wb, (1, 5, 26), (1, 5, 26)), vec![]);
-        assert_eq!(flags_json(&wb), "[]");
+        // Each formula mentions itself in an arm it does not take.
+        let cycles: Vec<String> = (1..=5)
+            .map(|r| format!(r#"{{"kind":"CircularReference","cells":[[1,{r},26]]}}"#))
+            .collect();
+        assert_eq!(flags_json(&wb), format!("[{}]", cycles.join(",")));
     }
 
     #[test]
@@ -1348,12 +1354,13 @@ mod batch_tests {
             &mut wb,
             vec![set(1, 1, 10, "7"), set(1, 1, 1, "=IF(RAND()>2,J1,A1)")],
         );
-        // The volatile predicate cannot be replayed: no exact proof, no
-        // confirmed cycle, and a conservative trace with both arms.
+        // The volatile predicate cannot be replayed: no exact proof and a
+        // conservative trace with both arms. The static audit reports the
+        // self-mention as an ordinary cycle.
         assert!(wb.trace_cell((1, 1, 1)).is_err());
         assert_eq!(
             flags_json(&wb),
-            r#"[{"kind":"CircularReference","cells":[[1,1,1]],"certainty":"possible"}]"#
+            r#"[{"kind":"CircularReference","cells":[[1,1,1]]}]"#
         );
         let proof = wb.trace_cell_possible((1, 1, 1)).unwrap();
         let node = proof.nodes.iter().find(|n| n.cell == (1, 1, 1)).unwrap();
@@ -1377,16 +1384,18 @@ mod batch_tests {
 
     #[test]
     fn error_predicates_select_no_arm() {
+        // No arm is read, but the static audit keeps the self-mention.
+        const SELF_A1: &str = r#"[{"kind":"CircularReference","cells":[[1,1,1]]}]"#;
         let mut wb = Workbook::new().unwrap();
         apply(&mut wb, vec![set(1, 1, 1, "=IF(0^0,A1,17)")]);
         assert_eq!(reads_of(&wb, (1, 1, 1), (1, 1, 1)), vec![]);
-        assert_eq!(flags_json(&wb), "[]");
+        assert_eq!(flags_json(&wb), SELF_A1);
         apply(&mut wb, vec![set(1, 1, 1, "=IF((-8)^(1/3)<0,17,A1)")]);
-        assert_eq!(flags_json(&wb), "[]");
+        assert_eq!(flags_json(&wb), SELF_A1);
         apply(&mut wb, vec![set(1, 1, 1, "=IF(0^1,A1,17)")]);
-        assert_eq!(flags_json(&wb), "[]");
+        assert_eq!(flags_json(&wb), SELF_A1);
         apply(&mut wb, vec![set(1, 1, 1, "=IF(0^-1,A1,17)")]);
-        assert_eq!(flags_json(&wb), "[]");
+        assert_eq!(flags_json(&wb), SELF_A1);
     }
 
     fn possible_of(wb: &Workbook, cell: Addr) -> (Vec<Addr>, Vec<Addr>) {

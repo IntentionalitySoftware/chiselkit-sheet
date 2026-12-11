@@ -12,7 +12,8 @@
 //! value) the arguments it would decide become *possible* reads, which
 //! never confirm a cycle. The result is a direct-read graph over stable
 //! addresses, from which `trace_cell` takes a closure and
-//! `verify_integrity` takes SCCs, `SUM` boundaries and inbound reads.
+//! `verify_integrity` audits a separate static graph of what formulas
+//! mention, see [`static_mentions`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -176,6 +177,7 @@ enum Fun {
     /// Inspects the syntax of its argument, see [`gives_reference`].
     IsRef,
     Index,
+    Let,
     /// Takes references for their coordinates only.
     Coordinates,
     /// Volatile, or depends on the formula's sheet or on formula identity:
@@ -231,6 +233,7 @@ impl Functions {
             ("INDIRECT(1)", Fun::Indirect),
             ("OFFSET(A1,1,1)", Fun::Offset),
             ("SUBTOTAL(9,A1)", Fun::Subtotal),
+            ("LET(x,1,x)", Fun::Let),
             ("ISREF(A1)", Fun::IsRef),
             ("INDEX(A1,1)", Fun::Index),
             ("ROW(A1)", Fun::Coordinates),
@@ -336,28 +339,23 @@ fn equals(left: Node, right: Node) -> Node {
     }
 }
 
-/// Reads collected by a walk: confirmed reads, possible reads, the
-/// rectangles that are direct reference arguments of an active `SUM`,
-/// whether some read is only partly known, and whether some read has no
-/// enumerable set of destinations at all (it may read any cell).
+/// Reads collected by a walk: confirmed reads, possible reads, whether
+/// some read is only partly known, and whether some read has no enumerable
+/// set of destinations at all (it may read any cell).
 #[derive(Default)]
 pub(crate) struct Sink {
     pub reads: Vec<Key>,
     pub possible: Vec<Key>,
-    pub sums: Vec<Rect>,
     pub approximate: bool,
     pub wild: bool,
 }
 
 impl Sink {
-    fn take(&mut self, rect: Rect, possible: bool, sum_arg: bool) {
+    fn take(&mut self, rect: Rect, possible: bool) {
         if possible {
             self.possible.extend(rect.members());
         } else {
             self.reads.extend(rect.members());
-            if sum_arg {
-                self.sums.push(rect);
-            }
         }
     }
 
@@ -366,7 +364,6 @@ impl Sink {
             self.possible.extend(other.reads);
         } else {
             self.reads.extend(other.reads);
-            self.sums.extend(other.sums);
         }
         self.possible.extend(other.possible);
         self.approximate |= other.approximate;
@@ -552,7 +549,7 @@ impl<'m> Resolver<'m> {
             row: key.1,
             col: key.2,
         };
-        self.eval(node, ctx, sink, false, false);
+        self.eval(node, ctx, sink, false);
     }
 
     fn sheet_name(&self, sheet: u32) -> String {
@@ -1385,7 +1382,7 @@ impl<'m> Resolver<'m> {
             Ref::Area { rect, possible } => Some((vec![rect], possible, false)),
             Ref::Candidates(rects) => Some((rects.into_iter().map(Some).collect(), true, true)),
             Ref::No => {
-                self.eval(node, ctx, out, possible, false);
+                self.eval(node, ctx, out, possible);
                 Some((vec![None], false, false))
             }
             Ref::Unknown => None,
@@ -1409,7 +1406,7 @@ impl<'m> Resolver<'m> {
             return Ref::No;
         };
         let mut index = Sink::default();
-        self.eval(&args[0], ctx, &mut index, false, false);
+        self.eval(&args[0], ctx, &mut index, false);
         let trusted = index.possible.is_empty()
             && !index.approximate
             && self.trusted(ctx.key(), &index.reads);
@@ -1445,7 +1442,7 @@ impl<'m> Resolver<'m> {
         }
         self.request(Fun::Indirect, node, args, ctx);
         let mut inputs = Sink::default();
-        self.eval(&args[0], ctx, &mut inputs, false, false);
+        self.eval(&args[0], ctx, &mut inputs, false);
         let target = self.targets.get(&site(ctx, node)).cloned();
         // Upstream converts the text first and returns its error before it
         // reads the mode argument.
@@ -1458,9 +1455,9 @@ impl<'m> Resolver<'m> {
         };
         if args.len() == 2 {
             match mode {
-                Some(true) => self.eval(&args[1], ctx, &mut inputs, false, false),
+                Some(true) => self.eval(&args[1], ctx, &mut inputs, false),
                 Some(false) => {}
-                None => self.eval(&args[1], ctx, &mut inputs, true, false),
+                None => self.eval(&args[1], ctx, &mut inputs, true),
             }
         }
         let trusted = self.mode != Mode::Exact
@@ -1508,7 +1505,7 @@ impl<'m> Resolver<'m> {
         let base = match self.area(&args[0], ctx, &mut inputs, false) {
             Ref::Area { rect, possible: p } => Some((rect, p)),
             Ref::No => {
-                self.eval(&args[0], ctx, &mut inputs, false, false);
+                self.eval(&args[0], ctx, &mut inputs, false);
                 Some((None, false))
             }
             Ref::Candidates(_) | Ref::Unknown => None,
@@ -1518,7 +1515,7 @@ impl<'m> Resolver<'m> {
             // Which offsets and dimensions IronCalc reads depends on the
             // variant: every one is possible.
             for arg in &args[1..] {
-                self.eval(arg, ctx, &mut inputs, true, false);
+                self.eval(arg, ctx, &mut inputs, true);
             }
             out.merge(inputs, possible);
             return Ref::Candidates(rects);
@@ -1588,7 +1585,7 @@ impl<'m> Resolver<'m> {
         }
         let mut rest = Sink::default();
         for arg in dims {
-            self.eval(arg, ctx, &mut rest, false, false);
+            self.eval(arg, ctx, &mut rest, false);
         }
         let trusted = self.mode != Mode::Exact
             || (inputs.possible.is_empty()
@@ -1611,17 +1608,17 @@ impl<'m> Resolver<'m> {
     /// Consumes `node` as a value: adds the cells it reads to `out`, as
     /// possible reads when `possible`, and the rectangles of active `SUM`
     /// arguments to the sums.
-    fn eval(&mut self, node: &Node, ctx: Ctx, out: &mut Sink, possible: bool, sum_arg: bool) {
+    fn eval(&mut self, node: &Node, ctx: Ctx, out: &mut Sink, possible: bool) {
         match self.area(node, ctx, out, possible) {
             Ref::Area { rect, possible: p } => {
                 if let Some(r) = rect {
-                    out.take(r, possible || p, sum_arg);
+                    out.take(r, possible || p);
                 }
                 return;
             }
             Ref::Candidates(rects) => {
                 for r in rects {
-                    out.take(r, true, false);
+                    out.take(r, true);
                 }
                 out.approximate = true;
                 return;
@@ -1634,39 +1631,39 @@ impl<'m> Resolver<'m> {
         }
         use Node::*;
         match node {
-            UnaryKind { right, .. } => self.eval(right, ctx, out, possible, false),
+            UnaryKind { right, .. } => self.eval(right, ctx, out, possible),
             OpSumKind { left, right, .. }
             | OpProductKind { left, right, .. }
             | OpPowerKind { left, right }
             | CompareKind { left, right, .. }
             | OpConcatenateKind { left, right } => {
-                self.eval(left, ctx, out, possible, false);
-                self.eval(right, ctx, out, possible, false);
+                self.eval(left, ctx, out, possible);
+                self.eval(right, ctx, out, possible);
             }
             DefinedNameKind { formula, scope, .. } => {
                 if let Some(NameDef::Expr(expr)) = self.name(formula, *scope) {
-                    self.eval(&expr, ctx, out, possible, sum_arg);
+                    self.eval(&expr, ctx, out, possible);
                 }
             }
             FunctionKind { args, .. } => self.function(node, args, ctx, out, possible),
             OpUnionKind(parts) => {
                 for part in parts {
-                    self.eval(part, ctx, out, possible, sum_arg);
+                    self.eval(part, ctx, out, possible);
                 }
             }
             ImplicitIntersection { child, .. } | SpillRangeOperator { child } => {
-                self.eval(child, ctx, out, possible, false)
+                self.eval(child, ctx, out, possible)
             }
-            LambdaDefKind { body, .. } => self.eval(body, ctx, out, possible, false),
+            LambdaDefKind { body, .. } => self.eval(body, ctx, out, possible),
             LambdaCallKind { lambda, args } => {
-                self.eval(lambda, ctx, out, possible, false);
+                self.eval(lambda, ctx, out, possible);
                 for arg in args {
-                    self.eval(arg, ctx, out, possible, false);
+                    self.eval(arg, ctx, out, possible);
                 }
             }
             NamedFunctionKind { args, .. } => {
                 for arg in args {
-                    self.eval(arg, ctx, out, possible, false);
+                    self.eval(arg, ctx, out, possible);
                 }
             }
             _ => {}
@@ -1712,7 +1709,7 @@ impl<'m> Resolver<'m> {
             // Not a call the selector probes can describe; IronCalc rejects
             // it unless the arity answer is missing.
             for arg in args {
-                self.eval(arg, ctx, out, true, false);
+                self.eval(arg, ctx, out, true);
             }
             return;
         }
@@ -1720,15 +1717,10 @@ impl<'m> Resolver<'m> {
             Fun::If | Fun::Choose | Fun::IfError | Fun::IfNa | Fun::Switch | Fun::Ifs => {
                 self.select(fun, node, args, ctx, out, possible)
             }
-            Fun::Sum => {
-                for arg in args {
-                    self.sum_argument(arg, ctx, out, possible);
-                }
-            }
             Fun::Coordinates => {
                 for arg in args {
                     if let Ref::No = self.area(arg, ctx, out, possible) {
-                        self.eval(arg, ctx, out, possible, false);
+                        self.eval(arg, ctx, out, possible);
                     }
                 }
             }
@@ -1739,7 +1731,7 @@ impl<'m> Resolver<'m> {
                 for arg in args {
                     if !self.inspected_only(arg) {
                         if let Ref::No = self.area(arg, ctx, out, possible) {
-                            self.eval(arg, ctx, out, possible, false);
+                            self.eval(arg, ctx, out, possible);
                         }
                     }
                 }
@@ -1752,20 +1744,20 @@ impl<'m> Resolver<'m> {
                         continue;
                     }
                     if i == 0 {
-                        self.eval(arg, ctx, out, possible, false);
+                        self.eval(arg, ctx, out, possible);
                         continue;
                     }
                     let mut cells = Sink::default();
                     match self.area(arg, ctx, out, possible) {
-                        Ref::No => self.eval(arg, ctx, out, possible, false),
+                        Ref::No => self.eval(arg, ctx, out, possible),
                         Ref::Area { rect, possible: p } => {
                             if let Some(r) = rect {
-                                cells.take(r, possible || p, false);
+                                cells.take(r, possible || p);
                             }
                         }
                         Ref::Candidates(rects) => {
                             for r in rects {
-                                cells.take(r, true, false);
+                                cells.take(r, true);
                             }
                             cells.approximate = true;
                         }
@@ -1779,7 +1771,7 @@ impl<'m> Resolver<'m> {
             }
             _ => {
                 for arg in args {
-                    self.eval(arg, ctx, out, possible, false);
+                    self.eval(arg, ctx, out, possible);
                 }
             }
         }
@@ -1800,7 +1792,7 @@ impl<'m> Resolver<'m> {
         self.request(fun, node, args, ctx);
         if self.mode != Mode::Exact {
             for arg in args {
-                self.eval(arg, ctx, out, possible, false);
+                self.eval(arg, ctx, out, possible);
             }
             return;
         }
@@ -1808,7 +1800,7 @@ impl<'m> Resolver<'m> {
         if let Some(taken) = self.decide(fun, node, len, ctx) {
             let mut deciding = Sink::default();
             for &i in taken.iter().filter(|i| control(fun, **i, len)) {
-                self.eval(&args[i], ctx, &mut deciding, false, false);
+                self.eval(&args[i], ctx, &mut deciding, false);
             }
             if deciding.possible.is_empty()
                 && !deciding.approximate
@@ -1816,26 +1808,14 @@ impl<'m> Resolver<'m> {
             {
                 out.merge(deciding, possible);
                 for &i in taken.iter().filter(|i| !control(fun, **i, len)) {
-                    self.eval(&args[i], ctx, out, possible, false);
+                    self.eval(&args[i], ctx, out, possible);
                 }
                 return;
             }
         }
-        self.eval(&args[0], ctx, out, possible, false);
+        self.eval(&args[0], ctx, out, possible);
         for arg in &args[1..] {
-            self.eval(arg, ctx, out, true, false);
-        }
-    }
-
-    /// One argument of `SUM`: a reference contributes its rectangle.
-    fn sum_argument(&mut self, arg: &Node, ctx: Ctx, out: &mut Sink, possible: bool) {
-        match arg {
-            Node::OpUnionKind(parts) => {
-                for part in parts {
-                    self.sum_argument(part, ctx, out, possible);
-                }
-            }
-            _ => self.eval(arg, ctx, out, possible, true),
+            self.eval(arg, ctx, out, true);
         }
     }
 }
@@ -2078,8 +2058,6 @@ pub(crate) struct Graph {
     index: FxMap<Key, u32>,
     /// One node per vertex, sorted by address.
     pub nodes: Vec<LineageNode>,
-    pub keys: Vec<Key>,
-    pub roles: Vec<Role>,
     offsets: Vec<u32>,
     edges: Vec<u32>,
     /// Reads that only an untrusted or unanswered selector would make.
@@ -2090,10 +2068,6 @@ pub(crate) struct Graph {
     /// Whether the vertex has a read with no enumerable set of destinations:
     /// it may read any cell.
     pub wild: Vec<bool>,
-    /// Whether any vertex reads this one, confirmed or possibly.
-    pub inbound: Vec<bool>,
-    /// Distinct direct reference arguments of active `SUM`s.
-    pub sums: Vec<Rect>,
 }
 
 /// Assigns each address a dense vertex number on first sight.
@@ -2178,7 +2152,6 @@ impl Graph {
         resolver.probe(&formulas);
         resolver.static_cycles(&formulas, &spills);
         let mut vertices = Interner::default();
-        let mut sums = Vec::new();
         let mut parsed = formulas.iter().peekable();
         for (sheet, ws) in model.workbook.worksheets.iter().enumerate() {
             let sheet = sheet as u32;
@@ -2212,7 +2185,6 @@ impl Graph {
                         sink.possible.iter().map(|k| vertices.intern(*k)).collect();
                     vertices.possible[v] = possible;
                 }
-                sums.append(&mut sink.sums);
             }
         }
         let Interner {
@@ -2245,7 +2217,6 @@ impl Graph {
         let mut edges: Vec<u32> = Vec::new();
         let mut possible_offsets = Vec::with_capacity(n + 1);
         let mut possible_edges: Vec<u32> = Vec::new();
-        let mut inbound = vec![false; n];
         let mut nodes = Vec::with_capacity(n);
         offsets.push(0u32);
         possible_offsets.push(0u32);
@@ -2259,9 +2230,6 @@ impl Graph {
             edges[from..].sort_unstable();
             let mut list = edges.split_off(from);
             list.dedup();
-            for w in &list {
-                inbound[*w as usize] = true;
-            }
             let reads = Reads::from(
                 list.iter()
                     .map(|w| addr(keys[*w as usize]))
@@ -2274,9 +2242,6 @@ impl Graph {
                 .collect();
             maybe.sort_unstable();
             maybe.dedup();
-            for w in &maybe {
-                inbound[*w as usize] = true;
-            }
             possible_edges.extend(maybe);
             possible_offsets.push(possible_edges.len() as u32);
             edges.extend(list);
@@ -2307,27 +2272,16 @@ impl Graph {
                 },
             });
         }
-        sums.sort_unstable();
-        sums.dedup();
         Graph {
             index: slots,
             nodes,
-            keys,
-            roles,
             offsets,
             edges,
             possible_offsets,
             possible_edges,
             approximate,
             wild,
-            inbound,
-            sums,
         }
-    }
-
-    /// Whether some vertex may read any cell.
-    pub(crate) fn has_wild(&self) -> bool {
-        self.wild.iter().any(|w| *w)
     }
 
     pub(crate) fn vertex(&self, key: Key) -> Option<usize> {
@@ -2342,10 +2296,6 @@ impl Graph {
     pub(crate) fn possible(&self, v: usize) -> &[u32] {
         &self.possible_edges
             [self.possible_offsets[v] as usize..self.possible_offsets[v + 1] as usize]
-    }
-
-    pub(crate) fn has_possible(&self) -> bool {
-        !self.possible_edges.is_empty()
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -2414,5 +2364,306 @@ impl Graph {
                 .map(|v| self.nodes[*v as usize].clone())
                 .collect(),
         })
+    }
+}
+
+/// What one stored formula mentions, for the static integrity audit: every
+/// rectangle its syntax names, on any branch, and the statically known
+/// rectangles among the direct arguments of its `SUM` calls.
+#[derive(Default)]
+pub(crate) struct Mentions {
+    pub areas: Vec<Rect>,
+    pub sums: Vec<Rect>,
+}
+
+/// The static mentions of every stored formula, by address. No probe, value
+/// or evaluation order is involved: only IronCalc's stored parse, its name
+/// definitions and the sheet catalog.
+pub(crate) fn static_mentions(model: &Model<'static>) -> Vec<(Key, Mentions)> {
+    let values = Values::default();
+    let mut resolver = Resolver::new(model, &values);
+    let mut out = Vec::new();
+    for (sheet, ws) in model.workbook.worksheets.iter().enumerate() {
+        let sheet = sheet as u32;
+        for (row, col, cell) in ws.sheet_data.cells() {
+            let Some(f) = cell.get_formula() else {
+                continue;
+            };
+            let Some((node, _)) = model
+                .parsed_formulas
+                .get(sheet as usize)
+                .and_then(|p| p.get(f as usize))
+            else {
+                continue;
+            };
+            let ctx = Ctx { sheet, row, col };
+            let mut mentions = Mentions::default();
+            resolver.mention(node, ctx, &mut Vec::new(), &mut Vec::new(), &mut mentions);
+            out.push(((sheet, row, col), mentions));
+        }
+    }
+    out
+}
+
+/// Local names in scope (LET bindings and LAMBDA parameters, innermost
+/// last) with their concrete reference-valued alternatives.
+type Locals = Vec<(String, Vec<Rect>)>;
+
+impl Resolver<'_> {
+    /// Records what `node` mentions and returns its concrete
+    /// reference-valued alternatives: what a `SUM` taking it as a direct
+    /// argument statically sums. `expanding` holds the names on the current
+    /// expansion path, which are cut when repeated.
+    fn mention(
+        &mut self,
+        node: &Node,
+        ctx: Ctx,
+        locals: &mut Locals,
+        expanding: &mut Vec<String>,
+        out: &mut Mentions,
+    ) -> Vec<Rect> {
+        use Node::*;
+        match node {
+            ReferenceKind { .. } | RangeKind { .. } => {
+                let rect = self.static_area(node, ctx);
+                out.areas.extend(rect);
+                rect.into_iter().collect()
+            }
+            OpRangeKind { left, right } => {
+                let a = self.mention(left, ctx, locals, expanding, out);
+                let b = self.mention(right, ctx, locals, expanding, out);
+                let named = |n: &Node| {
+                    matches!(
+                        n,
+                        ReferenceKind { .. } | RangeKind { .. } | DefinedNameKind { .. }
+                    )
+                };
+                match (&a[..], &b[..]) {
+                    ([a], [b]) if named(left) && named(right) && a.sheet == b.sheet => {
+                        let span = Rect::new(a.sheet, a.r1, a.c1, b.r2, b.c2);
+                        out.areas.extend(span);
+                        span.into_iter().collect()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            OpIntersectKind { left, right } => {
+                let a = self.operand_areas(left, ctx, locals, expanding, out);
+                let b = self.operand_areas(right, ctx, locals, expanding, out);
+                let overlap: Vec<Rect> = a
+                    .iter()
+                    .flat_map(|x| {
+                        b.iter().filter_map(move |y| {
+                            let (r1, c1) = (x.r1.max(y.r1), x.c1.max(y.c1));
+                            let (r2, c2) = (x.r2.min(y.r2), x.c2.min(y.c2));
+                            (x.sheet == y.sheet && r1 <= r2 && c1 <= c2)
+                                .then(|| Rect::new(x.sheet, r1, c1, r2, c2))
+                                .flatten()
+                        })
+                    })
+                    .collect();
+                out.areas.extend(overlap.iter().copied());
+                overlap
+            }
+            OpUnionKind(parts) => parts
+                .iter()
+                .flat_map(|p| self.mention(p, ctx, locals, expanding, out))
+                .collect(),
+            DefinedNameKind {
+                name,
+                formula,
+                scope,
+                ..
+            } => {
+                // IronCalc parses a LET identifier that spells a workbook
+                // name as that name: the binding still shadows it.
+                if let Some((_, areas)) = locals
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                {
+                    return areas.clone();
+                }
+                let key = name.to_uppercase();
+                if expanding.contains(&key) {
+                    return Vec::new();
+                }
+                match self.name(formula, *scope) {
+                    Some(NameDef::Area(rect)) => {
+                        out.areas.extend(rect);
+                        rect.into_iter().collect()
+                    }
+                    Some(NameDef::Expr(expr)) => {
+                        expanding.push(key);
+                        let areas = self.mention(&expr, ctx, &mut Vec::new(), expanding, out);
+                        expanding.pop();
+                        areas
+                    }
+                    None => Vec::new(),
+                }
+            }
+            NamedVariableKind { name, .. } => locals
+                .iter()
+                .rev()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, areas)| areas.clone())
+                .unwrap_or_default(),
+            FunctionKind { args, .. } => {
+                let fun = self.functions.of(node);
+                if fun == Fun::Let && args.len() % 2 == 1 {
+                    let depth = locals.len();
+                    for pair in args[..args.len() - 1].chunks(2) {
+                        let areas = self.mention(&pair[1], ctx, locals, expanding, out);
+                        if let NamedVariableKind { name, .. } | DefinedNameKind { name, .. } =
+                            &pair[0]
+                        {
+                            locals.push((name.clone(), areas));
+                        }
+                    }
+                    let result = self.mention(&args[args.len() - 1], ctx, locals, expanding, out);
+                    locals.truncate(depth);
+                    return result;
+                }
+                let alternatives: Vec<Vec<Rect>> = args
+                    .iter()
+                    .map(|a| self.mention(a, ctx, locals, expanding, out))
+                    .collect();
+                match fun {
+                    Fun::Sum => {
+                        out.sums.extend(alternatives.into_iter().flatten());
+                        Vec::new()
+                    }
+                    Fun::If | Fun::Choose => alternatives.into_iter().skip(1).flatten().collect(),
+                    _ => Vec::new(),
+                }
+            }
+            LambdaDefKind { parameters, body } => {
+                let depth = locals.len();
+                // Parameters shadow outer names; their field is private to
+                // the parser, so the name is read from its debug form.
+                for p in parameters {
+                    let debug = format!("{p:?}");
+                    let name = debug
+                        .split_once("name: \"")
+                        .and_then(|(_, rest)| rest.split_once('"'))
+                        .map(|(name, _)| name.to_string());
+                    match name {
+                        Some(name) => locals.push((name, Vec::new())),
+                        // Unreadable: shadow every outer local.
+                        None => locals.extend(
+                            locals[..depth]
+                                .iter()
+                                .map(|(n, _)| (n.clone(), Vec::new()))
+                                .collect::<Vec<_>>(),
+                        ),
+                    }
+                }
+                self.mention(body, ctx, locals, expanding, out);
+                locals.truncate(depth);
+                Vec::new()
+            }
+            LambdaCallKind { lambda, args } => {
+                self.mention(lambda, ctx, locals, expanding, out);
+                for arg in args {
+                    self.mention(arg, ctx, locals, expanding, out);
+                }
+                Vec::new()
+            }
+            NamedFunctionKind { name, args, .. } => {
+                for arg in args {
+                    self.mention(arg, ctx, locals, expanding, out);
+                }
+                let key = name.to_uppercase();
+                if !expanding.contains(&key) {
+                    if let Some((formula, scope, parameters)) = self.named_function(name, ctx.sheet)
+                    {
+                        let mut params: Locals =
+                            parameters.into_iter().map(|p| (p, Vec::new())).collect();
+                        match self.name(&formula, scope) {
+                            Some(NameDef::Area(rect)) => out.areas.extend(rect),
+                            Some(NameDef::Expr(expr)) => {
+                                expanding.push(key);
+                                self.mention(&expr, ctx, &mut params, expanding, out);
+                                expanding.pop();
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            UnaryKind { right, .. }
+            | ImplicitIntersection { child: right, .. }
+            | SpillRangeOperator { child: right } => {
+                self.mention(right, ctx, locals, expanding, out);
+                Vec::new()
+            }
+            OpSumKind { left, right, .. }
+            | OpProductKind { left, right, .. }
+            | OpPowerKind { left, right }
+            | CompareKind { left, right, .. }
+            | OpConcatenateKind { left, right } => {
+                self.mention(left, ctx, locals, expanding, out);
+                self.mention(right, ctx, locals, expanding, out);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The areas of an operand of the intersection operator. A plain
+    /// reference contributes only to the overlap, not as a mention of its
+    /// own; anything else is walked as usual.
+    fn operand_areas(
+        &mut self,
+        node: &Node,
+        ctx: Ctx,
+        locals: &mut Locals,
+        expanding: &mut Vec<String>,
+        out: &mut Mentions,
+    ) -> Vec<Rect> {
+        match node {
+            Node::ReferenceKind { .. } | Node::RangeKind { .. } => {
+                self.static_area(node, ctx).into_iter().collect()
+            }
+            _ => {
+                let mut inner = Mentions::default();
+                let areas = self.mention(node, ctx, locals, expanding, &mut inner);
+                out.sums.extend(inner.sums);
+                out.areas
+                    .extend(inner.areas.into_iter().filter(|a| !areas.contains(a)));
+                areas
+            }
+        }
+    }
+
+    /// A reference or range bound at the formula's position.
+    fn static_area(&mut self, node: &Node, ctx: Ctx) -> Option<Rect> {
+        match self.area(node, ctx, &mut Sink::default(), false) {
+            Ref::Area { rect, .. } => rect,
+            _ => None,
+        }
+    }
+
+    /// The body, scope and parameter names of the named function `name` as
+    /// seen from `sheet`: a function local to that sheet first, then a
+    /// workbook function (upstream `get_parsed_named_function`).
+    fn named_function(&self, name: &str, sheet: u32) -> Option<(String, Option<u32>, Vec<String>)> {
+        let workbook = &self.model.workbook;
+        let id = workbook.worksheets.get(sheet as usize).map(|w| w.sheet_id);
+        let matching = |local: bool| {
+            workbook.named_functions.iter().find(|f| {
+                f.name.eq_ignore_ascii_case(name)
+                    && if local {
+                        f.sheet_id.is_some() && f.sheet_id == id
+                    } else {
+                        f.sheet_id.is_none()
+                    }
+            })
+        };
+        let f = matching(true).or_else(|| matching(false))?;
+        let scope = f.sheet_id.and(Some(sheet));
+        let parameters = f.parameters.iter().map(|p| p.name.clone()).collect();
+        Some((f.formula.clone(), scope, parameters))
     }
 }
