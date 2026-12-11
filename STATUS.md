@@ -412,3 +412,33 @@ Node, Bun and workerd returned byte-identical snapshots for every artifact: 41 /
 | same, fresh seed 205398758289919325 | exit 0 |
 | `scripts/verify.sh` on the 89c8e5a tree (M5 seed 3527420241577937277) | exit 0: `M2 debug=0 release=0 evaluator=0`, `Semantic gates: M3=0 M4=0 M5=0` |
 
+
+## Milestone 6
+
+Done under `docs/contracts/m6.md`. No change to `engine-base` or `engine-core`, and no evaluator hook. Three new crates and the Worker:
+
+- **`engine-facade`** (generator and runtime). `generate(book, app.facade.json, budget)` parses the closed grammar, loads the book (with_schema, then every authored cell in order as tx 1), describes it within the token budget, resolves every stable key against that description, and dry-runs each write on a scratch copy to learn the one cell the engine resolves it to. It emits a self-contained bundle (`chiselkit-facade/1`: book, tools, budget and a SHA-256 over their canonical JSON) or a typed refusal:
+  - `InvalidFacade`: not 3–8 tools; duplicate or reserved names (`trace_cell`, `set_cell`, `apply_batch`, `apply_semantic_patch`, `get_cell`, `describe_model` and other engine operations, case-insensitive); a schema keyword outside the enforced set (object with `properties`, `required`, `additionalProperties: false`; per property `type` number/integer/boolean/string, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `enum`, `minLength`, `maxLength`); inverted bounds; arguments without exactly one binding; one alias naming two KPIs; an unresolvable or ambiguous `p`/`k`; a name that is not one fixed writable rectangle; a write onto a formula or spilled cell or onto a declared output; two arguments of one tool writing the same cell.
+  - `UndeclaredExtent`: any `t` binding, a `k` binding used as a write, an `n` offset outside its rectangle.
+  - `BudgetExceeded` (or the engine's `BudgetUnverified`): the complete catalogue does not fit the budget.
+- **Runtime.** `Facade` owns the workbook privately. Its surface is `load`, `restore`, `tools`, `call`, `journal`, `tx` and `state_digest`; there is no cell, edit, patch or workbook accessor. Dispatch is a lookup in the declared tools plus `trace_cell`; anything else is `UnknownTool`. A call validates its arguments against the closed schema, builds one M4 patch of `p`/`n` operations (numbers in shortest round-trip text, text always `'`-quoted, booleans `TRUE`/`FALSE`), commits it as one M2 delta with the host's edit clock and seed, and returns only that tool's KPIs as tagged M2 values from the committed state. Reads, traces and refusals commit nothing. `trace_cell` returns the engine's M3 proof for a declared alias. Restore requires the first journal entry to be the bundle's own load, replays every delta with its recorded clock and seed, and requires each to reproduce byte-identically. A running bundle describes without a budget (the generator already enforced it), so no host depends on the tokenizer.
+- **`engine-facade-cli`** (rmcp 3.13.0). `generate` writes the bundle atomically or ends stderr with the JSON refusal and exits 1. `stdio --bundle --host [--journal file.jsonl]` serves MCP 2025-06-18 over NDJSON stdio with only the tools capability; with `--journal` it appends every committed delta (the load included) and restores from it on the next start.
+- **`engine-facade-wasm`** (wasm-bindgen 0.2.130, `--target web`, no tokenizer). Exports only `facade_new`, `facade_restore`, `facade_tools`, `facade_call`, `facade_journal`, `facade_journalSince`, `facade_stateDigest` and binding glue.
+- **`facade/worker/`** (`npm ci && npm run build`). Builds the WASM, builds `wasm-bindgen-cli` at the pinned version into `target/m6-tools` if absent, and bundles `src/index.ts` with esbuild into `dist/worker.mjs` importing `./facade.wasm`. The Worker routes only `POST /mcp/<workbook-id>` to `FacadeObject`, a SQLite Durable Object keyed by workbook ID, which runs the MCP SDK 1.32.2 low-level `Server` over stateless Streamable HTTP. Journal rows and the audit commitment are written in one `transactionSync`; a failed write drops the in-memory facade so the next request replays the journal.
+
+| Artifact | raw B | `.br` B | gzip B |
+| --- | --- | --- | --- |
+| `dist/facade.wasm` | 4,760,090 | 783,015 | 1,236,060 |
+| `dist/worker.mjs` | 648,577 | 107,048 | – |
+| `target/release/engine-facade-cli` (macOS arm64, tokenizer linked) | 15,030,080 | – | – |
+
+The first build had the tokenizer linked into the WASM (9,966,578 B raw, 2,344,645 B brotli, 3,405,156 B gzip, over the 3 MB free-plan Worker limit); it passed the same gate.
+
+### Verify (David's MBP, M4 Pro, macOS arm64, rustc 1.99.0, Node 24.20.0, workerd 1.20261209.1)
+
+| Run | Result |
+| --- | --- |
+| `M6_SEED=73 scripts/verify.sh --m6-only` | exit 0 |
+| `M6_DEEP=1 M6_SEED=8675309 scripts/verify.sh --m6-only` | exit 0 (10 oracle stages per model) |
+| `M6_DEEP=1 M6_SEED=8402455938417844 scripts/verify.sh --m6-only` (fresh) | exit 0 (tokenizer-linked WASM build) |
+| `cargo test -p engine-facade` | 4/4 |
