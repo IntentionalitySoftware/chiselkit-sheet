@@ -6,6 +6,8 @@
 //! recalculates the whole workbook, and the diff is derived by comparing
 //! every cell's typed value before and after the batch.
 
+#[cfg(test)]
+mod coverage;
 mod integrity;
 mod journal;
 mod lineage;

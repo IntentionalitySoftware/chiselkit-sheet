@@ -831,22 +831,29 @@ impl<'a> Scan<'a> {
     }
 
     /// Read routes for the fields of one sheet that no table, parameter or
-    /// KPI locates, so that no layout rule can lose a field. A field lies in
-    /// a group of touching cells that holds some literal text (a lone
-    /// unlabelled formula has no authored label to be found under), and is a
-    /// value (a formula, or a literal that is not text) or a label (literal
-    /// text directly left of or above a value). It has a route when it is a
-    /// `p` or `k` cell, lies in a `t` column whose header is unique in its
-    /// table (a blank corner over row keys included), or, for a label, when
-    /// the nearest cell to its right is a `p` or `k` cell. Each vertical run of unrouted fields becomes a one-column
-    /// table under the text directly above it, or else under its own first
-    /// cell; side-by-side runs over the same rows share one table.
+    /// KPI locates, so that no layout rule can lose a field. Every authored
+    /// cell is a field, except in a group of touching cells that is a single
+    /// cell (a title or note) or holds no literal text (an unlabelled
+    /// computation has no authored label to be found under), and except a
+    /// caption: text in the all-text rows directly above a table's field row
+    /// and within its columns, each such row sparser than the next (the
+    /// locked catalogues give captions no route). A field has a
+    /// route at its own address when it is a `p` or `k` cell, lies in a `t`
+    /// column whose header is unique in its table (header row included; a
+    /// blank corner over row keys counts), or is literal text that labels the
+    /// nearest cell to its right: that cell is a `p` or `k` keyed by the text
+    /// (`Cash`, `Cash / Closing`) or by a schema name. Each vertical run of
+    /// unrouted fields becomes a one-column table under the text directly
+    /// above it, or else under its own first cell; side-by-side runs over the
+    /// same rows share one table. A fallback header is always the authored
+    /// input of its cell, so it never names a field wrongly.
     fn fallback(
         &self,
         index: usize,
         tables: &[Table],
         params: &[Entry],
         kpis: &[Entry],
+        names: &BTreeSet<Entry>,
     ) -> Vec<Table> {
         let sheet = &self.sheets[index];
         let entries: BTreeSet<(i32, i32)> = params
@@ -855,6 +862,13 @@ impl<'a> Scan<'a> {
             .filter(|e| e.sheet_id == sheet.id)
             .map(|e| (e.row, e.col))
             .collect();
+        let mut labels: BTreeMap<(u32, i32, i32), Vec<Key>> = BTreeMap::new();
+        for e in params.iter().chain(kpis).filter(|e| e.sheet_id == sheet.id) {
+            labels
+                .entry((e.sheet_id, e.row, e.col))
+                .or_default()
+                .push((e.label.as_str(), names.contains(e)));
+        }
         let mut columns: BTreeSet<(i32, i32, i32)> = BTreeSet::new();
         for table in tables.iter().filter(|t| t.sheet_id == sheet.id) {
             for (j, header) in table.headers.iter().enumerate() {
@@ -870,29 +884,61 @@ impl<'a> Scan<'a> {
         };
         let text =
             |at: (i32, i32)| sheet.kind(at) == Some(Kind::Literal) && self.is_text(index, at);
-        let value = |at: (i32, i32)| match sheet.kind(at) {
-            Some(Kind::Formula(..)) => true,
-            Some(Kind::Literal) => !self.is_text(index, at),
-            _ => false,
-        };
-        let labelled: BTreeSet<(i32, i32)> = regions(sheet)
-            .into_iter()
-            .filter(|region| region.iter().any(|&at| text(at)))
-            .flatten()
+        let heads: Vec<(i32, i32, i32)> = tables
+            .iter()
+            .filter(|t| t.sheet_id == sheet.id)
+            .map(|t| {
+                (
+                    t.header_row,
+                    t.first_col,
+                    t.first_col + t.headers.len() as i32 - 1,
+                )
+            })
             .collect();
-        let mut lost: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
-        for &(r, c) in &labelled {
-            let label = text((r, c)) && (value((r, c + 1)) || value((r + 1, c)));
-            if !(value((r, c)) || label) || entries.contains(&(r, c)) || in_table((r, c)) {
+        let mut fields: BTreeSet<(i32, i32)> = BTreeSet::new();
+        for region in regions(sheet) {
+            if region.len() < 2 || !region.iter().any(|&at| text(at)) {
                 continue;
             }
-            let labels = label
-                && sheet
-                    .cells
-                    .range((r, c + 1)..=(r, i32::MAX))
-                    .next()
-                    .is_some_and(|(at, _)| entries.contains(at));
-            if !labels {
+            let row = |r: i32| region.range((r, i32::MIN)..=(r, i32::MAX));
+            // A caption: authored text in all-text rows above a table's
+            // field row, each row sparser than the one below it.
+            let caption = |(r, c): (i32, i32)| {
+                heads.iter().any(|&(h, left, right)| {
+                    h > r
+                        && (left..=right).contains(&c)
+                        && row(h).next().is_some()
+                        && (r..h).all(|k| {
+                            row(k).all(|&at| text(at)) && row(k).count() < row(k + 1).count()
+                        })
+                })
+            };
+            fields.extend(
+                region
+                    .iter()
+                    .filter(|&&at| sheet.raw(at).is_some_and(|raw| !raw.is_empty()))
+                    .filter(|&&at| !caption(at)),
+            );
+        }
+        let mut lost: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
+        for &(r, c) in &fields {
+            if entries.contains(&(r, c)) || in_table((r, c)) {
+                continue;
+            }
+            let row_label = text((r, c))
+                && sheet.raw((r, c)).is_some_and(|raw| {
+                    let line = format!("{raw} / ");
+                    sheet
+                        .cells
+                        .range((r, c + 1)..=(r, i32::MAX))
+                        .next()
+                        .and_then(|(at, _)| labels.get(&(sheet.id, at.0, at.1)))
+                        .is_some_and(|keys| {
+                            keys.iter()
+                                .any(|(key, named)| *named || *key == raw || key.starts_with(&line))
+                        })
+                });
+            if !row_label {
                 lost.entry(c).or_default().push(r);
             }
         }
@@ -970,6 +1016,9 @@ impl<'a> Scan<'a> {
 }
 
 type Rect = (i32, i32, i32, i32);
+
+/// A catalogue key, and whether it is a schema name.
+type Key<'a> = (&'a str, bool);
 
 /// Each row's maximal runs, stacked down while consecutive rows share a span.
 fn stacked_runs(cells: &BTreeSet<(i32, i32)>) -> Vec<Rect> {
@@ -1309,7 +1358,7 @@ impl Workbook {
         let names: BTreeSet<Entry> = named.iter().cloned().collect();
         params.extend(named);
         for index in 0..scan.sheets.len() {
-            let routes = scan.fallback(index, &tables, &params, &kpis);
+            let routes = scan.fallback(index, &tables, &params, &kpis, &names);
             tables.extend(routes);
         }
         let tab = |id: u32| self.ids.iter().position(|x| *x == id).unwrap_or(usize::MAX);
