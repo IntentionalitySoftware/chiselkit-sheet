@@ -41,6 +41,8 @@ def campaign(f, clean, oracle, rng):
     entries = _entries(clean)
     base, tamper, merge, split, repair = [], [], [], [], []
     silent, overrides, orphans, separate, merged, retained = [], [], [], [], [], []
+    more_base, more_tamper, more_merge, more_split, more_repair = [], [], [], [], []
+    more_orphans, more_retained, more_cycles = [], [], []
 
     def choose_numeric(sheet):
         return sorted(a for a, (_, val, stored) in entries.items()
@@ -107,11 +109,28 @@ def campaign(f, clean, oracle, rng):
                 tamper.append((*a, str(rng.randint(-200, 200))))
                 repair.append((*a, ""))
             base.append((tab, adj, w + 1, "77"))
-            orphans.append(_flag(ORPHAN, *group))
+            if i % 3 == 0:
+                orphans.append(_flag(ORPHAN, *group))
         _, adj, col = groups[0][0]
         merge.append((other, r, 6, f"=Audit!{chr(64+col)}{adj}"))
         split.append((other, r, 6, ""))
-        retained.append(_flag(ORPHAN, *groups[1]))
+        if i % 3 == 0:
+            retained.append(_flag(ORPHAN, *groups[1]))
+        else:
+            # Keep the dynamic rectangle and adjacent numbers untouched as negatives.
+            # Seed a second, explicitly named rectangle in AA:AE for positive coverage.
+            explicit = f"Audit!AA{r}:A{last}{r+h-1}"
+            more_base.append((other, r, 27, f"=SUM({explicit},{explicit})"))
+            for n, group in enumerate(groups):
+                shifted = [(sid, row, c + 26) for sid, row, c in group]
+                for a in shifted:
+                    more_tamper.append((*a, "42"))
+                    more_repair.append((*a, ""))
+                more_orphans.append(_flag(ORPHAN, *shifted))
+                if n == 1:
+                    more_retained.append(_flag(ORPHAN, *shifted))
+            more_merge.append((other, r, 28, f"=Audit!A{chr(64+col)}{adj}"))
+            more_split.append((other, r, 28, ""))
 
         # Two cross-sheet SCCs joined in only one direction until a return
         # edge is added. A downstream caller is never a component member.
@@ -125,8 +144,13 @@ def campaign(f, clean, oracle, rng):
         merge.append((*v, f"=Audit!R{r}+Audit!P{r}"))
         split.append((*v, f"=Audit!R{r}"))
         repair.extend([(*p, "=1"), (*u, "=2"), (*self_ref, "=0")])
-        separate.extend([_flag(CYCLE, p, q), _flag(CYCLE, u, v), _flag(CYCLE, self_ref)])
-        merged.extend([_flag(CYCLE, p, q, u, v), _flag(CYCLE, self_ref)])
+        separate.extend([_flag(CYCLE, p, q), _flag(CYCLE, u, v)])
+        merged.append(_flag(CYCLE, p, q, u, v))
+        explicit_self = (other, r, 23)
+        more_base.append((*explicit_self, "=0"))
+        more_tamper.append((*explicit_self, f"=IF(FALSE,W{r},1)"))
+        more_repair.append((*explicit_self, "=0"))
+        more_cycles.append(_flag(CYCLE, explicit_self))
 
     rng.shuffle(tamper)
     r = rng.choice(rows)
@@ -136,13 +160,23 @@ def campaign(f, clean, oracle, rng):
     ordinary = _ordered(all_overrides + orphans + separate)
     wanted = [[], [], ordinary, _ordered(all_overrides + edge_orphans + retained + merged),
               ordinary, [], []]
-    snaps = run(oracle, s)
-    assert_silent_tamper(snaps[1], snaps[2], silent)
-    for tx, (got, want) in enumerate(zip(expected_flags(s, snaps), wanted, strict=True), 1):
-        check(got == want, f"tx {tx}: oracle/referee disagrees with planted labels; "
-              f"missing={[flag for flag in want if flag not in got][:2]}, "
-              f"extra={[flag for flag in got if flag not in want][:2]}")
-    return s, wanted
+    extra_edits = ([], more_base, more_tamper, more_merge, more_split, more_repair, [])
+    static = {**s, "steps": [_step(step["cells"] + edits)
+                             for step, edits in zip(s["steps"], extra_edits, strict=True)]}
+    more_faults = more_orphans + more_cycles
+    extra_labels = ([], [], more_faults, more_retained + more_cycles, more_faults, [], [])
+    fortified = [_ordered(old + new) for old, new in zip(wanted, extra_labels, strict=True)]
+    for label, book, reports in [("original-seed", s, wanted), ("static-seed", static, fortified)]:
+        snaps = run(oracle, book)
+        assert_silent_tamper(snaps[1], snaps[2], silent)
+        actual = expected_flags(book, snaps)
+        for tx, (got, want) in enumerate(zip(actual, reports, strict=True), 1):
+            check(got == want, f"{label} tx {tx}: oracle/referee disagrees with planted labels; "
+                  f"missing={[flag for flag in want if flag not in got][:2]}, "
+                  f"extra={[flag for flag in got if flag not in want][:2]}")
+        if label == "static-seed":
+            check(len(actual[2]) >= 411, "positive static fault coverage fell below 411/book")
+        yield label, book, actual
 
 
 def main():
@@ -150,6 +184,8 @@ def main():
     parser.add_argument("--seed", type=int, default=73173)
     parser.add_argument("--fixture", choices=[p.stem for p in FIXTURES.glob("*.json")])
     parser.add_argument("--micro-only", action="store_true")
+    parser.add_argument("--oracle-only", action="store_true",
+                        help="audit all planted labels without building or running the candidate")
     parser.add_argument("--profile", choices=["debug", "release"], default="release")
     args = parser.parse_args()
     print(f"Integrity campaign: seed={args.seed} profile={args.profile}", flush=True)
@@ -177,11 +213,15 @@ def main():
             clean, = run(oracle, original)
             check(expected_flags(original, [clean]) == [[]], f"{path.stem}: unclean fixture")
             jobs.append((path.stem + "/original", original, [[]]))
-            s, labels = campaign(f, clean, oracle, rng)
-            jobs.append((path.stem, s, labels))
-            counts = dict(Counter(f["kind"] for f in labels[2]))
-            print(f"  oracle {path.stem}: silent=128 faults={counts}", flush=True)
+            for label, s, labels in campaign(f, clean, oracle, rng):
+                jobs.append((path.stem + "/" + label, s, labels))
+                counts = dict(Counter(f["kind"] for f in labels[2]))
+                print(f"  oracle {path.stem}/{label}: silent=128 faults={counts} "
+                      f"transactions={[len(report) for report in labels]}", flush=True)
 
+    if args.oracle_only:
+        print("All oracle/referee reports match their planted labels.")
+        return
     candidate = build(args.profile, "candidate")
     failed = []
 
