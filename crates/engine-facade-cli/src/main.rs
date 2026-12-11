@@ -132,11 +132,10 @@ struct Trace(bool);
 impl Trace {
     fn event(self, action: &str, rid: u64, tx: u64) {
         if self.0 {
+            let line =
+                format!("M7 {{\"action\":\"{action}\",\"state\":{{\"rid\":{rid},\"tx\":{tx}}}}}\n");
             let mut log = io::stderr().lock();
-            let _ = writeln!(
-                log,
-                "M7 {{\"action\":\"{action}\",\"state\":{{\"rid\":{rid},\"tx\":{tx}}}}}"
-            );
+            let _ = log.write_all(line.as_bytes());
             let _ = log.flush();
         }
     }
