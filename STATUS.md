@@ -506,10 +506,41 @@ No M1 to M3 test uses a criteria function over ranges of different shapes, and e
 
 Catalogues and budgets are unchanged: no locked or regression book uses a criteria function over mismatched shapes.
 
+### Verification round 8 (CHIS-69): named callbacks and folded text
+
+Round eight found one more read in the round-seven named-function class. With `Permit = LAMBDA(addr, IF(INDIRECT(addr)="SH"&"IP", 7, 0))` and D2 = `HOLD`, `=MAP({"D2"}, Permit)` reads D2, and `SHIP` there moves the result from 0 to 7. D2 had no route. `=Permit("D2")` was covered: round seven expanded a named function only where it is called by name, and IronCalc parses a bare `Permit` as a variable that it resolves to the function at evaluation. The counterfactual missed it too, because it tried `SH` and `IP` and never `SHIP`.
+
+**Rule.** A formula that mentions a defined name whose definition, followed through the names that definition mentions, holds a dynamic read (`INDIRECT`, `OFFSET`, a computed range endpoint, a criteria function reshaping a computed range) has unbounded reads, and the workbook exempts nothing. The mention can be a call, a bare name, a callback handed to `MAP`, `REDUCE`, `SCAN`, `BYROW`, `BYCOL` or `MAKEARRAY`, a `LET` binding, a branch of `IF` or `CHOOSE`, or another name. This applies to plain names too (`Dyn = IF(INDIRECT("D2")="SHIP",7,0)`), which the lineage graph already places: there the rule is the Captain's safety margin, not a known hole. A `LET` variable or `LAMBDA` parameter that shadows a function's name is not a mention. `lineage.rs`: `Mentions::absorb`, `function_mentions`.
+
+The rule is in the static mentions only. `trace_cell` and `verify_integrity` are as they were, so M3's results cannot move.
+
+**Checker.**
+
+- **Folded probes.** Before the literals, the counterfactual writes what every constant sub-expression of the case's formulas and names comes to: `"SH"&"IP"`, `UPPER("ship")`, `CONCAT("HO","LD")`, `LEFT("OPENED",4)`, `">"&5+1` (then treated as a criterion). The checker finds the sub-expressions by splitting the authored text at operators and argument lists, takes those with no reference, name, variable or position-dependent function, and has IronCalc evaluate each alone in an empty workbook. Nothing of this engine's reads is consulted.
+- **Generator.** About one case in eight adds a function that reads a decoration through `INDIRECT` and compares it with folded text, handed over as a named callback (`MAP`, `REDUCE`, `MAKEARRAY`, inside `SUM`), through a `LET` binding, an alias name or another named function, inline, or kept in a plain name.
+
+| Engine | New checker, 20,041 cases |
+| --- | --- |
+| round seven (`1300f53`) | 223 fail, all by the counterfactual |
+| round seven, checker without folded probes | 95 fail: folding finds the other 127 cases |
+| this fix | 0 fail |
+| this fix without the bare-name clause | 223 fail |
+| this fix without the plain-name clause | 0 fail |
+
+No random case tells the plain-name clause from its absence, because the lineage graph already places those reads; `round_eight_a_name_with_a_dynamic_read_exempts_nothing` pins it instead. It costs exemptions: 47,578 inert cells are accepted without a route in the 20,041 cases, against 48,437 without the clause.
+
+Six round-eight seeds joined the corpus (`LET`, `REDUCE`, an alias, `SUM(MAP())`, a nested named function, `MAP`); a round-four corpus seed (5175194756178243167) now also carries a `MAKEARRAY` callback. The five round-seven seeds still fail on the round-six engine.
+
+`M4_COVERAGE_CASES=20000 cargo test --release -p engine-core --lib` passes in 28 s on 4 threads (20,047 cases: 47,578 inert cells accepted without a route, 6,643 spelled decorations required to have one, 4,476 more found live beyond the formula text). `tests/m4/round4_statements.py --seed 73` is 0/10 failed with `PASS mapped-permit@73`. Catalogues and budgets are unchanged.
+
+**Not covered.** `BYROW`, `BYCOL` and `MAP` over a range hand the callback values, not references, so `OFFSET` on the parameter is `#VALUE!` in IronCalc and reads nothing; the rule still routes those workbooks. A constant the checker cannot fold (one that needs a cell, a name or a `LET` variable) is tried only through its literals.
+
 ### Verify (4 vCPU cloud machine, rustc 1.99.0)
 
 | Run | Result | Wall |
 | --- | --- | --- |
+| `scripts/verify.sh`, round-eight fix `a2ee9b9` (M2/M3 seed 4282601687259028737, M4 seed 1761739981054728533) | exit 0, `M3 red team` debug and release `lineage=0 integrity=0 static=0`, `Semantic gates: M3=0 M4=0` | 1,647 s |
+| `M4_DEEP=1 scripts/verify.sh --m4-only --profile release`, round-eight fix, fresh seed 4495665514186991589 | exit 0, detection 0/17, reducers 0/5, statements 0/10, `original=0 novel-safety=0`, worst 1,136 / 139 | 620 s |
 | `scripts/verify.sh`, round-seven fix `7b731b2` (M2/M3 seed 209566490801331698, M4 seed 1738590278980002530) | exit 0, `M3 red team` debug and release `lineage=0 integrity=0 static=0`, `Semantic gates: M3=0 M4=0` | 1,654 s |
 | `M4_DEEP=1 scripts/verify.sh --m4-only --profile release`, round-seven fix, seeds 73 and 1960265055036459980 | exit 0 each, 90 books, detection 0/17, reducers 0/5, statements 0/9, worst 1,140 / 142 | 790 s, 604 s |
 | `scripts/verify.sh`, round-six fix `0255a0c` (M2 seed 1861344791815281618, M4 seed 1023836161140371076) | exit 0, `Semantic gates: M3=0 M4=0` | 1,608 s |
