@@ -93,6 +93,17 @@ const READ_CORPUS: &[u64] = &[
     17085912917153415332,
     2702474950017950630,
     6398282073572291538,
+    // Round eight (`1300f53`): 222 of 20,041 cases had a cell that a named
+    // function reads through INDIRECT when it is handed over as a callback,
+    // bound by LET, reached through another name or called from another
+    // named function, and that had no route; 127 of them found only by a
+    // probe folded from constant text.
+    9135362479775579826,
+    15555924782051933516,
+    7423699767007607098,
+    11769255283996416947,
+    947490857251321887,
+    15826976547425322987,
 ];
 
 const DEFAULT_CASES: u64 = 3000;
@@ -610,6 +621,73 @@ fn generate_read(seed: u64) -> Case {
         };
         case.cells.insert(host, input);
     }
+    // Callbacks: a function that reads the decoration through INDIRECT and
+    // compares it with a text that only exists once its constant operands
+    // are folded, handed over by name (to MAP, REDUCE or MAKEARRAY, through
+    // a LET binding, another name or another named function), inline, or
+    // kept in a plain name. Drawn from its own stream.
+    let mut call = Rng(seed ^ 0xA54F_F53A_5F1D_36F1);
+    if call.chance(12) && !case.cells.is_empty() {
+        let (ts, tr, tc) = if !targets.is_empty() && call.chance(80) {
+            targets[call.below(targets.len() as u64) as usize]
+        } else {
+            *case
+                .cells
+                .keys()
+                .nth(call.below(case.cells.len() as u64) as usize)
+                .unwrap()
+        };
+        let host = (0..8)
+            .map(|_| (ts, call.range(1, 32), call.range(1, 12)))
+            .find(|at| !case.cells.contains_key(at) && *at != (ts, tr, tc));
+        if let Some(host) = host {
+            let tab = case.sheets.iter().find(|x| x.0 == ts).unwrap().1.clone();
+            let (col, addr) = (letters(tc), format!("{tab}!{}{tr}", letters(tc)));
+            let want = call.pick(&[
+                "\"SH\"&\"IP\"",
+                "\"S\"&\"HI\"&\"P\"",
+                "UPPER(\"ship\")",
+                "CONCAT(\"HO\",\"LD\")",
+                "LEFT(\"OPENED\",4)",
+                "\"SHIP\"",
+            ]);
+            let test = |read: &str| format!("IF({read}={want},7,0)");
+            let gate = format!("LAMBDA(a,{})", test("INDIRECT(a)"));
+            let mut name = |stem: &str, expression: String| {
+                case.names.push((stem.to_string(), expression));
+                stem.to_string()
+            };
+            let input = match call.below(9) {
+                0 => format!("=MAP({{\"{addr}\"}},{})", name("GateFn", gate)),
+                1 => format!("=LET(f,{},f(\"{addr}\"))", name("GateFn", gate)),
+                2 => {
+                    let step = format!("LAMBDA(acc,a,acc+{})", test("INDIRECT(a)"));
+                    format!("=REDUCE(0,{{\"{addr}\"}},{})", name("StepFn", step))
+                }
+                3 => {
+                    let gate = name("GateFn", gate);
+                    format!("=MAP({{\"{addr}\"}},{})", name("ViaFn", gate))
+                }
+                4 => format!("=SUM(MAP({{\"{addr}\"}},{}))", name("GateFn", gate)),
+                5 => format!("=MAP({{\"{addr}\"}},{gate})"),
+                6 => {
+                    let read = format!("INDIRECT(\"{tab}!{col}\"&(q+{}))", tr - 1);
+                    let make = format!("LAMBDA(q,z,{})", test(&read));
+                    format!("=MAKEARRAY(1,1,{})", name("MakeFn", make))
+                }
+                7 => {
+                    let gate = name("GateFn", gate);
+                    let outer = name("OuterFn", format!("LAMBDA(x,MAP(x,{gate}))"));
+                    format!("={outer}(\"{addr}\")")
+                }
+                _ => {
+                    let read = format!("INDIRECT(\"{addr}\")");
+                    format!("={}", name("DynRead", test(&read)))
+                }
+            };
+            case.cells.insert(host, input);
+        }
+    }
     case
 }
 
@@ -635,12 +713,33 @@ fn probes(case: &Case) -> Vec<String> {
             }
         }
     };
-    let formulas = case
-        .cells
-        .values()
-        .filter(|input| input.starts_with('='))
-        .chain(case.names.iter().map(|(_, expression)| expression));
-    for text in formulas {
+    // A criterion: its operator, then its operand, then the operand
+    // without wildcards, and the operand's neighbours when it is a number.
+    let criterion = |literal: &str, push: &mut dyn FnMut(String)| {
+        let operand = literal.trim_start_matches(['<', '>', '=']);
+        let plain: String = operand.chars().filter(|c| !"*?~".contains(*c)).collect();
+        push(literal.to_string());
+        push(operand.to_string());
+        push(plain.clone());
+        number(&plain, push);
+    };
+    let formulas = || {
+        case.cells
+            .values()
+            .filter(|input| input.starts_with('='))
+            .chain(case.names.iter().map(|(_, expression)| expression))
+    };
+    // First what the constant sub-expressions come to (`"SH"&"IP"`,
+    // `UPPER("ship")`): the text a comparison really tests.
+    for text in formulas() {
+        let mut constants = Vec::new();
+        let chars: Vec<char> = text.trim_start_matches('=').chars().collect();
+        constant_parts(case, &chars, 0, &mut constants);
+        for folded in constants.iter().filter_map(|c| fold(c)) {
+            criterion(&folded, &mut push);
+        }
+    }
+    for text in formulas() {
         let chars: Vec<char> = text.chars().collect();
         let mut i = 0;
         while i < chars.len() {
@@ -652,14 +751,7 @@ fn probes(case: &Case) -> Vec<String> {
                 }
                 let literal: String = chars[start + 1..i.min(chars.len())].iter().collect();
                 i += 1;
-                // A criterion: its operator, then its operand, then the
-                // operand without wildcards.
-                let operand = literal.trim_start_matches(['<', '>', '=']);
-                let plain: String = operand.chars().filter(|c| !"*?~".contains(*c)).collect();
-                push(literal.clone());
-                push(operand.to_string());
-                push(plain.clone());
-                number(&plain, &mut push);
+                criterion(&literal, &mut push);
             } else if chars[i].is_ascii_alphanumeric() || chars[i] == '.' {
                 while i < chars.len()
                     && (chars[i].is_ascii_alphanumeric() || "._$!:".contains(chars[i]))
@@ -689,6 +781,168 @@ fn probes(case: &Case) -> Vec<String> {
     }
     out.push(String::new());
     out
+}
+
+/// Functions whose answer depends on where or when they are evaluated, or
+/// that read cells: an expression calling one is not a constant.
+const NOT_CONSTANT: &[&str] = &[
+    "RAND",
+    "RANDBETWEEN",
+    "RANDARRAY",
+    "NOW",
+    "TODAY",
+    "INDIRECT",
+    "OFFSET",
+    "ROW",
+    "COLUMN",
+    "CELL",
+    "INFO",
+    "SHEET",
+    "SHEETS",
+    "LAMBDA",
+    "LET",
+];
+
+/// The pieces of `text` at nesting depth 0, outside strings, between the
+/// characters of `separators`.
+fn split(text: &[char], separators: &str) -> Vec<Vec<char>> {
+    let (mut parts, mut depth, mut quoted) = (vec![Vec::new()], 0, false);
+    for &c in text {
+        match c {
+            '"' => quoted = !quoted,
+            '(' | '{' if !quoted => depth += 1,
+            ')' | '}' if !quoted => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 && !quoted && separators.contains(c) {
+            parts.push(Vec::new());
+        } else {
+            parts.last_mut().unwrap().push(c);
+        }
+    }
+    parts.retain(|p| p.iter().any(|c| !c.is_whitespace()));
+    parts
+}
+
+/// Whether `text` is an expression of literals, operators and functions
+/// only: no reference, no name, no variable, no array, no error.
+fn is_constant(case: &Case, text: &[char]) -> bool {
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i];
+        if c == '"' {
+            i += 1;
+            while i < text.len() && text[i] != '"' {
+                i += 1;
+            }
+        } else if c.is_ascii_digit() || c == '.' {
+            while i + 1 < text.len() && (text[i + 1].is_ascii_alphanumeric() || text[i + 1] == '.')
+            {
+                i += 1;
+            }
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i + 1 < text.len() && (text[i + 1].is_ascii_alphanumeric() || text[i + 1] == '_')
+            {
+                i += 1;
+            }
+            let word: String = text[start..=i].iter().collect();
+            let called = text[i + 1..].iter().find(|c| !c.is_whitespace()) == Some(&'(');
+            let named = case.names.iter().any(|n| n.0.eq_ignore_ascii_case(&word));
+            let fixed = if called {
+                !named && !NOT_CONSTANT.contains(&word.to_ascii_uppercase().as_str())
+            } else {
+                ["TRUE", "FALSE"].contains(&word.to_ascii_uppercase().as_str())
+            };
+            if !fixed {
+                return false;
+            }
+        } else if !c.is_whitespace() && !"()+-*/^&=<>,%".contains(c) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The largest constant sub-expressions of a formula text that are more
+/// than one literal, found by splitting at operators and argument lists.
+/// Only the authored text is read.
+fn constant_parts(case: &Case, text: &[char], depth: usize, out: &mut Vec<String>) {
+    let trimmed: String = text.iter().collect::<String>().trim().to_string();
+    let text: Vec<char> = trimmed.chars().collect();
+    if text.is_empty() || depth > 16 {
+        return;
+    }
+    if is_constant(case, &text) {
+        let literal = trimmed.parse::<f64>().is_ok()
+            || (text[0] == '"'
+                && text.last() == Some(&'"')
+                && text.iter().filter(|c| **c == '"').count() == 2);
+        let word = text.iter().all(|c| c.is_ascii_alphabetic());
+        if !literal && !word && !out.contains(&trimmed) {
+            out.push(trimmed);
+        }
+        return;
+    }
+    for operators in ["=<>", "&", "+-", "*/", "^"] {
+        let parts = split(&text, operators);
+        if parts.len() > 1 {
+            for part in parts {
+                constant_parts(case, &part, depth + 1, out);
+            }
+            return;
+        }
+    }
+    // A call or a parenthesis that is the whole expression: its arguments.
+    let Some(open) = text.iter().position(|c| *c == '(') else {
+        return;
+    };
+    let whole = text.last() == Some(&')') && {
+        let (mut depth, mut quoted) = (0, false);
+        text[open..text.len() - 1].iter().all(|c| {
+            quoted ^= *c == '"';
+            if !quoted {
+                depth += i32::from(*c == '(') - i32::from(*c == ')');
+            }
+            depth > 0
+        })
+    };
+    if whole {
+        for part in split(&text[open + 1..text.len() - 1], ",") {
+            constant_parts(case, &part, depth + 1, out);
+        }
+    }
+}
+
+thread_local! {
+    static FOLDED: std::cell::RefCell<HashMap<String, Option<String>>> = Default::default();
+}
+
+/// What a constant expression comes to, evaluated alone in an empty
+/// workbook: a text, a number or a boolean, as it would be typed.
+fn fold(expression: &str) -> Option<String> {
+    if let Some(known) = FOLDED.with(|f| f.borrow().get(expression).cloned()) {
+        return known;
+    }
+    let value = (|| {
+        let mut book = Workbook::with_schema(&[(1, "Sheet1".to_string())], &[]).ok()?;
+        let op = Edit::Set {
+            sheet_id: 1,
+            row: 1,
+            col: 1,
+            input: format!("={expression}"),
+        };
+        book.apply_batch(vec![op], 1_700_000_000_000, 7).ok()?;
+        match book.cell_value(0, 1, 1).ok()? {
+            CellValue::Text(text) => Some(text),
+            CellValue::Number(n) => Some(format!("{n}")),
+            CellValue::Boolean(b) => Some(if b { "TRUE" } else { "FALSE" }.to_string()),
+            _ => None,
+        }
+    })();
+    FOLDED.with(|f| f.borrow_mut().insert(expression.to_string(), value.clone()));
+    value
 }
 
 /// The checker's own reading of formula text: the rectangles
@@ -1794,4 +2048,128 @@ fn round_seven_no_function_reads_an_unrouted_implicit_extent() {
         evaluated > 60,
         "only {evaluated} of the calls returned a value"
     );
+}
+
+/// CHIS-69: a named function that reads through `INDIRECT`, handed to `MAP`
+/// as a callback and not called by name. The cell it reads had no route,
+/// and the counterfactual never tried the text its comparison folds to.
+#[test]
+fn round_eight_a_named_callback_reads_what_its_definition_reads() {
+    let permit = (
+        "Permit",
+        "LAMBDA(addr,IF(INDIRECT(addr)=\"SH\"&\"IP\",7,0))",
+    );
+    let step = ("Step", "LAMBDA(acc,a,acc+IF(INDIRECT(a)=\"SHIP\",7,0))");
+    let routed = |case: &Case| {
+        let digest = digest(case);
+        ["p", "k"].iter().any(|kind| {
+            digest[kind]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e.as_array().unwrap()[1..] == [1, 2, 4].map(Value::from))
+        }) || in_table(digest["t"].as_array().unwrap(), case, (1, 2, 4))
+    };
+    for (formula, names) in [
+        ("=MAP({\"D2\"},Permit)", vec![permit]),
+        ("=Permit(\"D2\")", vec![permit]),
+        ("=SUM(MAP({\"D2\"},Permit))", vec![permit]),
+        ("=LET(f,Permit,MAP({\"D2\"},f))", vec![permit]),
+        ("=LET(f,Permit,f(\"D2\"))", vec![permit]),
+        ("=LAMBDA(f,f(\"D2\"))(Permit)", vec![permit]),
+        ("=MAP({\"D2\"},IF(TRUE,Permit,Permit))", vec![permit]),
+        ("=MAP({\"D2\"},Alias)", vec![permit, ("Alias", "Permit")]),
+        (
+            "=Outer(\"D2\")",
+            vec![permit, ("Outer", "LAMBDA(x,MAP(x,Permit))")],
+        ),
+        (
+            "=Outer(\"D2\")",
+            vec![permit, ("Outer", "LAMBDA(x,Permit(x))")],
+        ),
+        ("=REDUCE(0,{\"D2\"},Step)", vec![step]),
+        ("=SCAN(0,{\"D2\"},Step)", vec![step]),
+        (
+            "=MAKEARRAY(1,1,Make)",
+            vec![(
+                "Make",
+                "LAMBDA(q,z,IF(INDIRECT(\"D\"&(q+1))=UPPER(\"ship\"),7,0))",
+            )],
+        ),
+        (
+            "=Dyn",
+            vec![("Dyn", "IF(INDIRECT(\"D2\")=CONCAT(\"SH\",\"IP\"),7,0)")],
+        ),
+        (
+            "=MAP({\"D2\"},LAMBDA(a,IF(INDIRECT(a)=\"SH\"&\"IP\",7,0)))",
+            vec![],
+        ),
+    ] {
+        let case = book(&[(1, 2, 4, "HOLD"), (1, 5, 7, formula)], &names);
+        let moved = moves(&case, (1, 2, 4)).unwrap_or_default();
+        assert!(moved.contains("\"SHIP\""), "{formula}: {moved:?}");
+        assert!(routed(&case), "{formula}: no route");
+        assert_eq!(
+            check(&case, &mut Tally::default()),
+            Vec::<String>::new(),
+            "{formula}"
+        );
+    }
+}
+
+/// The probes include what constant text comes to, wherever it is written.
+#[test]
+fn round_eight_probes_fold_constant_text() {
+    for (formula, folded) in [
+        ("=IF(A1=\"SH\"&\"IP\",1,0)", "SHIP"),
+        ("=IF(\"S\"&\"HI\"&\"P\"=A1,1,0)", "SHIP"),
+        ("=IF(A1=UPPER(\"ship\"),1,0)", "SHIP"),
+        ("=IF(A1=CONCAT(\"SH\",\"IP\"),1,0)", "SHIP"),
+        ("=IF(A1=LEFT(\"SHIPPED\",2+2),1,0)", "SHIP"),
+        ("=COUNTIF(A1:A2,\">\"&5+1)", "7"),
+        ("=COUNTIF(A1:A2,\"SH\"&\"I*\")", "SHI"),
+        ("=IF(A1=3*4,1,0)", "12"),
+        ("=IF(AND(A1<>\"\",A1=TRIM(\" x y \")),1,0)", "x y"),
+        ("=Held(A1)", "SHIP"),
+    ] {
+        let case = book(
+            &[(1, 3, 3, formula)],
+            &[("Held", "LAMBDA(v,IF(v=\"SH\"&\"IP\",1,0))")],
+        );
+        let probes = probes(&case);
+        assert!(probes.iter().any(|p| p == folded), "{formula}: {probes:?}");
+    }
+    // Nothing that reads a cell or depends on its place is folded.
+    let case = book(&[(1, 3, 3, "=IF(A1=B1&\"x\",ROW()+1,Nm&\"y\")")], &[]);
+    let mut parts = Vec::new();
+    let text: Vec<char> = case.cells[&(1, 3, 3)][1..].chars().collect();
+    constant_parts(&case, &text, 0, &mut parts);
+    assert_eq!(parts, Vec::<String>::new());
+}
+
+/// A name whose definition holds a dynamic read leaves no cell exempt, a
+/// plain name included: the note is inert and still has a route. Written
+/// into the formula itself, the same read is placed by the lineage graph
+/// and the note needs none.
+#[test]
+fn round_eight_a_name_with_a_dynamic_read_exempts_nothing() {
+    let routed = |case: &Case| in_table(digest(case)["t"].as_array().unwrap(), case, (1, 9, 2));
+    let read = "IF(INDIRECT(\"D2\")=\"SHIP\",7,0)";
+    let cells = |formula: &'static str| [(1, 2, 4, "HOLD"), (1, 9, 2, "note"), (1, 5, 7, formula)];
+    let inline = book(&cells("=IF(INDIRECT(\"D2\")=\"SHIP\",7,0)"), &[]);
+    assert!(moves(&inline, (1, 9, 2)).is_none());
+    assert!(!routed(&inline));
+    for (formula, names) in [
+        ("=Dyn", vec![("Dyn", read)]),
+        ("=Via+0", vec![("Dyn", read), ("Via", "Dyn")]),
+        ("=LET(v,Dyn,v)", vec![("Dyn", read)]),
+        (
+            "=MAP({\"D2\"},Permit)",
+            vec![("Permit", "LAMBDA(a,IF(INDIRECT(a)=\"SHIP\",7,0))")],
+        ),
+    ] {
+        let case = book(&cells(formula), &names);
+        assert!(moves(&case, (1, 9, 2)).is_none(), "{formula}");
+        assert!(routed(&case), "{formula}: the note has no route");
+    }
 }

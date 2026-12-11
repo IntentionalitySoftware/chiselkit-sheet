@@ -2519,9 +2519,21 @@ pub(crate) struct Mentions {
     /// endpoints that are not both plain references, or has a criteria
     /// function reshape a range that is itself computed.
     pub dynamic: bool,
-    /// Whether it does any of that inside a named function, whose body the
-    /// active graph does not walk: what it reads has no known bound.
+    /// Whether it does any of that inside the definition of a name it
+    /// mentions, however it uses the name (a call, a bare mention, a
+    /// callback handed to `MAP` or `REDUCE`, a `LET` binding, another name):
+    /// what it reads has no known bound.
     pub unbounded: bool,
+}
+
+impl Mentions {
+    /// Takes in what the definition of a mentioned name mentions.
+    fn absorb(&mut self, definition: Mentions) {
+        self.unbounded |= definition.dynamic || definition.unbounded;
+        self.dynamic |= definition.dynamic;
+        self.areas.extend(definition.areas);
+        self.sums.extend(definition.sums);
+    }
 }
 
 /// The static mentions of every stored formula, by address. No probe, value
@@ -2646,19 +2658,30 @@ impl Resolver<'_> {
                     }
                     Some(NameDef::Expr(expr)) => {
                         expanding.push(key);
-                        let areas = self.mention(&expr, ctx, &mut Vec::new(), expanding, out);
+                        let mut body = Mentions::default();
+                        let areas = self.mention(&expr, ctx, &mut Vec::new(), expanding, &mut body);
                         expanding.pop();
+                        out.absorb(body);
                         areas
                     }
                     None => Vec::new(),
                 }
             }
-            NamedVariableKind { name, .. } => locals
-                .iter()
-                .rev()
-                .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                .map(|(_, areas)| areas.clone())
-                .unwrap_or_default(),
+            NamedVariableKind { name, .. } => {
+                match locals
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                {
+                    Some((_, areas)) => areas.clone(),
+                    // Not bound here: a named function used as a value
+                    // (`MAP(A1:A3, MyFn)`), whoever ends up calling it.
+                    None => {
+                        self.function_mentions(name, ctx, expanding, out);
+                        Vec::new()
+                    }
+                }
+            }
             FunctionKind { args, .. } => {
                 let fun = self.functions.of(node);
                 if fun == Fun::Let && args.len() % 2 == 1 {
@@ -2741,27 +2764,7 @@ impl Resolver<'_> {
                 for arg in args {
                     self.mention(arg, ctx, locals, expanding, out);
                 }
-                let key = name.to_uppercase();
-                if !expanding.contains(&key) {
-                    if let Some((formula, scope, parameters)) = self.named_function(name, ctx.sheet)
-                    {
-                        let mut params: Locals =
-                            parameters.into_iter().map(|p| (p, Vec::new())).collect();
-                        match self.name(&formula, scope) {
-                            Some(NameDef::Area(rect)) => out.areas.extend(rect),
-                            Some(NameDef::Expr(expr)) => {
-                                expanding.push(key);
-                                let mut body = Mentions::default();
-                                self.mention(&expr, ctx, &mut params, expanding, &mut body);
-                                expanding.pop();
-                                out.unbounded |= body.dynamic || body.unbounded;
-                                out.areas.extend(body.areas);
-                                out.sums.extend(body.sums);
-                            }
-                            None => {}
-                        }
-                    }
-                }
+                self.function_mentions(name, ctx, expanding, out);
                 Vec::new()
             }
             UnaryKind { right, .. }
@@ -2780,6 +2783,37 @@ impl Resolver<'_> {
                 Vec::new()
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// Records what the body of the named function `name` mentions, if
+    /// there is such a function: for a call of it and for any other use of
+    /// its name.
+    fn function_mentions(
+        &mut self,
+        name: &str,
+        ctx: Ctx,
+        expanding: &mut Vec<String>,
+        out: &mut Mentions,
+    ) {
+        let key = name.to_uppercase();
+        if expanding.contains(&key) {
+            return;
+        }
+        let Some((formula, scope, parameters)) = self.named_function(name, ctx.sheet) else {
+            return;
+        };
+        let mut params: Locals = parameters.into_iter().map(|p| (p, Vec::new())).collect();
+        match self.name(&formula, scope) {
+            Some(NameDef::Area(rect)) => out.areas.extend(rect),
+            Some(NameDef::Expr(expr)) => {
+                expanding.push(key);
+                let mut body = Mentions::default();
+                self.mention(&expr, ctx, &mut params, expanding, &mut body);
+                expanding.pop();
+                out.absorb(body);
+            }
+            None => {}
         }
     }
 
