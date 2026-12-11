@@ -8,6 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use engine_base::expressions::lexer::{Lexer, LexerMode};
+use engine_base::expressions::parser::{new_parser_english, Node};
+use engine_base::expressions::token::TokenType;
+use engine_base::expressions::types::CellReferenceRC;
+use engine_base::language::get_language;
+use engine_base::locale::get_locale;
 use engine_base::types::Cell;
 use serde::Serialize;
 use serde_json::Value;
@@ -97,92 +103,107 @@ struct Wire<'a> {
     f: &'a [Template],
 }
 
-/// A single-sheet rectangle named by a schema expression.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A single-sheet rectangle, by tab index: the cells a workbook name denotes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Area {
-    pub sheet: String,
+    pub sheet: u32,
     pub top: i32,
     pub left: i32,
     pub bottom: i32,
     pub right: i32,
 }
 
-fn column_number(letters: &str) -> Option<i32> {
-    if letters.is_empty() || letters.len() > 3 {
-        return None;
+impl Area {
+    fn new(sheet: u32, (r1, c1): (i32, i32), (r2, c2): (i32, i32)) -> Option<Self> {
+        let rows = 1..=crate::LAST_ROW;
+        let cols = 1..=crate::LAST_COLUMN;
+        (rows.contains(&r1) && rows.contains(&r2) && cols.contains(&c1) && cols.contains(&c2))
+            .then_some(Area {
+                sheet,
+                top: r1.min(r2),
+                left: c1.min(c2),
+                bottom: r1.max(r2),
+                right: c1.max(c2),
+            })
     }
-    let mut col = 0i32;
-    for ch in letters.chars() {
-        col = col * 26 + (ch.to_ascii_uppercase() as i32 - 'A' as i32 + 1);
+
+    fn contains(&self, row: i32, col: i32) -> bool {
+        (self.top..=self.bottom).contains(&row) && (self.left..=self.right).contains(&col)
     }
-    (1..=crate::LAST_COLUMN).contains(&col).then_some(col)
+
+    fn is_cell(&self) -> bool {
+        (self.top, self.left) == (self.bottom, self.right)
+    }
 }
 
-fn cell_reference(text: &str) -> Option<(i32, i32)> {
-    let text = text.strip_prefix('$').unwrap_or(text);
-    let split = text.find(|c: char| !c.is_ascii_alphabetic())?;
-    let (letters, rest) = text.split_at(split);
-    let digits = rest.strip_prefix('$').unwrap_or(rest);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.starts_with('0') {
-        return None;
-    }
-    let row: i32 = digits.parse().ok()?;
-    let col = column_number(letters)?;
-    (1..=crate::LAST_ROW).contains(&row).then_some((row, col))
-}
-
-/// Parses `Sheet!$A$1` or `'Sheet name'!$A$1:$B$2`; anything else
-/// (a constant, a formula, a union) is not an area. Whole columns and rows
-/// span the sheet.
-pub(crate) fn parse_area(expression: &str) -> Option<Area> {
-    let text = expression.trim();
-    let text = text.strip_prefix('=').unwrap_or(text);
-    let bang = text.rfind('!')?;
-    let (sheet, area) = (&text[..bang], &text[bang + 1..]);
-    let sheet = if let Some(quoted) = sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-        if quoted.replace("''", "").contains('\'') {
-            return None;
-        }
-        quoted.replace("''", "'")
-    } else {
-        if sheet.is_empty() || sheet.contains(['\'', ' ', '!', ':']) {
-            return None;
-        }
-        sheet.to_string()
+/// The rectangle a workbook-scoped name formula denotes, read the way IronCalc
+/// reads defined names when it installs them: a lone reference token naming a
+/// sheet, or else the formula IronCalc's parser builds, which must be one
+/// sheet-qualified reference or range with absolute corners (a relative one
+/// moves with the calling cell). Anything else, such as arithmetic, a union, a
+/// function or a constant, is a computed name and has no cells to write.
+pub(crate) fn name_area(formula: &str, sheets: &[String]) -> Option<Area> {
+    let tab = |name: &str| {
+        let upper = name.to_uppercase();
+        sheets
+            .iter()
+            .position(|s| s.to_uppercase() == upper)
+            .map(|i| i as u32)
     };
-    let (start, end) = match area.split_once(':') {
-        Some((a, b)) => (a, b),
-        None => (area, area),
-    };
-    let bare = |t: &str| t.strip_prefix('$').unwrap_or(t).to_string();
-    let (start, end) = (bare(start), bare(end));
-    let whole = |f: fn(&u8) -> bool| {
-        area.contains(':')
-            && [&start, &end]
-                .iter()
-                .all(|t| !t.is_empty() && t.as_bytes().iter().all(f))
-    };
-    let ((r1, c1), (r2, c2)) = if whole(u8::is_ascii_alphabetic) {
-        let (c1, c2) = (column_number(&start)?, column_number(&end)?);
-        ((1, c1), (crate::LAST_ROW, c2))
-    } else if whole(u8::is_ascii_digit) {
-        let row = |t: &str| {
-            let r: i32 = t.parse().ok().filter(|_| !t.starts_with('0'))?;
-            (1..=crate::LAST_ROW).contains(&r).then_some(r)
+    let locale = get_locale(crate::LOCALE).ok()?;
+    let language = get_language("en").ok()?;
+    let mut lexer = Lexer::new(formula, LexerMode::A1, locale, language);
+    let (token, end) = (lexer.next_token(), lexer.next_token());
+    if end == TokenType::EOF {
+        let lone = match token {
+            TokenType::Reference {
+                sheet: Some(name),
+                row,
+                column,
+                ..
+            } => tab(&name).map(|s| (s, (row, column), (row, column))),
+            TokenType::Range {
+                sheet: Some(name),
+                left,
+                right,
+            } => tab(&name).map(|s| (s, (left.row, left.column), (right.row, right.column))),
+            _ => None,
         };
-        ((row(&start)?, 1), (row(&end)?, crate::LAST_COLUMN))
-    } else {
-        (cell_reference(&start)?, cell_reference(&end)?)
+        if let Some((sheet, a, b)) = lone {
+            return Area::new(sheet, a, b);
+        }
+    }
+    let body = formula.strip_prefix('=').unwrap_or(formula);
+    let context = CellReferenceRC {
+        sheet: sheets.first()?.clone(),
+        row: 1,
+        column: 1,
     };
-    Some(Area {
-        sheet,
-        top: r1.min(r2),
-        left: c1.min(c2),
-        bottom: r1.max(r2),
-        right: c1.max(c2),
-    })
+    let mut parser = new_parser_english(sheets.to_vec(), Vec::new(), HashMap::new());
+    match parser.parse(body, &context) {
+        Node::ReferenceKind {
+            sheet_name: Some(_),
+            sheet_index,
+            absolute_row: true,
+            absolute_column: true,
+            row,
+            column,
+        } => Area::new(sheet_index, (row, column), (row, column)),
+        Node::RangeKind {
+            sheet_name: Some(_),
+            sheet_index,
+            absolute_row1: true,
+            absolute_column1: true,
+            row1,
+            column1,
+            absolute_row2: true,
+            absolute_column2: true,
+            row2,
+            column2,
+        } => Area::new(sheet_index, (row1, column1), (row2, column2)),
+        _ => None,
+    }
 }
-
 fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -210,14 +231,16 @@ pub fn count_tokens(text: &str) -> usize {
         .len()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Literal,
     /// IronCalc's copy-translation identity: (array anchor, shared formula index).
     Formula(bool, i32),
+    /// A value spilled by an array anchor: occupied and derived, never authored.
+    Spill,
 }
 
-/// The authored cells of one sheet.
+/// The occupied cells of one sheet: authored inputs and spill children.
 struct Sheet<'a> {
     id: u32,
     cells: BTreeMap<(i32, i32), (&'a str, Kind)>,
@@ -227,67 +250,91 @@ impl Sheet<'_> {
     fn kind(&self, at: (i32, i32)) -> Option<Kind> {
         self.cells.get(&at).map(|(_, k)| *k)
     }
+    /// The authored input of a cell, if it has one.
     fn raw(&self, at: (i32, i32)) -> Option<&str> {
-        self.cells.get(&at).map(|(r, _)| *r)
+        self.cells
+            .get(&at)
+            .filter(|(_, k)| *k != Kind::Spill)
+            .map(|(r, _)| *r)
     }
     fn is_formula(&self, at: (i32, i32)) -> bool {
         matches!(self.kind(at), Some(Kind::Formula(..)))
     }
-    /// Whether a formula is copied from or to its vertical neighbour.
-    fn copied_vertically(&self, (r, c): (i32, i32)) -> bool {
-        let kind = self.kind((r, c));
-        matches!(kind, Some(Kind::Formula(..)))
-            && (self.kind((r - 1, c)) == kind || self.kind((r + 1, c)) == kind)
+    /// Whether no occupied cell lies in rows `top..=bottom` of columns `left..=right`.
+    fn blank(&self, top: i32, bottom: i32, left: i32, right: i32) -> bool {
+        top > bottom
+            || !self
+                .cells
+                .range((top, i32::MIN)..=(bottom, i32::MAX))
+                .any(|(&(_, c), _)| (left..=right).contains(&c))
     }
 }
 
-/// An 8-connected group of authored cells, possibly joined across single
-/// blank separator rows.
-#[derive(Debug, Clone)]
-struct Block {
-    top: i32,
-    bottom: i32,
-    left: i32,
-    right: i32,
-    rows: BTreeSet<i32>,
-    header: bool,
-}
-
-fn blocks(sheet: &Sheet) -> Vec<Block> {
+/// The 4-connected groups of occupied cells. Cells that touch only at a
+/// corner belong to different groups.
+fn regions(sheet: &Sheet) -> Vec<BTreeSet<(i32, i32)>> {
     let mut seen: BTreeSet<(i32, i32)> = BTreeSet::new();
     let mut out = Vec::new();
     for &start in sheet.cells.keys() {
         if !seen.insert(start) {
             continue;
         }
+        let mut region = BTreeSet::new();
         let mut stack = vec![start];
-        let mut block = Block {
-            top: start.0,
-            bottom: start.0,
-            left: start.1,
-            right: start.1,
-            rows: BTreeSet::new(),
-            header: false,
-        };
         while let Some((r, c)) = stack.pop() {
-            block.top = block.top.min(r);
-            block.bottom = block.bottom.max(r);
-            block.left = block.left.min(c);
-            block.right = block.right.max(c);
-            block.rows.insert(r);
-            for dr in -1..=1 {
-                for dc in -1..=1 {
-                    let next = (r + dr, c + dc);
-                    if sheet.cells.contains_key(&next) && seen.insert(next) {
-                        stack.push(next);
-                    }
+            region.insert((r, c));
+            for next in [(r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)] {
+                if sheet.cells.contains_key(&next) && seen.insert(next) {
+                    stack.push(next);
                 }
             }
         }
-        out.push(block);
+        out.push(region);
     }
-    out.sort_by_key(|b| (b.top, b.left));
     out
+}
+
+/// A header-led table (`header` is its field row) or a header-less panel.
+#[derive(Debug, Clone)]
+struct Block {
+    header: Option<i32>,
+    top: i32,
+    bottom: i32,
+    left: i32,
+    right: i32,
+    cells: BTreeSet<(i32, i32)>,
+}
+
+impl Block {
+    fn new(cells: BTreeSet<(i32, i32)>, header: Option<i32>) -> Option<Self> {
+        let (&(top, _), &(bottom, _)) = (cells.first()?, cells.last()?);
+        let left = cells.iter().map(|(_, c)| *c).min()?;
+        let right = cells.iter().map(|(_, c)| *c).max()?;
+        Some(Block {
+            header,
+            top,
+            bottom,
+            left,
+            right,
+            cells,
+        })
+    }
+
+    fn row(&self, r: i32) -> impl Iterator<Item = i32> + '_ {
+        self.cells
+            .range((r, i32::MIN)..=(r, i32::MAX))
+            .map(|(_, c)| *c)
+    }
+
+    fn rows(&self) -> BTreeSet<i32> {
+        self.cells.iter().map(|(r, _)| *r).collect()
+    }
+}
+
+/// Whether a row label names a statement line in words, rather than
+/// identifying a record by a number or a code.
+fn names_a_line(label: &str) -> bool {
+    !label.trim().is_empty() && !label.bytes().any(|b| b.is_ascii_digit())
 }
 
 pub(crate) struct Scan<'a> {
@@ -321,6 +368,16 @@ impl<'a> Scan<'a> {
                 .cells
                 .insert((row, col), (input, kind));
         }
+        for (index, ws) in book.model.workbook.worksheets.iter().enumerate() {
+            for (row, col, cell) in ws.sheet_data.cells() {
+                if matches!(*cell, Cell::SpillCell { .. }) {
+                    sheets[index]
+                        .cells
+                        .entry((row, col))
+                        .or_insert(("", Kind::Spill));
+                }
+            }
+        }
         Scan { book, sheets }
     }
 
@@ -329,6 +386,80 @@ impl<'a> Scan<'a> {
             self.book.cell_value(sheet as u32, row, col),
             Ok(CellValue::Text(_))
         )
+    }
+
+    /// A cell that can title a column: a literal, or a formula computing text.
+    fn titles(&self, index: usize, at: (i32, i32)) -> bool {
+        match self.sheets[index].kind(at) {
+            Some(Kind::Literal) => true,
+            Some(Kind::Formula(..)) => self.is_text(index, at),
+            _ => false,
+        }
+    }
+
+    /// The tables and panels of one 4-connected region. Its field row is the
+    /// first row below any captions: a caption row is authored text sparser
+    /// than the all-text row under it. Two or more captions above one field
+    /// row title side-by-side tables; each owns the columns up to the next.
+    fn split(&self, index: usize, region: BTreeSet<(i32, i32)>) -> Vec<Block> {
+        let sheet = &self.sheets[index];
+        let Some(block) = Block::new(region, None) else {
+            return Vec::new();
+        };
+        if block.bottom == block.top || block.right == block.left {
+            return vec![block];
+        }
+        let text = |r: i32, literal: bool| {
+            block.row(r).all(|c| {
+                (!literal || sheet.kind((r, c)) == Some(Kind::Literal))
+                    && self.is_text(index, (r, c))
+            })
+        };
+        let mut h = block.top;
+        while h < block.bottom
+            && text(h, true)
+            && text(h + 1, false)
+            && block.row(h).count() < block.row(h + 1).count()
+        {
+            h += 1;
+        }
+        let fields: Vec<i32> = block.row(h).collect();
+        let header = h < block.bottom
+            && fields.len() >= 2
+            && fields.iter().all(|&c| self.titles(index, (h, c)))
+            && (fields[0] != block.left || fields.iter().any(|&c| self.is_text(index, (h, c))));
+        if !header {
+            return vec![block];
+        }
+        let body: BTreeSet<(i32, i32)> = block
+            .cells
+            .iter()
+            .filter(|(r, _)| *r >= h)
+            .copied()
+            .collect();
+        let mut starts: Vec<i32> = if h > block.top {
+            block.row(h - 1).collect()
+        } else {
+            Vec::new()
+        };
+        if starts.len() < 2 {
+            return Block::new(body, Some(h)).into_iter().collect();
+        }
+        starts[0] = block.left;
+        let mut out = Vec::new();
+        for (i, &start) in starts.iter().enumerate() {
+            let end = starts.get(i + 1).map_or(block.right, |next| next - 1);
+            let cells = body
+                .iter()
+                .filter(|(_, c)| (start..=end).contains(c))
+                .copied()
+                .collect();
+            if let Some(mut table) = Block::new(cells, Some(h)) {
+                table.left = start;
+                out.push(table);
+            }
+        }
+        out
     }
 
     /// Every header-led table and every labelled cell of one sheet.
@@ -340,33 +471,27 @@ impl<'a> Scan<'a> {
         kpis: &mut Vec<Entry>,
     ) {
         let sheet = &self.sheets[index];
-        let mut found = blocks(sheet);
-        for block in &mut found {
-            let width = block.left..=block.right;
-            // Every title is a literal; only the top-left corner of a
-            // two-way grid may be blank, and then the titles may be numbers.
-            let corner = sheet.kind((block.top, block.left)).is_none();
-            block.header = block.rows.len() >= 2
-                && block.right > block.left
-                && width.clone().all(|c| match sheet.kind((block.top, c)) {
-                    Some(Kind::Literal) => true,
-                    None => c == block.left,
-                    Some(Kind::Formula(..)) => false,
-                })
-                && (corner || width.clone().any(|c| self.is_text(index, (block.top, c))));
-        }
-        // A blank separator row inside a header-led block does not end it.
+        let mut blocks: Vec<Block> = regions(sheet)
+            .into_iter()
+            .flat_map(|region| self.split(index, region))
+            .collect();
+        blocks.sort_by_key(|b| (b.top, b.left));
+        // Blank rows inside a table do not end it: a header-less group below,
+        // in its label column and within its span, continues it.
         let mut merged: Vec<Block> = Vec::new();
-        for block in found {
-            if let Some(table) = merged.iter_mut().rev().find(|t| {
-                t.header
-                    && !block.header
-                    && block.top == t.bottom + 2
-                    && (block.left, block.right) == (t.left, t.right)
-            }) {
-                table.bottom = block.bottom;
-                table.rows.extend(block.rows);
-                continue;
+        for block in blocks {
+            if block.header.is_none() {
+                if let Some(table) = merged.iter_mut().find(|t| {
+                    t.header.is_some()
+                        && t.left == block.left
+                        && block.right <= t.right
+                        && t.bottom < block.top
+                        && sheet.blank(t.bottom + 1, block.top - 1, t.left, t.right)
+                }) {
+                    table.bottom = block.bottom;
+                    table.cells.extend(block.cells);
+                    continue;
+                }
             }
             merged.push(block);
         }
@@ -380,53 +505,20 @@ impl<'a> Scan<'a> {
             match sheet.kind(at) {
                 Some(Kind::Formula(..)) => kpis.push(entry),
                 Some(Kind::Literal) => params.push(entry),
-                None => {}
+                _ => {}
             }
         };
         for block in merged {
-            let cols = block.left..=block.right;
-            let label = |r: i32| {
-                sheet
-                    .raw((r, block.left))
-                    .filter(|_| !sheet.is_formula((r, block.left)))
-            };
-            if block.header {
-                let headers: Vec<String> = cols
-                    .clone()
-                    .map(|c| sheet.raw((block.top, c)).unwrap_or_default().to_string())
-                    .collect();
-                // A report or statement: formulas, most of them not copied
-                // down a column. Each cell is addressable by its row and
-                // column titles; a ledger's columns are addressed through `t`.
-                let body = || {
-                    (block.top + 1..=block.bottom).flat_map(|r| cols.clone().map(move |c| (r, c)))
-                };
-                let formulas = body().filter(|at| sheet.is_formula(*at)).count();
-                let copied = body().filter(|at| sheet.copied_vertically(*at)).count();
-                let statement = formulas > 0 && copied * 2 < formulas;
-                if statement {
-                    for r in block.top + 1..=block.bottom {
-                        let Some(row_label) = label(r) else { continue };
-                        for c in block.left + 1..=block.right {
-                            let header = &headers[(c - block.left) as usize];
-                            emit(format!("{row_label} / {header}"), (r, c));
-                        }
-                    }
-                }
-                tables.push(Table {
-                    sheet_id: sheet.id,
-                    header_row: block.top,
-                    first_col: block.left,
-                    last_row: block.bottom,
-                    headers,
-                });
-            } else if block.right > block.left {
+            let Some(h) = block.header else {
                 // A header-less panel of labelled results.
-                for &r in &block.rows {
-                    let Some(row_label) = label(r) else { continue };
-                    let values: Vec<i32> = (block.left + 1..=block.right)
-                        .filter(|c| sheet.cells.contains_key(&(r, *c)))
-                        .collect();
+                for r in block.rows() {
+                    let Some(row_label) = sheet
+                        .raw((r, block.left))
+                        .filter(|_| sheet.kind((r, block.left)) == Some(Kind::Literal))
+                    else {
+                        continue;
+                    };
+                    let values: Vec<i32> = block.row(r).filter(|c| *c > block.left).collect();
                     for &c in &values {
                         let name = if values.len() == 1 {
                             row_label.to_string()
@@ -436,69 +528,174 @@ impl<'a> Scan<'a> {
                         emit(name, (r, c));
                     }
                 }
+                continue;
+            };
+            let headers: Vec<String> = (block.left..=block.right)
+                .map(|c| {
+                    let field = block.cells.contains(&(h, c)).then(|| sheet.raw((h, c)));
+                    field.flatten().unwrap_or_default().to_string()
+                })
+                .collect();
+            // A statement's lines are named in words and some of its values are
+            // calculated; each cell is then addressable by its line and column
+            // titles. Records keyed by identifiers, numbers or spilled series
+            // are a ledger, addressed through `t` alone.
+            let line = |r: i32| {
+                let at = (r, block.left);
+                (block.cells.contains(&at)
+                    && sheet.kind(at) == Some(Kind::Literal)
+                    && self.is_text(index, at))
+                .then(|| sheet.raw(at))
+                .flatten()
+                .filter(|label| names_a_line(label))
+            };
+            let body: Vec<i32> = block.rows().into_iter().filter(|r| *r > h).collect();
+            let statement = block
+                .cells
+                .iter()
+                .any(|&(r, c)| r > h && sheet.is_formula((r, c)))
+                && body.iter().all(|&r| line(r).is_some());
+            if statement {
+                for &r in &body {
+                    let Some(row_label) = line(r) else { continue };
+                    for c in block.row(r).filter(|c| *c > block.left) {
+                        let header = &headers[(c - block.left) as usize];
+                        emit(format!("{row_label} / {header}"), (r, c));
+                    }
+                }
             }
+            tables.push(Table {
+                sheet_id: sheet.id,
+                header_row: h,
+                first_col: block.left,
+                last_row: block.bottom,
+                headers,
+            });
         }
     }
 
-    /// The disjoint maximal rectangles of copied formulas on one sheet.
+    /// Disjoint rectangles covering every copied formula of one sheet.
     fn templates(&self, index: usize, out: &mut Vec<Template>) {
         let sheet = &self.sheets[index];
-        let mut claimed: BTreeSet<(i32, i32)> = BTreeSet::new();
-        let mut component: HashMap<(i32, i32), usize> = HashMap::new();
-        let mut next = 0;
+        let mut seen: BTreeSet<(i32, i32)> = BTreeSet::new();
         for (&start, &(_, kind)) in &sheet.cells {
-            if !matches!(kind, Kind::Formula(..)) || component.contains_key(&start) {
+            if !matches!(kind, Kind::Formula(..)) || !seen.insert(start) {
                 continue;
             }
+            let mut class = BTreeSet::new();
             let mut stack = vec![start];
-            component.insert(start, next);
             while let Some((r, c)) = stack.pop() {
+                class.insert((r, c));
                 for n in [(r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)] {
-                    if sheet.kind(n) == Some(kind) && !component.contains_key(&n) {
-                        component.insert(n, next);
+                    if sheet.kind(n) == Some(kind) && seen.insert(n) {
                         stack.push(n);
                     }
                 }
             }
-            next += 1;
-        }
-        for &(r, c) in sheet.cells.keys() {
-            let Some(&id) = component.get(&(r, c)) else {
-                continue;
-            };
-            if claimed.contains(&(r, c)) {
+            if class.len() < 2 {
                 continue;
             }
-            let free = |at: (i32, i32), claimed: &BTreeSet<(i32, i32)>| {
-                component.get(&at) == Some(&id) && !claimed.contains(&at)
-            };
-            let mut right = c;
-            while free((r, right + 1), &claimed) {
-                right += 1;
-            }
-            let mut bottom = r;
-            while (c..=right).all(|cc| free((bottom + 1, cc), &claimed)) {
-                bottom += 1;
-            }
-            for rr in r..=bottom {
-                for cc in c..=right {
-                    claimed.insert((rr, cc));
+            for (top, left, bottom, right) in tile(&class) {
+                if (top, left) != (bottom, right) {
+                    out.push(Template {
+                        sheet_id: sheet.id,
+                        top,
+                        left,
+                        bottom,
+                        right,
+                        anchor: sheet.raw((top, left)).unwrap_or_default().to_string(),
+                    });
                 }
-            }
-            if (r, c) != (bottom, right) {
-                out.push(Template {
-                    sheet_id: sheet.id,
-                    top: r,
-                    left: c,
-                    bottom,
-                    right,
-                    anchor: sheet.raw((r, c)).unwrap_or_default().to_string(),
-                });
             }
         }
     }
 }
 
+type Rect = (i32, i32, i32, i32);
+
+/// Each row's maximal runs, stacked down while consecutive rows share a span.
+fn stacked_runs(cells: &BTreeSet<(i32, i32)>) -> Vec<Rect> {
+    let mut spans: BTreeMap<(i32, i32), Vec<i32>> = BTreeMap::new();
+    let mut run: Option<(i32, i32, i32)> = None;
+    for &(r, c) in cells {
+        run = match run {
+            Some((row, left, right)) if row == r && right + 1 == c => Some((row, left, c)),
+            previous => {
+                if let Some((row, left, right)) = previous {
+                    spans.entry((left, right)).or_default().push(row);
+                }
+                Some((r, c, c))
+            }
+        };
+    }
+    if let Some((row, left, right)) = run {
+        spans.entry((left, right)).or_default().push(row);
+    }
+    let mut out = Vec::new();
+    for ((left, right), rows) in spans {
+        let mut top = rows[0];
+        for (i, &row) in rows.iter().enumerate() {
+            if rows.get(i + 1) != Some(&(row + 1)) {
+                out.push((top, left, row, right));
+                if let Some(&next) = rows.get(i + 1) {
+                    top = next;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// From each uncovered cell in reading order, extend right, then down.
+fn greedy(cells: &BTreeSet<(i32, i32)>) -> Vec<Rect> {
+    let mut claimed: BTreeSet<(i32, i32)> = BTreeSet::new();
+    let mut out = Vec::new();
+    for &(r, c) in cells {
+        if claimed.contains(&(r, c)) {
+            continue;
+        }
+        let free = |at: (i32, i32), claimed: &BTreeSet<(i32, i32)>| {
+            cells.contains(&at) && !claimed.contains(&at)
+        };
+        let mut right = c;
+        while free((r, right + 1), &claimed) {
+            right += 1;
+        }
+        let mut bottom = r;
+        while (c..=right).all(|cc| free((bottom + 1, cc), &claimed)) {
+            bottom += 1;
+        }
+        for rr in r..=bottom {
+            for cc in c..=right {
+                claimed.insert((rr, cc));
+            }
+        }
+        out.push((r, c, bottom, right));
+    }
+    out
+}
+
+/// A disjoint tiling of one copy class by rectangles. A singleton is not a
+/// template, so the tiling with the fewest singletons wins: row runs, column
+/// runs, then the two greedy sweeps, in that order of preference.
+fn tile(cells: &BTreeSet<(i32, i32)>) -> Vec<Rect> {
+    let transposed: BTreeSet<(i32, i32)> = cells.iter().map(|&(r, c)| (c, r)).collect();
+    let back = |rects: Vec<Rect>| -> Vec<Rect> {
+        rects.into_iter().map(|(t, l, b, r)| (l, t, r, b)).collect()
+    };
+    let singles = |rects: &Vec<Rect>| rects.iter().filter(|(t, l, b, r)| (t, l) == (b, r)).count();
+    [
+        stacked_runs(cells),
+        back(stacked_runs(&transposed)),
+        greedy(cells),
+        back(greedy(&transposed)),
+    ]
+    .into_iter()
+    .enumerate()
+    .min_by_key(|(i, rects)| (singles(rects), *i))
+    .map(|(_, rects)| rects)
+    .unwrap_or_default()
+}
 fn column_letters(mut col: i32) -> String {
     let mut out = Vec::new();
     while col > 0 {
@@ -511,30 +708,42 @@ fn column_letters(mut col: i32) -> String {
 }
 
 impl Workbook {
-    fn sheet_by_name(&self, name: &str) -> Option<(u32, u32)> {
-        let upper = name.to_uppercase();
+    fn tab_names(&self) -> Vec<String> {
         self.model
             .workbook
             .worksheets
             .iter()
-            .position(|w| w.name.to_uppercase() == upper)
-            .map(|i| (i as u32, self.ids[i]))
+            .map(|w| w.name.clone())
+            .collect()
     }
 
-    /// The schema name `name` (case-insensitive, as names are) as a
-    /// single-sheet rectangle: `(sheet index, area)`.
-    fn named_area(&self, name: &str) -> Result<(u32, Area), String> {
+    /// The schema name `name`, matched as IronCalc matches names (upper case):
+    /// `(canonical spelling, area)` when it denotes one rectangle.
+    fn named_area(&self, name: &str) -> Result<(String, Area), String> {
         let upper = name.to_uppercase();
         let mut found = self.names.iter().filter(|(n, _)| n.to_uppercase() == upper);
-        let (Some((_, expression)), None) = (found.next(), found.next()) else {
-            return Err(format!("unknown workbook name '{name}'"));
+        let (Some((canonical, expression)), None) = (found.next(), found.next()) else {
+            return Err(format!("no unique workbook name '{name}'"));
         };
-        let area = parse_area(expression)
-            .ok_or_else(|| format!("the name '{name}' is not a rectangular range"))?;
-        let (sheet, _) = self
-            .sheet_by_name(&area.sheet)
-            .ok_or_else(|| format!("the name '{name}' refers to an unknown sheet"))?;
-        Ok((sheet, area))
+        let area = name_area(expression, &self.tab_names()).ok_or_else(|| {
+            format!("the name '{canonical}' is not a single rectangular reference")
+        })?;
+        Ok((canonical.clone(), area))
+    }
+
+    /// Whether every cell of `area` is an editable input: none holds a
+    /// formula or a value spilled from an array formula.
+    fn writable(&self, area: &Area) -> bool {
+        let Ok(ws) = self.model.workbook.worksheet(area.sheet) else {
+            return false;
+        };
+        let derived = |cell: &Cell| cell.has_formula() || matches!(cell, Cell::SpillCell { .. });
+        if area.is_cell() {
+            return !ws.cell(area.top, area.left).is_some_and(|c| derived(&c));
+        }
+        !ws.sheet_data
+            .cells()
+            .any(|(r, c, cell)| area.contains(r, c) && derived(&cell))
     }
 
     fn catalogue(&self) -> (Catalogue, Vec<Template>) {
@@ -550,21 +759,17 @@ impl Workbook {
         // A single editable named cell is the parameter of that name.
         let mut named = Vec::new();
         for (name, _) in &self.names {
-            let Ok((sheet, area)) = self.named_area(name) else {
+            let Ok((label, area)) = self.named_area(name) else {
                 continue;
             };
-            if (area.top, area.left) != (area.bottom, area.right) {
-                continue;
-            }
-            let at = (area.top, area.left);
-            if scan.sheets[sheet as usize].is_formula(at) {
+            if !area.is_cell() || !self.writable(&area) {
                 continue;
             }
             named.push(Entry {
-                label: name.clone(),
-                sheet_id: self.ids[sheet as usize],
-                row: at.0,
-                col: at.1,
+                label,
+                sheet_id: self.ids[area.sheet as usize],
+                row: area.top,
+                col: area.left,
             });
         }
         let places: BTreeSet<(u32, i32, i32)> =
@@ -661,7 +866,8 @@ impl Workbook {
     fn resolve(&self, ops: &str, handles: Option<&Catalogue>) -> Result<Vec<Edit>, String> {
         let ops: Value = serde_json::from_str(ops).map_err(|e| format!("ops are not JSON: {e}"))?;
         let ops = ops.as_array().ok_or("ops must be one JSON array")?;
-        let described = || handles.ok_or("describe the workbook before patching it by handle");
+        let handles =
+            handles.ok_or("no successful description: describe the workbook before patching it")?;
         let mut edits = Vec::with_capacity(ops.len());
         for (i, op) in ops.iter().enumerate() {
             let fail = |why: &str| format!("operation {i}: {why}");
@@ -674,7 +880,6 @@ impl Workbook {
             let index = |j: usize| op.get(j).and_then(Value::as_u64);
             let (sheet_id, row, col, input) = match (kind, op.len()) {
                 ("p" | "k", 4) => {
-                    let handles = described()?;
                     let (Some(sheet), Some(label), Some(input)) = (text(1), text(2), text(3))
                     else {
                         return Err(fail("expected [kind,sheet_name,label,input]"));
@@ -699,7 +904,6 @@ impl Workbook {
                     (e.sheet_id, e.row, e.col, input)
                 }
                 ("t", 5) => {
-                    let handles = described()?;
                     let (Some(t), Some(header), Some(offset), Some(input)) =
                         (index(1), text(2), index(3), text(4))
                     else {
@@ -734,13 +938,13 @@ impl Workbook {
                     else {
                         return Err(fail("expected [\"n\",name,row_offset,col_offset,input]"));
                     };
-                    let (sheet, area) = self.named_area(name).map_err(|e| fail(&e))?;
+                    let (_, area) = self.named_area(name).map_err(|e| fail(&e))?;
                     if dr > (area.bottom - area.top) as u64 || dc > (area.right - area.left) as u64
                     {
                         return Err(fail("offset outside the named range"));
                     }
                     (
-                        self.ids[sheet as usize],
+                        self.ids[area.sheet as usize],
                         area.top + dr as i32,
                         area.left + dc as i32,
                         input,
@@ -767,7 +971,9 @@ impl Workbook {
     /// `["p",sheet_id,label]` or `["k",sheet_id,label]` to its current
     /// `[kind,index,sheet_name,label]` handle, or `["n",name]` to
     /// `["n",name,rows,cols,writable]`, where a range is writable when none
-    /// of its cells holds a formula. Missing or ambiguous bindings fail closed.
+    /// of its cells holds a formula or a spilled value. Missing or ambiguous
+    /// bindings, and names that compute rather than denote one rectangle,
+    /// fail closed.
     pub fn resolve_binding(&self, binding: &str) -> Result<String, String> {
         let key: Value = serde_json::from_str(binding).map_err(|e| e.to_string())?;
         let key = key.as_array().ok_or("a binding is a JSON array")?;
@@ -804,21 +1010,8 @@ impl Workbook {
             }
             (Some("n"), 2) => {
                 let name = key[1].as_str().ok_or("expected [\"n\",name]")?;
-                let (sheet, area) = self.named_area(name)?;
-                let writable = !self
-                    .occupied()
-                    .filter(|&(s, r, c)| {
-                        s == sheet
-                            && (area.top..=area.bottom).contains(&r)
-                            && (area.left..=area.right).contains(&c)
-                    })
-                    .any(|key| self.stores_formula(key));
-                let canonical = self
-                    .names
-                    .iter()
-                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                    .map(|(n, _)| n.clone())
-                    .unwrap_or_default();
+                let (canonical, area) = self.named_area(name)?;
+                let writable = self.writable(&area);
                 serde_json::to_string(&(
                     "n",
                     canonical,
@@ -1027,14 +1220,20 @@ mod tests {
     #[test]
     fn patches_resolve_atomically_and_scope_the_diff() {
         let mut book = book();
-        assert!(book
-            .apply_semantic_patch(r#"[["p","Inputs","Rate","1"]]"#, 0, 1)
-            .is_err());
+        for early in [
+            r#"[["p","Inputs","Rate","1"]]"#,
+            r#"[["n","Rate",0,0,"1"]]"#,
+            "[]",
+        ] {
+            assert!(book.apply_semantic_patch(early, 0, 1).is_err(), "{early}");
+        }
+        assert!(book.describe_model(1).is_err());
+        assert!(book.apply_semantic_patch("[]", 0, 1).is_err());
+        book.describe_model(1500).unwrap();
         assert_eq!(
             book.apply_semantic_patch("[]", 0, 1).unwrap(),
             r#"{"tx":2,"k":[[],""],"other":[0,"47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="]}"#
         );
-        book.describe_model(1500).unwrap();
         for bad in [
             r#"[["p","Inputs","Rate","1"],["t",2,"Qty",0,"1"]]"#,
             r#"[["p","Inputs","Rate","1"],["t",0,"Qty",5,"1"]]"#,
@@ -1164,41 +1363,153 @@ mod tests {
     }
 
     #[test]
-    fn areas_are_single_sheet_rectangles() {
-        let area = |top, left, bottom, right, sheet: &str| Area {
-            sheet: sheet.into(),
+    fn names_denote_rectangles_only_as_ironcalc_parses_them() {
+        let sheets: Vec<String> = ["Sheet1", "Drivers", "My 'x'", "D", "1+Sheet1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let area = |sheet, top, left, bottom, right| Area {
+            sheet,
             top,
             left,
             bottom,
             right,
         };
-        assert_eq!(
-            parse_area("Drivers!$B$4"),
-            Some(area(4, 2, 4, 2, "Drivers"))
-        );
-        assert_eq!(
-            parse_area("='My ''x'''!B7:$A$6"),
-            Some(area(6, 1, 7, 2, "My 'x'"))
-        );
-        assert_eq!(
-            parse_area("D!$B:$C"),
-            Some(area(1, 2, crate::LAST_ROW, 3, "D"))
-        );
-        assert_eq!(
-            parse_area("D!4:$5"),
-            Some(area(4, 1, 5, crate::LAST_COLUMN, "D"))
-        );
-        for bad in [
-            "B4",
-            "Drivers!B",
-            "Drivers!B0",
-            "D!0:5",
-            "D!B:5",
-            "0.5",
-            "Drivers!A1,Drivers!B2",
-            "S!A1:B",
+        for (formula, want) in [
+            ("Drivers!$B$4", area(1, 4, 2, 4, 2)),
+            ("drivers!B4", area(1, 4, 2, 4, 2)),
+            ("'My ''x'''!B7:$A$6", area(2, 6, 1, 7, 2)),
+            ("='My ''x'''!$B$7:$A$6", area(2, 6, 1, 7, 2)),
+            ("(Sheet1!$B$2:$C$3)", area(0, 2, 2, 3, 3)),
+            ("= Sheet1!$B$2:$C$3", area(0, 2, 2, 3, 3)),
+            ("'1+Sheet1'!$B$2", area(4, 2, 2, 2, 2)),
+            ("D!$B:$C", area(3, 1, 2, crate::LAST_ROW, 3)),
+            ("D!$4:$5", area(3, 4, 1, 5, crate::LAST_COLUMN)),
         ] {
-            assert_eq!(parse_area(bad), None, "{bad}");
+            assert_eq!(name_area(formula, &sheets), Some(want), "{formula}");
         }
+        for computed in [
+            "1+Sheet1!$B$2",
+            "B4",
+            "=$B$4",
+            "=Drivers!B4",
+            "Nowhere!$B$4",
+            "0.5",
+            "Drivers!$A$1,Drivers!$B$2",
+            "=SUM(Drivers!$A$1:$A$3)",
+            "=OFFSET(Drivers!$A$1,1,1)",
+            "Sheet1!$B$2+0",
+        ] {
+            assert_eq!(name_area(computed, &sheets), None, "{computed}");
+        }
+    }
+
+    #[test]
+    fn captions_corners_gaps_spills_and_word_lines_shape_tables() {
+        let sheets = [(1, "Sheet1".to_string()), (5, "Data".to_string())];
+        let names = [("Units".to_string(), "Data!$K$2".to_string())];
+        let mut book = Workbook::with_schema(&sheets, &names).unwrap();
+        let mut cells: Vec<(u32, i32, i32, String)> = vec![
+            (5, 1, 1, "Receipts".into()),
+            (5, 1, 3, "Refunds".into()),
+            (5, 2, 1, "Receipt".into()),
+            (5, 2, 2, "Received".into()),
+            (5, 2, 3, "Refund".into()),
+            (5, 2, 4, "Returned".into()),
+            (5, 2, 11, "4".into()),
+        ];
+        for i in 1..=4 {
+            cells.push((5, 2 + i, 1, format!("RC-{i}")));
+            cells.push((5, 2 + i, 2, format!("{}", i * 3)));
+            if i <= 2 {
+                cells.push((5, 2 + i, 3, format!("RF-{i}")));
+                cells.push((5, 2 + i, 4, format!("{}", i * 5)));
+            }
+        }
+        // Touches the receipts register at one corner only.
+        cells.push((5, 7, 3, "Batch".into()));
+        cells.push((5, 7, 4, "=\"FY \"&2028".into()));
+        cells.push((5, 8, 3, "B-1".into()));
+        cells.push((5, 8, 4, "=SEQUENCE(Units)".into()));
+        // A statement whose total sits three blank rows down.
+        for (r, row) in [
+            ["Account", "Opening", "Closing"],
+            ["Cash", "10", "=B21*2"],
+            ["Land", "20", "=B22*2"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (c, text) in row.iter().enumerate() {
+                cells.push((1, 20 + r as i32, 1 + c as i32, text.to_string()));
+            }
+        }
+        cells.push((1, 26, 1, "Total assets".into()));
+        cells.push((1, 26, 2, "=SUM(B21:B22)".into()));
+        cells.push((1, 26, 3, "=SUM(C21:C22)".into()));
+        let ops = cells
+            .into_iter()
+            .map(|(sheet_id, row, col, input)| Edit::Set {
+                sheet_id,
+                row,
+                col,
+                input,
+            })
+            .collect();
+        book.apply_batch(ops, 0, 1).unwrap();
+        let digest: Value = serde_json::from_str(&book.describe_model(1500).unwrap()).unwrap();
+        assert_eq!(
+            digest["t"],
+            serde_json::json!([
+                [1, 20, 1, 26, ["Account", "Opening", "Closing"]],
+                [5, 2, 1, 6, ["Receipt", "Received"]],
+                [5, 2, 3, 4, ["Refund", "Returned"]],
+                [5, 7, 3, 11, ["Batch", "=\"FY \"&2028"]]
+            ])
+        );
+        assert_eq!(
+            digest["p"],
+            serde_json::json!([
+                ["Cash / Opening", 1, 21, 2],
+                ["Land / Opening", 1, 22, 2],
+                ["Units", 5, 2, 11]
+            ])
+        );
+        assert_eq!(
+            digest["k"],
+            serde_json::json!([
+                ["Cash / Closing", 1, 21, 3],
+                ["Land / Closing", 1, 22, 3],
+                ["Total assets / Opening", 1, 26, 2],
+                ["Total assets / Closing", 1, 26, 3]
+            ])
+        );
+        assert_eq!(
+            digest["f"],
+            serde_json::json!([
+                [1, 21, 3, 22, 3, "=B21*2"],
+                [1, 26, 2, 26, 3, "=SUM(B21:B22)"]
+            ])
+        );
+    }
+
+    #[test]
+    fn tilings_avoid_stranding_a_copied_cell() {
+        let mut grid: BTreeSet<(i32, i32)> =
+            (1..=6).flat_map(|r| (1..=8).map(move |c| (r, c))).collect();
+        grid.remove(&(5, 4));
+        let rects = tile(&grid);
+        let mut covered = BTreeSet::new();
+        for &(t, l, b, r) in &rects {
+            assert!((t, l) != (b, r), "{rects:?}");
+            for row in t..=b {
+                for col in l..=r {
+                    assert!(grid.contains(&(row, col)) && covered.insert((row, col)));
+                }
+            }
+        }
+        assert_eq!(covered, grid);
+        let column: BTreeSet<(i32, i32)> = (3..=9).map(|r| (r, 2)).collect();
+        assert_eq!(tile(&column), vec![(3, 2, 9, 2)]);
     }
 }
