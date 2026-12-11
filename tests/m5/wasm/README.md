@@ -19,6 +19,17 @@ non-consecutive IDs. Cleared, style-only blank addresses are not authored cells.
 RNG and cycles deliberately have separate candidate-side checks: upstream is
 not the M5 reference for their changed semantics.
 
+`tz-offsets.mjs` compares the numeric `NOW(zone)` bits at identical UTC
+clocks (so a different UTC offset cannot pass). It checks January and July
+of each year 2024–2030. The pinned Node binary's ICU 78.3
+`ucal_openTimeZones` / `uenum_next` enumeration yielded 638 IDs; filtering
+through that Node's `Intl.DateTimeFormat` removed `Factory`, leaving
+the 637 IDs in `icu-zone-ids.txt`. On a Node pin change regenerate this
+sorted inventory from its **bundled** ICU, not the system tzdata or the
+candidate. `Intl.supportedValuesOf("timeZone")` alone omits links and
+legacy IDs. The sweep also covers every numeric offset in signed `HH:MM`
+form; spelling variants are not separate offsets.
+
 For a long-lived upstream process after the build, send one request per line:
 
 ```sh
