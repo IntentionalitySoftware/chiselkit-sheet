@@ -41,10 +41,13 @@ Timeout(r) ==
   /\ UNCHANGED <<sent, retried, wire, object>>
 
 \* FacadeObject.open -> Facade::load, including the load's clock/seed.
+\* From "load": the load's transactionSync failed; nothing is durable, and the
+\* next request's open loads again with freshly sampled load inputs.
 LoadApply ==
-  /\ phase = "cold" /\ rows = <<>> /\ live' = <<Frame(0,host)>>
-  /\ phase' = "load" /\ Event(0,1)
-  /\ UNCHANGED <<network, active, host, rows, saved, output, acks, ackImage>>
+  /\ phase \in {"cold","load"} /\ rows = <<>>
+  /\ host' \in IF phase = "cold" THEN {host} ELSE 0..1
+  /\ live' = <<Frame(0,host')>> /\ phase' = "load" /\ Event(0,1)
+  /\ UNCHANGED <<network, active, rows, saved, output, acks, ackImage>>
 
 \* FacadeObject.commit(always=true), SQLite transactionSync.
 LoadAppend ==
@@ -85,17 +88,44 @@ Ack ==
   /\ ackImage' = live /\ phase' = "idle" /\ active' = 0
   /\ UNCHANGED <<network, host, live, rows, saved>>
 
-\* Eviction/process loss, including apply-before-transaction and commit-before-ack.
-\* Failed transactionSync clears this.facade; speculative memory isn't durable.
+\* Confirmed process loss, including apply-before-transaction and commit-before-ack.
+\* In-process eviction and a failed transactionSync are Evict and Abort below.
 Crash ==
   /\ phase /= "cold" /\ phase' = "cold" /\ live' = <<>> /\ active' = 0
   /\ host' = 1-host /\ output' = <<>> /\ Event(0,0) /\ UNCHANGED <<network, rows, saved, acks, ackImage>>
 
 \* FacadeObject.open SELECT ... ORDER BY seq -> Facade::restore. No snapshot in M6.
-Restart ==
-  /\ phase = "cold" /\ Len(rows) > 0 /\ live' = Image(rows)
-  /\ phase' = "idle" /\ Event(0,Len(rows))
+Replay == live' = Image(rows) /\ phase' = "idle" /\ Event(0,Len(rows))
+
+\* After a confirmed process stop (Crash).
+ColdRestart ==
+  /\ phase = "cold" /\ Len(rows) > 0 /\ Replay
   /\ UNCHANGED <<network, active, host, rows, saved, output, acks, ackImage>>
+
+\* In-process loss of this.facade with no write in flight, then the lazy reopen
+\* on the next request: workerd evicts an idle object, or a read, receipt lookup
+\* or rejected call threw and fetch dropped the facade. No process stops, so the
+\* driver logs no Crash; the product logs only the reopen. Later edits may sample
+\* different host inputs.
+Evict ==
+  /\ phase = "idle" /\ Replay /\ host' \in 0..1
+  /\ UNCHANGED <<network, active, rows, saved, output, acks, ackImage>>
+
+\* FacadeObject.commit: transactionSync threw after Apply. Nothing became durable;
+\* fetch drops the speculative facade and answers with an error, never an Ack.
+\* The next request reopens from SQLite. No process stops.
+Abort ==
+  /\ phase = "applied" /\ Replay /\ host' \in 0..1
+  /\ active' = 0 /\ output' = <<>>
+  /\ UNCHANGED <<network, rows, saved, acks, ackImage>>
+
+\* The product logs every reopen with existing rows as Restart; the cause is
+\* not observable, so a trace's Restart may be any of the three.
+Causes == {"crash", "evict", "abort"}
+Restart(cause) ==
+  CASE cause = "crash" -> ColdRestart
+    [] cause = "evict" -> Evict
+    [] cause = "abort" -> Abort
 
 Next ==
   \/ \E r \in Requests: Send(r)
@@ -104,7 +134,7 @@ Next ==
   \/ \E r \in Requests: Apply(r)
   \/ JournalAppend
   \/ \E r \in Requests: Reuse(r)
-  \/ Ack \/ Crash \/ Restart
+  \/ Ack \/ Crash \/ \E c \in Causes: Restart(c)
 
 Spec == Init /\ [][Next]_vars
 

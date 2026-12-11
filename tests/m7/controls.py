@@ -52,6 +52,17 @@ def main():
         conform(20, "mismatch", record(load + sends + first + [("Crash", 0, 0), ("Restart", 0, 1)]))
         conform(0, "conforms", record(load + sends + first[:1] + [("Crash", 0, 0), ("Restart", 0, 1)]))
         conform(0, "conforms", record(load[:1] + [("Crash", 0, 0)] + load))
+        # In-process reopen with no driver Crash: idle eviction, aborted commits.
+        conform(0, "conforms", record(load + sends + first + [("Restart", 0, 2)]
+                                      + [("Apply", 1, 3), ("JournalAppend", 1, 3), ("Ack", 1, 3)]))
+        # The aborted copy is consumed and answered with an error; only a retry reapplies.
+        conform(20, "mismatch", record(load + sends + first[:1] + [("Restart", 0, 1)] + first))
+        conform(0, "conforms", record(load + sends + first[:1] + [("Restart", 0, 1), ("Timeout", 3, 0),
+                                      ("Send", 3, 0)] + first))
+        conform(0, "conforms", record(load[:1] + load))
+        conform(20, "mismatch", record(load + sends + first[:2] + [("Restart", 0, 2)]))
+        conform(20, "mismatch", record(load + sends + first[:1] + [("Restart", 0, 2)]))
+        conform(20, "mismatch", record(load + sends + first + [("Restart", 0, 3)]))
         mutant = Path(tmp) / SPEC.name
         source = SPEC.read_text()
         for old, bad, invariant in [
