@@ -55,17 +55,19 @@ def b64(data):
 
 
 def compact_diff(tx, moved, digest):
-    kpis = {tuple(item[1:]): idx for idx, item in enumerate(digest["k"])}
+    kpis = {}
+    for idx, (_, *address) in enumerate(digest["k"]):
+        kpis.setdefault(tuple(address), []).append(idx)
     k = []
     other = hashlib.sha256()
     count = 0
     for s, r, c, before, after in sorted(moved, key=lambda x: x[:3]):
-        idx = kpis.get((s, r, c))
-        if idx is None:
+        indices = kpis.get((s, r, c))
+        if indices is None:
             count += 1
             other.update((wire([s, r, c, before, after]) + "\n").encode())
         else:
-            k.append([idx, before, after])
+            k.extend([idx, before, after] for idx in indices)
     k.sort()
     ids = [i for i, _, _ in k]
     if all(v[0] == "number" for _, *values in k for v in values):
