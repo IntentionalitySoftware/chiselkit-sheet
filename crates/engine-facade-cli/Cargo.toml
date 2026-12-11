@@ -1,0 +1,20 @@
+[package]
+name = "engine-facade-cli"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "M6: generate a facade bundle, and serve it as an MCP server over stdio (rmcp)"
+
+[[bin]]
+name = "engine-facade-cli"
+path = "src/main.rs"
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+engine-facade = { path = "../engine-facade" }
+rmcp = { version = "=3.13.0", default-features = false, features = ["server", "transport-io"] }
+tokio = { version = "1", features = ["rt", "macros", "io-std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.3"
