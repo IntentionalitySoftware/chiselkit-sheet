@@ -266,3 +266,58 @@ Deep runs, larger ledgers: first trace up to 26.8 ms on this VM, and 30.7–75.0
 | CI on chiselkit-sheet#3 at `2f3a5d2` | green (parity debug, parity release, verify) | | |
 
 Every run printed `M2 gate exit codes: debug=0 release=0 evaluator=0`, `M3 red team <p>: lineage=0 integrity=0 static=0`, `M3 round 2 <p>: selectors=0 templates=0 lazy=0` and `M3 round 3 <p>: context=0 metadata=0 isolation=0` for both profiles. The integrity campaign matched the original (`0/0/319/265/319/0/0`) and static (`0/0/411/331/411/0/0`) labels on all ten books.
+
+## Milestone 4
+
+Contract: `docs/contracts/m4.md`. `engine-base` is unchanged (patch table above); there are no evaluator or recursion hooks, and M2 hashes, diffs, journal and replay and M3 lineage/integrity are unchanged. All M4 code is `crates/engine-core/src/semantic.rs`; `lib.rs` only adds two `Workbook` fields (the verbatim schema names and the handles of the last successful describe).
+
+New `engine-core` dependencies: `serde_json` (was a dev-dependency), `sha2 = "0.10"` and `tiktoken-rs = "=0.12.1"` (the same pin as the gate's token counter). `engine-core` still checks for `wasm32-unknown-unknown`.
+
+### `describe_model(token_budget)`
+
+Derived from the committed workbook only: authored inputs, IronCalc's stored formulas and the schema names. Nothing reads fixture IDs, labels or positions.
+
+- **`s`**: the sheet catalogue in tab order. **`n`**: the `with_schema` names, verbatim.
+- **Blocks**: per sheet, the 8-connected groups of authored cells. A block is **header-led** when it has at least two rows and two columns, its top row is all literals across the full width (only a blank top-left corner is allowed), and either some title is text or the corner is blank (a two-way grid with numeric ticks). A header-less block below a header-led one, separated by exactly one blank row and spanning the same columns, joins it ("blank separator rows inside a statement do not end the statement").
+- **`t`**: every header-led block, `[sheet_id, header_row, first_col, last_row, authored titles]`.
+- **Statements**: a header-led block whose body has formulas, fewer than half of them copied vertically (a ledger's or grid's formulas are copied down). Each body cell right of the row-title column is `Row title / Column title`: a formula is a `k`, a literal a `p`.
+- **Panels**: a header-less block of at least two columns. Each value cell with a literal row title in the first column is labelled by that title (`Title / <column letter>` when a row has several values): a formula is a `k`, a literal a `p`. Single-column blocks (titles) emit nothing.
+- **Named parameters**: every schema name that is a single cell not holding a formula is a `p` labelled by the name; it replaces any other label at that address.
+- **`f`**: copied formulas are grouped by IronCalc's per-sheet shared-formula index (its R1C1 copy-translation identity) and array kind. Each 4-connected group of equal formulas is emitted as its maximal rectangle; a non-rectangular group is split greedily (extend right, then down, row-major). Singletons are not templates. The anchor is the top-left authored input.
+- Arrays are sorted by tab, row and column. The digest is compact `serde_json` in the key order `s,n,p,k,t,f`. If its byte length exceeds the budget, it is counted with `o200k_base().encode_ordinary` (a token is at least one byte, so a shorter text always fits). Over budget returns `Err` and keeps the previous handles.
+
+### `apply_semantic_patch(ops, clock_ms, seed)`
+
+Every operation resolves before anything is applied: `p`/`k` by exact sheet name and a unique label in the last successful describe, `t` by table index, a unique exact header and an in-range data-row offset, and `n` by a schema name (case-insensitive) whose expression is a single-sheet rectangle, including whole rows or columns, with nonnegative in-range offsets. Any unknown handle, ambiguity, wrong arity, non-integer index, negative or out-of-range offset rejects the whole patch with no transaction. The writes then go to M2 `apply_batch` as one batch (empty patches included). The reply is `{"tx","k","other"}` from M2's `recomputed_dependents`. KPI pairs are sorted by digest index; padded Base64 of big-endian binary64 before/after pairs when all are numbers, else M2-tagged `[before,after]` pairs. The rest is `[count, Base64 SHA-256]` over `[sheet_id,row,col,before,after]\n` records. `apply_semantic_patch_journaled` also returns the batch's `RowDelta` for persistence.
+
+**Durable bindings**: `resolve_binding` maps `["p"|"k",stable_sheet_id,label]` to the current `[kind,index,sheet_name,label]` handle of the last successful describe, and `["n",name]` to `["n",name,rows,cols,writable]` (writable = no stored formula inside). Missing or ambiguous keys fail closed. `schema_names()` returns the names to persist beside the journal.
+
+### Measured tokens (candidate output, `tiktoken-rs` o200k_base in `cargo test`)
+
+Worst over three runs at engine tree `46d69b3`: the full `scripts/verify.sh` (M4 seed 2963350656760398235), the deep `M4_SEED=8675309` and a fresh deep seed 3524036786510909159. Digest includes the post-patch refresh; variants are 17 per family.
+
+| Book | Locked digest | Locked triple diff | Worst variant digest | Worst variant triple diff |
+| --- | --- | --- | --- | --- |
+| `budget-vs-actuals` | 532 | 97 | 647 | 104 |
+| `cap-table-waterfall` | 598 | 117 | 700 | 123 |
+| `dcf` | 759 | 100 | 910 | 101 |
+| `freight-tariff` | 510 | 101 | 612 | 103 |
+| `inventory-ledger` | 456 | 70 | 569 | 80 |
+| `loan-amortization` | 546 | 106 | 658 | 119 |
+| `payroll-register` | 492 | 116 | 592 | 120 |
+| `pricing-calculator` | 512 | 98 | 619 | 101 |
+| `saas-cohort` | 512 | 81 | 607 | 85 |
+| `three-statement` | 873 | 134 | **989** | **139** |
+
+Budgets: 1,500 and 200. Labels matched bijectively on every book in these runs, and in a separate digest-only sweep of 270 more variants (seeds 11, 2024 and 990001, eight per family).
+
+Native release latency on this VM (seed 73, 20 books): warm describe 16.8–37.9 ms; the first describe in a process is up to 120.6 ms, because it loads the o200k ranks. A three-assumption patch (full M2 batch plus diff) takes 9.7–29.4 ms.
+
+### Verify (4 vCPU cloud machine, rustc 1.99.0)
+
+| Run | Result | Wall |
+| --- | --- | --- |
+| `scripts/verify.sh` (M2 seed and M4 seed 2963350656760398235 fresh) | exit 0, `Semantic gates: M3=0 M4=0` | 1,218 s |
+| `M4_DEEP=1 M4_SEED=8675309 scripts/verify.sh --m4-only` | exit 0, 90 books | 176 s |
+| `M4_DEEP=1 M4_SEED=3524036786510909159 scripts/verify.sh --m4-only` | exit 0, 90 books | 177 s |
+| CI on chiselkit-sheet#4 at `46d69b3` | green (parity debug, parity release, semantic, verify) | |
