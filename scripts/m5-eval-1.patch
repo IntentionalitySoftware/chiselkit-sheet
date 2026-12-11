@@ -52,12 +52,13 @@
 +        #[cfg(feature = "tier0_calc")]
 +        crate::host_entropy::begin_run(cell_reference);
          // A formula can attach a link to its cell as it runs (HYPERLINK). A
-@@ -947,3 +970,7 @@
+@@ -947,3 +970,8 @@
          self.evaluation.depth += 1;
 -        let result = if self.evaluation.circular.contains(&key) {
 +        // M5-EVAL-1 (c): a replayed cell found on a cycle still runs its
 +        // formula, so an unwind never cuts the reads it makes; it stores
 +        // #CIRC! below. A fresh run still honors the pin.
-+        let pinned = self.evaluation.circular.contains(&key);
-+        let result = if pinned && !(cfg!(feature = "tier0_calc") && replayed) {
++        let result = if self.evaluation.circular.contains(&key)
++            && !(cfg!(feature = "tier0_calc") && replayed)
++        {
              circular_reference(cell_reference)

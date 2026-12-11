@@ -12,6 +12,8 @@ FORK = ROOT / "crates/engine-base/src"
 RANDOM = Path("functions/math_and_trigonometry/random.rs")
 EVALUATION = Path("evaluation.rs")
 M5_EVAL_1 = ROOT / "scripts/m5-eval-1.patch"
+M5_EVAL_1_SHA256 = "444b8b16f1554b7bf7cac64851de2376e2a912e3b347efa6616ad42e46c3d18c"
+PATCHED_EVALUATION_SHA256 = "af5a0b7933efbacc2b34933a4ae133de983df7d88e891dbbb8fdab622ed165ed"
 TIER_DISPATCH = b"        crate::tiers::tier_dispatch!(self, kind, args, cell);\n"
 DISPATCH_POINT = b"        match kind {\n            Function::And => self.fn_and(args, cell),"
 TZ_SELECTOR = b"""#[cfg(feature = "tz_db")]
@@ -33,7 +35,10 @@ def allowed(path, upstream, candidate):
         diff = difflib.diff_bytes(
             difflib.unified_diff, upstream.splitlines(True), candidate.splitlines(True),
             b"a/" + name, b"b/" + name, n=1)
-        return b"".join(diff) == M5_EVAL_1.read_bytes()
+        fixture = M5_EVAL_1.read_bytes()
+        return (hashlib.sha256(fixture).hexdigest() == M5_EVAL_1_SHA256
+                and hashlib.sha256(candidate).hexdigest() == PATCHED_EVALUATION_SHA256
+                and b"".join(diff) == fixture)
     if path == Path("lib.rs"):
         base = upstream.rstrip() + b"\n\npub mod host_entropy;"
         return candidate.rstrip() in (base, base.replace(b"mod tz;", b"mod tiers;\nmod tz;"))
