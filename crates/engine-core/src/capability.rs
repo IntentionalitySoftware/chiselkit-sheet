@@ -1,19 +1,22 @@
 //! Write-time admission of formulas (Milestone 5).
 //!
 //! Before IronCalc's recursive parser or evaluator sees a formula, engine-core
-//! checks it twice, on the lexer's tokens only:
+//! checks it twice, without building a syntax tree:
 //!
 //! * its syntactic nesting is at most [`MAX_NESTING`]: atoms are 0, and a
 //!   call, an explicit group, a unary operator or a binary operator adds one
-//!   to its deepest operand;
+//!   to its deepest operand, with operators bound as IronCalc's parser binds
+//!   them (`crate::nesting`);
 //! * every function it calls, on any branch, is installed in this build's
 //!   tier. The tiers come from the workspace manifest `tiers.toml`.
 //!
 //! Unknown names are not rejected: IronCalc evaluates them to `#NAME?`.
 
-use engine_base::expressions::lexer::util::get_tokens;
+use engine_base::expressions::lexer::{Lexer, LexerMode};
 use engine_base::expressions::token::TokenType;
 use engine_base::language::get_language;
+use engine_base::locale::get_locale;
+use engine_base::types::Workbook as Book;
 
 /// The Cargo feature (and `tiers.toml` table) of each tier.
 pub const TIERS: [&str; 4] = ["tier0_calc", "tier1_table", "tier2_finance", "tier3_full"];
@@ -61,14 +64,18 @@ pub fn formula_text(input: &str) -> Option<&str> {
 /// Rejects `formula` (without its leading `=`) when it nests deeper than
 /// [`MAX_NESTING`] or calls a function above the installed tier.
 pub fn admit(formula: &str, at: impl Fn() -> String) -> Result<(), String> {
-    let tokens: Vec<TokenType> = get_tokens(formula).into_iter().map(|t| t.token).collect();
-    let depth = nesting(&tokens);
+    admit_in(formula, LexerMode::A1, at)
+}
+
+fn admit_in(formula: &str, mode: LexerMode, at: impl Fn() -> String) -> Result<(), String> {
+    let depth = crate::nesting::depth(formula, mode.clone(), MAX_NESTING);
     if depth > MAX_NESTING {
         return Err(format!(
             "FormulaNestingExceeded {{ depth: {depth}, limit: {MAX_NESTING} }} at {}",
             at()
         ));
     }
+    let tokens = tokens(formula, mode);
     for (i, token) in tokens.iter().enumerate() {
         let name = match token {
             TokenType::Ident(name) => name.clone(),
@@ -91,196 +98,105 @@ pub fn admit(formula: &str, at: impl Fn() -> String) -> Result<(), String> {
     Ok(())
 }
 
-/// The syntactic nesting of `formula` (without its leading `=`).
+/// Rejects a formula (without its leading `=`) nested deeper than
+/// [`MAX_NESTING`], before anything parses it: the guard of importers that
+/// must parse a formula to store it.
+pub fn admit_nesting(formula: &str) -> Result<(), String> {
+    match nesting_of(formula) {
+        depth if depth > MAX_NESTING => Err(format!(
+            "FormulaNestingExceeded {{ depth: {depth}, limit: {MAX_NESTING} }}"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The syntactic nesting of `formula` (without its leading `=`) on
+/// IronCalc's grammar; `MAX_NESTING + 1` for anything deeper.
 pub fn nesting_of(formula: &str) -> u32 {
-    let tokens: Vec<TokenType> = get_tokens(formula).into_iter().map(|t| t.token).collect();
-    nesting(&tokens)
+    crate::nesting::depth(formula, LexerMode::A1, MAX_NESTING)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Op {
-    /// A binary operator of this precedence (higher binds tighter).
-    Binary(u8),
-    /// A prefix operator.
-    Prefix,
-    /// An open call: the deepest argument finished so far.
-    Call(u32),
-    /// An open group.
-    Group,
+fn tokens(formula: &str, mode: LexerMode) -> Vec<TokenType> {
+    let (Ok(locale), Ok(language)) = (get_locale("en"), get_language("en")) else {
+        return Vec::new();
+    };
+    let mut lexer = Lexer::new(formula, mode, locale, language);
+    std::iter::from_fn(|| Some(lexer.next_token()))
+        .take_while(|t| *t != TokenType::EOF)
+        .collect()
 }
 
-const UNION: u8 = 1;
-const PREFIX: u8 = 7;
-const INTERSECTION: u8 = 8;
-const RANGE: u8 = 9;
+/// Admits every formula of a workbook that did not come through the write
+/// path, such as an imported .xlsx file, before IronCalc parses any of
+/// them: cell formulas (stored in R1C1 form), defined names, named
+/// functions and conditional formatting rules (A1 form). Returns the deepest nesting
+/// a formula evaluation can reach: the deepest formula plus the deepest name
+/// it can expand.
+pub fn admit_workbook(book: &Book) -> Result<u32, String> {
+    use engine_base::cf_types::CfRule;
+    let mut formulas = 0;
+    let mut names = 0;
+    let check = |text: &str, mode: LexerMode, deepest: &mut u32, at: &dyn Fn() -> String| {
+        let body = text.trim();
+        let body = body.strip_prefix('=').unwrap_or(body);
+        admit_in(body, mode.clone(), at)?;
+        *deepest = (*deepest).max(crate::nesting::depth(body, mode, MAX_NESTING));
+        Ok::<(), String>(())
+    };
+    for sheet in &book.worksheets {
+        for (i, formula) in sheet.shared_formulas.iter().enumerate() {
+            check(formula, LexerMode::R1C1, &mut formulas, &|| {
+                format!("formula {i} of sheet {}", sheet.name)
+            })?;
+        }
+        for (i, cf) in sheet.conditional_formatting.iter().enumerate() {
+            let at = || format!("conditional format {i} of sheet {}", sheet.name);
+            let mut texts: Vec<&str> = Vec::new();
+            match &cf.cf_rule {
+                CfRule::CellIs {
+                    formula, formula2, ..
+                } => {
+                    texts.push(formula);
+                    texts.extend(formula2.as_deref());
+                }
+                CfRule::Formula { formula, .. } => texts.push(formula),
+                CfRule::ColorScale { thresholds } => {
+                    texts.extend(thresholds.iter().filter_map(|t| cfvo(&t.cfvo)));
+                }
+                CfRule::DataBar { min, max, .. } => {
+                    texts.extend(min.iter().chain(max.iter()).filter_map(cfvo));
+                }
+                CfRule::IconSet { thresholds, .. } => {
+                    texts.extend(thresholds.iter().filter_map(|t| cfvo(&t.cfvo)));
+                }
+                CfRule::IconRating { thresholds, .. } => {
+                    texts.extend(thresholds.iter().filter_map(|(c, _)| cfvo(c)));
+                }
+                _ => {}
+            }
+            for text in texts {
+                check(text, LexerMode::A1, &mut formulas, &at)?;
+            }
+        }
+    }
+    for name in &book.defined_names {
+        check(&name.formula, LexerMode::A1, &mut names, &|| {
+            format!("the definition of {}", name.name)
+        })?;
+    }
+    for function in &book.named_functions {
+        check(&function.formula, LexerMode::A1, &mut names, &|| {
+            format!("the definition of {}", function.name)
+        })?;
+    }
+    Ok(formulas + names)
+}
 
-/// The syntactic nesting depth of a token stream, by precedence climbing
-/// with explicit stacks (no recursion). Unbalanced input is closed at the end.
-fn nesting(tokens: &[TokenType]) -> u32 {
-    let mut operands: Vec<u32> = Vec::new();
-    let mut ops: Vec<Op> = Vec::new();
-    let mut max = 0u32;
-    // Whether the previous token ended an operand.
-    let mut after_operand = false;
-
-    fn pop(operands: &mut Vec<u32>) -> u32 {
-        operands.pop().unwrap_or(0)
+fn cfvo(c: &engine_base::cf_types::Cfvo) -> Option<&str> {
+    match c {
+        engine_base::cf_types::Cfvo::Formula(f) => Some(f),
+        _ => None,
     }
-    fn apply(op: Op, operands: &mut Vec<u32>) {
-        match op {
-            Op::Binary(_) => {
-                let r = pop(operands);
-                let l = pop(operands);
-                operands.push(l.max(r) + 1);
-            }
-            Op::Prefix => {
-                let d = pop(operands);
-                operands.push(d + 1);
-            }
-            Op::Call(_) | Op::Group => {}
-        }
-    }
-    fn reduce(ops: &mut Vec<Op>, operands: &mut Vec<u32>, precedence: u8) {
-        while let Some(&op) = ops.last() {
-            let tighter = match op {
-                Op::Binary(p) => p >= precedence,
-                Op::Prefix => PREFIX >= precedence,
-                Op::Call(_) | Op::Group => false,
-            };
-            if !tighter {
-                break;
-            }
-            ops.pop();
-            apply(op, operands);
-        }
-    }
-    fn binary(ops: &mut Vec<Op>, operands: &mut Vec<u32>, precedence: u8) {
-        reduce(ops, operands, precedence);
-        ops.push(Op::Binary(precedence));
-    }
-
-    let mut i = 0;
-    while i < tokens.len() {
-        let next_is_paren = tokens.get(i + 1) == Some(&TokenType::LeftParenthesis);
-        match &tokens[i] {
-            TokenType::EOF => break,
-            TokenType::Ident(_) | TokenType::QualifiedIdent { .. } | TokenType::Boolean(_)
-                if next_is_paren =>
-            {
-                if after_operand {
-                    binary(&mut ops, &mut operands, INTERSECTION);
-                }
-                ops.push(Op::Call(0));
-                i += 1;
-            }
-            TokenType::LeftParenthesis => {
-                if after_operand {
-                    // A call of what precedes it: `LAMBDA(x,x)(2)`.
-                    let callee = pop(&mut operands);
-                    ops.push(Op::Call(callee));
-                } else {
-                    ops.push(Op::Group);
-                }
-            }
-            TokenType::RightParenthesis => {
-                reduce(&mut ops, &mut operands, 0);
-                match ops.pop() {
-                    Some(Op::Call(deepest)) => {
-                        let last = if after_operand { pop(&mut operands) } else { 0 };
-                        operands.push(deepest.max(last) + 1);
-                    }
-                    Some(Op::Group) => {
-                        let d = pop(&mut operands);
-                        operands.push(d + 1);
-                    }
-                    _ => {}
-                }
-            }
-            TokenType::Comma | TokenType::Semicolon => {
-                reduce(&mut ops, &mut operands, UNION + 1);
-                if let Some(Op::Call(deepest)) = ops.last_mut() {
-                    let arg = if after_operand { pop(&mut operands) } else { 0 };
-                    *deepest = (*deepest).max(arg);
-                } else {
-                    binary(&mut ops, &mut operands, UNION);
-                }
-            }
-            TokenType::LeftBrace => {
-                // An array constant holds constants only: one atom.
-                let mut open = 0usize;
-                while i < tokens.len() {
-                    match tokens[i] {
-                        TokenType::LeftBrace => open += 1,
-                        TokenType::RightBrace => {
-                            open -= 1;
-                            if open == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                if after_operand {
-                    binary(&mut ops, &mut operands, INTERSECTION);
-                }
-                operands.push(0);
-            }
-            TokenType::Addition(_) | TokenType::At if !after_operand => ops.push(Op::Prefix),
-            TokenType::Compare(_) => binary(&mut ops, &mut operands, 2),
-            TokenType::And => binary(&mut ops, &mut operands, 3),
-            TokenType::Addition(_) => binary(&mut ops, &mut operands, 4),
-            TokenType::Product(_) => binary(&mut ops, &mut operands, 5),
-            TokenType::Power => binary(&mut ops, &mut operands, 6),
-            TokenType::Colon => binary(&mut ops, &mut operands, RANGE),
-            TokenType::Percent | TokenType::Spill => {
-                let d = pop(&mut operands);
-                operands.push(d + 1);
-            }
-            _ => {
-                // An atom. One that directly follows another operand is the
-                // intersection operator between them.
-                if after_operand {
-                    binary(&mut ops, &mut operands, INTERSECTION);
-                }
-                operands.push(0);
-            }
-        }
-        // Whether the token just consumed ends an operand.
-        after_operand = !matches!(
-            tokens[i],
-            TokenType::LeftParenthesis
-                | TokenType::Comma
-                | TokenType::Semicolon
-                | TokenType::Addition(_)
-                | TokenType::At
-                | TokenType::Compare(_)
-                | TokenType::And
-                | TokenType::Product(_)
-                | TokenType::Power
-                | TokenType::Colon
-        );
-        if let Some(depth) = operands.last() {
-            max = max.max(*depth);
-        }
-        i += 1;
-    }
-    reduce(&mut ops, &mut operands, 0);
-    while let Some(op) = ops.pop() {
-        match op {
-            Op::Call(deepest) => {
-                let last = pop(&mut operands);
-                operands.push(deepest.max(last) + 1);
-            }
-            Op::Group => {
-                let d = pop(&mut operands);
-                operands.push(d + 1);
-            }
-            op => apply(op, &mut operands),
-        }
-        reduce(&mut ops, &mut operands, 0);
-    }
-    operands.into_iter().fold(max, u32::max)
 }
 
 #[cfg(test)]
@@ -288,8 +204,7 @@ mod tests {
     use super::*;
 
     fn depth(formula: &str) -> u32 {
-        let tokens: Vec<TokenType> = get_tokens(formula).into_iter().map(|t| t.token).collect();
-        nesting(&tokens)
+        crate::nesting::depth(formula, LexerMode::A1, 1000)
     }
 
     #[test]
@@ -317,16 +232,74 @@ mod tests {
         assert_eq!(depth("(A1,B1)"), 2);
         for n in [1usize, 2, 63, 64, 65, 200] {
             let n32 = n as u32;
-            assert_eq!(depth(&format!("{}7{}", "SUM(".repeat(n), ")".repeat(n))), n32);
+            assert_eq!(
+                depth(&format!("{}7{}", "SUM(".repeat(n), ")".repeat(n))),
+                n32
+            );
             assert_eq!(depth(&format!("{}7{}", "(".repeat(n), ")".repeat(n))), n32);
             assert_eq!(depth(&format!("{}7", "-".repeat(n))), n32);
             assert_eq!(depth(&format!("7{}", "+0".repeat(n))), n32);
-            let mixed = format!("{}{}7{}", "SUM(".repeat(n / 2), "+".repeat(n - n / 2), ")".repeat(n / 2));
+            let mixed = format!(
+                "{}{}7{}",
+                "SUM(".repeat(n / 2),
+                "+".repeat(n - n / 2),
+                ")".repeat(n / 2)
+            );
             assert_eq!(depth(&mixed), n32, "{mixed}");
         }
         let flat = format!("SUM({})", vec!["1"; 96].join(","));
         assert_eq!(depth(&flat), 1);
-        assert_eq!(depth(&"(".repeat(500)), 500);
+        assert_eq!(nesting_of(&"(".repeat(100_000)), MAX_NESTING + 1);
+        assert_eq!(
+            nesting_of(&format!("{}7", "-".repeat(100_000))),
+            MAX_NESTING + 1
+        );
+        assert_eq!(
+            nesting_of(&format!("1{}", "+1".repeat(100_000))),
+            MAX_NESTING + 1
+        );
+        assert_eq!(nesting_of(&"{".repeat(100_000)), MAX_NESTING + 1);
+    }
+
+    #[test]
+    fn nesting_binds_operators_as_the_parser_does() {
+        // `@` and `#` take one primary; `:` takes one primary on its right.
+        assert_eq!(depth("SUM((@A1):(A2))"), 4);
+        assert_eq!(depth("SUM(@(A1:(A2)))"), 5);
+        for n in [1u32, 61, 62, 63] {
+            let p = |s: &str| {
+                format!(
+                    "SUM({s}:{}A2{})",
+                    "(".repeat(n as usize),
+                    ")".repeat(n as usize)
+                )
+            };
+            assert_eq!(depth(&p("A1")), n + 2);
+            assert_eq!(depth(&p("@A1")), n + 2);
+        }
+        assert_eq!(depth("@A1"), 1);
+        assert_eq!(depth("-A1:B2"), 1);
+        assert_eq!(depth("-A1:(B2)"), 3);
+        assert_eq!(depth("-5%"), 2);
+        assert_eq!(depth("-2^-2"), 2);
+        // A space between references intersects them; elsewhere it is a space.
+        assert_eq!(depth("A1:B2 B1:C3"), 1);
+        assert_eq!(depth("A1:B2 B1:C3 C1"), 2);
+        assert_eq!(depth("A1 +A2"), 1);
+        assert_eq!(depth("SUM(A1, A2 )"), 1);
+        // A union is one node, however many areas.
+        assert_eq!(depth("SUM((A1,B1,C1))"), 3);
+        assert_eq!(depth("TRUE()"), 1);
+        assert_eq!(depth("Sheet1!Name(1)"), 1);
+        assert_eq!(depth("LAMBDA([x],x)(1)"), 2);
+        assert_eq!(depth("{1,-2;3,4}"), 0);
+        // What IronCalc cannot parse is as deep as what it read first.
+        assert_eq!(depth("SUM((1)"), 1);
+        assert_eq!(depth("1+"), 0);
+        let at64 = format!("SUM(@A1:{}A2{})", "(".repeat(62), ")".repeat(62));
+        assert_eq!(nesting_of(&at64), 64);
+        let at65 = format!("SUM(@A1:{}A2{})", "(".repeat(63), ")".repeat(63));
+        assert_eq!(nesting_of(&at65), MAX_NESTING + 1);
     }
 
     #[test]
@@ -366,7 +339,7 @@ mod tests {
     #[test]
     fn calls_are_found_whatever_their_spelling() {
         let calls = |f: &str| {
-            let tokens: Vec<TokenType> = get_tokens(f).into_iter().map(|t| t.token).collect();
+            let tokens = tokens(f, LexerMode::A1);
             tokens
                 .windows(2)
                 .filter(|w| w[1] == TokenType::LeftParenthesis)
@@ -377,8 +350,21 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        for name in ["LOG10", "ATAN2", "DAYS360", "T.INV", "ERROR.TYPE", "TRUE", "FALSE", "BIN2DEC"] {
-            assert_eq!(calls(&format!("{name}(1)")), vec![name.to_string()], "{name}");
+        for name in [
+            "LOG10",
+            "ATAN2",
+            "DAYS360",
+            "T.INV",
+            "ERROR.TYPE",
+            "TRUE",
+            "FALSE",
+            "BIN2DEC",
+        ] {
+            assert_eq!(
+                calls(&format!("{name}(1)")),
+                vec![name.to_string()],
+                "{name}"
+            );
         }
         assert!(calls("\"NPV(\"&A1").is_empty());
     }

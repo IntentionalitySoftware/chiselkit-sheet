@@ -436,6 +436,7 @@ pub(super) fn from_a1_to_rc(
     context: String,
     is_array_formula: bool,
 ) -> Result<String, XlsxError> {
+    engine_core::capability::admit_nesting(&formula).map_err(XlsxError::Workbook)?;
     let cell_reference =
         parse_reference(&context).map_err(|error| XlsxError::Xml(error.to_string()))?;
     let mut t = parser.parse(&formula, &cell_reference);

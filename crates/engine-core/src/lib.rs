@@ -10,6 +10,7 @@ pub mod capability;
 mod integrity;
 mod journal;
 mod lineage;
+mod nesting;
 mod probe;
 mod recalc;
 mod semantic;
@@ -278,17 +279,36 @@ impl Drop for HostScope {
     }
 }
 
-/// Recalculates a whole IronCalc model, such as an imported workbook, with
-/// this build's semantics: the M5 cycle and draw rules in a tier build.
+/// Builds an IronCalc model from a workbook that did not come through the
+/// write path, such as an imported .xlsx file. In a tier build every formula
+/// it holds is admitted first, before IronCalc parses any of them: a
+/// formula nested deeper than the limit, or calling a function this build
+/// does not install, rejects the whole workbook.
+pub fn import_model(workbook: engine_base::types::Workbook) -> Result<Model<'static>, String> {
+    if M5 {
+        capability::admit_workbook(&workbook)?;
+    }
+    Model::from_workbook(workbook, LANGUAGE)
+}
+
+/// Recalculates a whole IronCalc model, such as one from [`import_model`],
+/// with this build's semantics: the M5 cycle and draw rules in a tier build.
 pub fn recalculate_model(model: &mut Model<'static>, clock_ms: i64, seed: u64) {
     if M5 {
-        let ids = model.workbook.worksheets.iter().map(|w| w.sheet_id).collect();
+        let ids = model
+            .workbook
+            .worksheets
+            .iter()
+            .map(|w| w.sheet_id)
+            .collect();
+        let nesting =
+            capability::admit_workbook(&model.workbook).unwrap_or(capability::MAX_NESTING * 2);
         let host = recalc::Host {
             clock_ms,
             seed,
             tx: 0,
             ids,
-            nesting: recalc::IMPORTED_NESTING,
+            nesting,
         };
         recalc::recalculate(model, &host);
     } else {

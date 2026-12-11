@@ -19,6 +19,8 @@ quick-xml = "0.42"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 ironcalc_base = { package = "engine-base", path = "../engine-base", default-features = false }
+# Formula nesting admission before the importer parses a formula.
+engine-core = { path = "../engine-core", default-features = false }
 itertools = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 bitcode = "0.6.9"

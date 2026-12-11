@@ -90,7 +90,7 @@ pub fn xlsx_roundtrip(bytes: &[u8]) -> Result<Vec<u8>, String> {
     use ironcalc::export::save_xlsx_to_writer;
     use ironcalc::import::load_from_xlsx_bytes;
     let workbook = load_from_xlsx_bytes(bytes, "workbook", "en", "UTC").map_err(|e| e.to_string())?;
-    let mut model = ironcalc::base::Model::from_workbook(workbook, "en")?;
+    let mut model = engine_core::import_model(workbook)?;
     engine_core::recalculate_model(&mut model, 0, 0);
     let cursor = save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
         .map_err(|e| e.to_string())?;
