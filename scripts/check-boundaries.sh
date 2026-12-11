@@ -20,7 +20,7 @@ require_owner() {
             if [[ $parent == "$bootstrap" && $subject == 'test(m1): lock milestone 1 verification gate' ]]; then
                 owner=gate
             fi ;;
-        tiers.toml|crates/engine-*|STATUS.md) owner=builder ;;
+        tiers.toml|crates/engine-*|facade/worker/*|STATUS.md) owner=builder ;;
         scripts/*|oracle/*|crates/diff-harness/*|tests/*|.github/*|docs/*) owner=gate ;;
         *) owner=unassigned ;;
     esac
@@ -45,7 +45,9 @@ for commit in $commits; do
     if [[ -n $second && -z $third ]] && {
         git merge-base --is-ancestor "$second" refs/remotes/origin/main ||
         { git show-ref --verify --quiet refs/remotes/origin/m4 &&
-          git merge-base --is-ancestor "$second" refs/remotes/origin/m4; }
+          git merge-base --is-ancestor "$second" refs/remotes/origin/m4; } ||
+        { git show-ref --verify --quiet refs/remotes/origin/m5 &&
+          git merge-base --is-ancestor "$second" refs/remotes/origin/m5; }
     }; then
         rc=0
         git merge-tree --write-tree -z --name-only --no-messages "$parent" "$second" > "$tmp/merge" || rc=$?
@@ -59,7 +61,7 @@ for commit in $commits; do
             fi
         } < "$tmp/merge"
     elif [[ $role == sync ]]; then
-        echo "$commit ($subject) is not a two-parent sync from origin/m4 or origin/main" >&2
+        echo "$commit ($subject) is not a two-parent sync from origin/m5, origin/m4 or origin/main" >&2
         exit 1
     fi
     git diff --no-renames --ignore-submodules=none --name-only -z "$compare" "$commit" > "$tmp/paths"

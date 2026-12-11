@@ -7,6 +7,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
   workflow_dispatch:
     inputs:
+      deep_m6:
+        description: Exercise additional seeded facade edits
+        type: boolean
+        default: false
       deep_m5:
         description: Run 50,000 generated refinement cases plus the deep cycle corpus
         type: boolean
@@ -122,9 +126,30 @@ jobs:
       - run: scripts/verify.sh --m4-only
         env:
           M4_DEEP: '1'
+  facade:
+    if: *run_gate
+    runs-on: [self-hosted, linux, ARM64, chiselkit-heavy]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.0
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: scripts/verify.sh --m6-only
+        env:
+          M6_SEED: ${{ github.run_id }}
+          M6_DEEP: ${{ inputs.deep_m6 && '1' || '0' }}
   verify:
     runs-on: ubuntu-latest
-    needs: [parity, semantic, tiers, evaluator-frames]
+    needs: [parity, semantic, tiers, evaluator-frames, facade]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci'))
     steps:
-      - run: test "${{ needs.parity.result }}" = success && test "${{ needs.semantic.result }}" = success && test "${{ needs.tiers.result }}" = success && test "${{ needs.evaluator-frames.result }}" = success
+      - run: test "${{ needs.parity.result }}" = success && test "${{ needs.semantic.result }}" = success && test "${{ needs.tiers.result }}" = success && test "${{ needs.evaluator-frames.result }}" = success && test "${{ needs.facade.result }}" = success

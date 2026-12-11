@@ -74,4 +74,12 @@ reject 'not a two-parent sync'
 git reset -q --hard "$first"
 git commit --allow-empty -qm 'chore(sync): not a merge'
 reject 'not a two-parent sync'
+git switch -q -C m6 main
+mkdir -p facade/worker
+echo host > facade/worker/index.ts
+git add facade/worker
+git commit -qm 'feat(m6): add host'
+bash scripts/check-boundaries.sh
+git commit --amend -qm 'test(m6): own host'
+reject 'builder-owned path facade/worker/index.ts'
 echo 'Boundary checker fixtures OK'
