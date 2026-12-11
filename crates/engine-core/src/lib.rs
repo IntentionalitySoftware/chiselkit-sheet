@@ -9,6 +9,7 @@
 mod integrity;
 mod journal;
 mod lineage;
+mod probe;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -90,10 +91,86 @@ pub enum IntegrityKind {
 }
 
 /// One integrity finding: its kind and the cells, ascending by address.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+/// A finding that rests on possible reads alone says so; it serializes a
+/// `"certainty":"possible"` member, which exact findings never have.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IntegrityFlag {
     pub kind: IntegrityKind,
     pub cells: Vec<Addr>,
+    pub certainty: Certainty,
+}
+
+/// Whether a finding or a read is established or only possible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Certainty {
+    #[default]
+    Exact,
+    Possible,
+}
+
+impl Serialize for IntegrityFlag {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let possible = self.certainty == Certainty::Possible;
+        let mut flag = serializer.serialize_struct("IntegrityFlag", 2 + possible as usize)?;
+        flag.serialize_field("kind", &self.kind)?;
+        flag.serialize_field("cells", &self.cells)?;
+        if possible {
+            flag.serialize_field("certainty", "possible")?;
+        }
+        flag.end()
+    }
+}
+
+/// One address of a qualified lineage proof: its confirmed reads, and the
+/// reads that only a selector IronCalc's answers could not settle would make.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PossibleNode {
+    pub cell: Addr,
+    pub value: CellValue,
+    pub formula: Option<Arc<str>>,
+    pub reads: Reads,
+    pub possible_reads: Vec<Addr>,
+    pub last_tx: Option<u64>,
+    /// `Exact` when `reads` are all of this node's reads; `Possible` when
+    /// they are a lower bound and `possible_reads` the rest of a superset.
+    pub certainty: Certainty,
+}
+
+/// The closure of `target` over confirmed and possible reads: an explicitly
+/// conservative trace, for formulas whose exact lineage cannot be proved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PossibleProof {
+    pub target: Addr,
+    pub nodes: Vec<PossibleNode>,
+}
+
+impl Serialize for PossibleNode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut node = serializer.serialize_struct("PossibleNode", 7)?;
+        node.serialize_field("cell", &self.cell)?;
+        node.serialize_field("value", &self.value)?;
+        node.serialize_field("formula", &self.formula.as_deref())?;
+        node.serialize_field("reads", self.reads.as_ref())?;
+        node.serialize_field("possible_reads", &self.possible_reads)?;
+        node.serialize_field("last_tx", &self.last_tx)?;
+        node.serialize_field(
+            "certainty",
+            match self.certainty {
+                Certainty::Exact => "exact",
+                Certainty::Possible => "conservative",
+            },
+        )?;
+        node.end()
+    }
+}
+
+impl Serialize for PossibleProof {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut proof = serializer.serialize_struct("PossibleProof", 2)?;
+        proof.serialize_field("target", &self.target)?;
+        proof.serialize_field("nodes", &self.nodes)?;
+        proof.end()
+    }
 }
 
 impl Serialize for LineageNode {
@@ -241,27 +318,88 @@ impl Workbook {
     }
 
     /// The lineage proof of `target` in the current committed workbook.
-    /// Reads nothing but committed state; never evaluates.
+    /// Never evaluates the workbook: the first query after a commit has
+    /// IronCalc evaluate selector probes on a frozen scratch copy.
+    ///
+    /// The proof is exact. When some node of the closure has reads that
+    /// only a selector IronCalc's answers could not settle would make (a
+    /// volatile predicate, a lambda, a predicate reading its own cycle),
+    /// this declines with an error; [`Workbook::trace_cell_possible`]
+    /// returns the explicitly conservative trace.
     pub fn trace_cell(&self, target: Addr) -> Result<LineageProof, String> {
-        let (sheet_id, row, col) = target;
+        let key = self.target_key(target)?;
+        let graph = self.graph()?;
+        match graph.vertex(key) {
+            Some(v) => graph.trace(target, v).map_err(|cell| {
+                format!(
+                    "the lineage of {target:?} is not exact: the reads of {cell:?} are only \
+                     possible; use trace_cell_possible"
+                )
+            }),
+            None => Ok(LineageProof {
+                target,
+                nodes: vec![self.blank_node(target, key)],
+            }),
+        }
+    }
+
+    /// The conservative trace of `target`: the closure over confirmed and
+    /// possible reads, each node labelled exact or conservative.
+    pub fn trace_cell_possible(&self, target: Addr) -> Result<PossibleProof, String> {
+        let key = self.target_key(target)?;
+        let graph = self.graph()?;
+        let exact = |node: &LineageNode| PossibleNode {
+            cell: node.cell,
+            value: node.value.clone(),
+            formula: node.formula.clone(),
+            reads: node.reads.clone(),
+            possible_reads: Vec::new(),
+            last_tx: node.last_tx,
+            certainty: Certainty::Exact,
+        };
+        let Some(start) = graph.vertex(key) else {
+            return Ok(PossibleProof {
+                target,
+                nodes: vec![exact(&self.blank_node(target, key))],
+            });
+        };
+        let nodes = graph
+            .closure(start, true)
+            .vertices
+            .iter()
+            .map(|&v| {
+                let v = v as usize;
+                let mut node = exact(&graph.nodes[v]);
+                if graph.approximate[v] {
+                    node.certainty = Certainty::Possible;
+                    node.possible_reads = graph
+                        .possible(v)
+                        .iter()
+                        .map(|w| graph.nodes[*w as usize].cell)
+                        .collect();
+                }
+                node
+            })
+            .collect();
+        Ok(PossibleProof { target, nodes })
+    }
+
+    fn target_key(&self, (sheet_id, row, col): Addr) -> Result<Key, String> {
         let sheet = self.index(sheet_id).ok_or("unknown sheet ID")?;
         if !(1..=LAST_ROW).contains(&row) || !(1..=LAST_COLUMN).contains(&col) {
             return Err(format!("cell ({row}, {col}) is outside the sheet"));
         }
-        let graph = self.graph()?;
-        Ok(match graph.vertex((sheet, row, col)) {
-            Some(v) => graph.trace(target, v),
-            None => LineageProof {
-                target,
-                nodes: vec![LineageNode {
-                    cell: target,
-                    value: CellValue::Blank,
-                    formula: None,
-                    reads: Reads::default(),
-                    last_tx: self.last_tx.get(&(sheet, row, col)).copied(),
-                }],
-            },
-        })
+        Ok((sheet, row, col))
+    }
+
+    fn blank_node(&self, target: Addr, key: Key) -> LineageNode {
+        LineageNode {
+            cell: target,
+            value: CellValue::Blank,
+            formula: None,
+            reads: Reads::default(),
+            last_tx: self.last_tx.get(&key).copied(),
+        }
     }
 
     /// Formula overrides, orphan numeric rows next to summed ranges and
@@ -1147,6 +1285,86 @@ mod batch_tests {
         assert_eq!(
             reads_of(&wb, (1, 1, 6), (1, 1, 6)),
             vec![(1, 1, 1), (1, 2, 2)]
+        );
+    }
+
+    #[test]
+    fn ironcalc_decides_what_a_selector_reads() {
+        let mut wb = Workbook::new().unwrap();
+        // Nonfinite results are #NUM! after each node: no arm, no cycle.
+        apply(&mut wb, vec![set(1, 1, 26, "=IF(1E200*1E200,Z1,17)")]);
+        assert_eq!(reads_of(&wb, (1, 1, 26), (1, 1, 26)), vec![]);
+        assert_eq!(flags_json(&wb), "[]");
+        // #N/A survives INDIRECT and OFFSET, so IFNA takes its fallback.
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 1, "=#N/A"),
+                set(1, 1, 10, "701"),
+                set(1, 1, 26, "=IFERROR(IFNA(INDIRECT(A1),J1),Z1)"),
+                set(1, 2, 26, "=IFERROR(IFNA(OFFSET(B1,A1,0),J1),Z2)"),
+            ],
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 1, 26), (1, 1, 26)),
+            vec![(1, 1, 1), (1, 1, 10)]
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 2, 26), (1, 2, 26)),
+            vec![(1, 1, 1), (1, 1, 10)]
+        );
+        // MIN() and MAX() with no arguments are 0, not an error.
+        apply(&mut wb, vec![set(1, 3, 26, "=IFERROR(MIN(),Z3)")]);
+        assert_eq!(reads_of(&wb, (1, 3, 26), (1, 3, 26)), vec![]);
+        // A function outside any hand-written interpreter decides as well.
+        apply(
+            &mut wb,
+            vec![
+                set(1, 1, 3, "=\"$1,200\""),
+                set(1, 4, 26, "=IF(ABS(C1)=1200,J1,Z4)"),
+            ],
+        );
+        assert_eq!(
+            reads_of(&wb, (1, 4, 26), (1, 4, 26)),
+            vec![(1, 1, 3), (1, 1, 10)]
+        );
+        // A wrong number of arguments reads nothing, whatever the function.
+        apply(&mut wb, vec![set(1, 5, 26, "=NOT(J1,Z5)")]);
+        assert_eq!(reads_of(&wb, (1, 5, 26), (1, 5, 26)), vec![]);
+        assert_eq!(flags_json(&wb), "[]");
+    }
+
+    #[test]
+    fn unsettled_selectors_are_possible_not_exact() {
+        let mut wb = Workbook::new().unwrap();
+        apply(
+            &mut wb,
+            vec![set(1, 1, 10, "7"), set(1, 1, 1, "=IF(RAND()>2,J1,A1)")],
+        );
+        // The volatile predicate cannot be replayed: no exact proof, no
+        // confirmed cycle, and a conservative trace with both arms.
+        assert!(wb.trace_cell((1, 1, 1)).is_err());
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"CircularReference","cells":[[1,1,1]],"certainty":"possible"}]"#
+        );
+        let proof = wb.trace_cell_possible((1, 1, 1)).unwrap();
+        let node = proof.nodes.iter().find(|n| n.cell == (1, 1, 1)).unwrap();
+        assert_eq!(node.certainty, Certainty::Possible);
+        assert_eq!(node.reads.as_ref(), &[] as &[Addr]);
+        assert_eq!(node.possible_reads, vec![(1, 1, 1), (1, 1, 10)]);
+        // An exact neighbour is still traced exactly.
+        apply(&mut wb, vec![set(1, 2, 1, "=J1+1")]);
+        assert_eq!(reads_of(&wb, (1, 2, 1), (1, 2, 1)), vec![(1, 1, 10)]);
+        // A predicate that reads its own cycle may have seen it unfinished.
+        apply(
+            &mut wb,
+            vec![set(1, 1, 1, "=IF(B3>0,J1,0)"), set(1, 3, 2, "=A1")],
+        );
+        assert!(wb.trace_cell((1, 1, 1)).is_err());
+        assert_eq!(
+            flags_json(&wb),
+            r#"[{"kind":"CircularReference","cells":[[1,1,1],[1,3,2]]}]"#
         );
     }
 

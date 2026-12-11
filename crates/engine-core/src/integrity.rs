@@ -10,7 +10,7 @@ use engine_base::expressions::types::{CellReferenceRC, ParsedReference};
 use engine_base::Model;
 
 use crate::lineage::{self, FxMap, Graph, Role, Values};
-use crate::{Addr, CellValue, IntegrityFlag, IntegrityKind, Key, LAST_ROW};
+use crate::{Addr, CellValue, Certainty, IntegrityFlag, IntegrityKind, Key, LAST_ROW};
 
 pub(crate) struct State<'a> {
     pub model: &'a Model<'static>,
@@ -56,19 +56,39 @@ impl State<'_> {
 
     pub(crate) fn flags(&self) -> Vec<IntegrityFlag> {
         let mut flags = BTreeSet::new();
-        let mut flag = |kind, cells: Vec<Key>| {
+        let mut flag = |kind, cells: Vec<Key>, certainty| {
             let mut cells: Vec<Addr> = cells.into_iter().map(|k| self.addr(k)).collect();
             cells.sort_unstable();
-            flags.insert(IntegrityFlag { kind, cells });
+            flags.insert(IntegrityFlag {
+                kind,
+                cells,
+                certainty,
+            });
         };
         for key in self.overrides.iter().copied().chain(self.holes()) {
-            flag(IntegrityKind::FormulaOverrideDetected, vec![key]);
+            flag(
+                IntegrityKind::FormulaOverrideDetected,
+                vec![key],
+                Certainty::Exact,
+            );
         }
         for group in self.orphans() {
-            flag(IntegrityKind::OrphanNumericRow, group);
+            flag(IntegrityKind::OrphanNumericRow, group, Certainty::Exact);
         }
-        for component in self.cycles() {
-            flag(IntegrityKind::CircularReference, component);
+        let (exact, possible) = self.cycles();
+        for component in exact {
+            flag(
+                IntegrityKind::CircularReference,
+                component,
+                Certainty::Exact,
+            );
+        }
+        for component in possible {
+            flag(
+                IntegrityKind::CircularReference,
+                component,
+                Certainty::Possible,
+            );
         }
         flags.into_iter().collect()
     }
@@ -123,70 +143,40 @@ impl State<'_> {
     }
 
     /// Strongly connected components of formula and spill vertices that
-    /// have more than one member or a self-edge (iterative Tarjan).
-    fn cycles(&self) -> Vec<Vec<Key>> {
+    /// have more than one member or a self-edge, over confirmed reads; then
+    /// those that possible reads would add or change, which a consumer must
+    /// not take for confirmed cycles.
+    fn cycles(&self) -> (Vec<Vec<Key>>, Vec<Vec<Key>>) {
         let g = self.graph;
-        let n = g.len();
-        const UNSEEN: u32 = u32::MAX;
-        let mut order = vec![UNSEEN; n];
-        let mut low = vec![0u32; n];
-        let mut on_stack = vec![false; n];
-        let mut stack: Vec<usize> = Vec::new();
-        let mut calls: Vec<(usize, usize)> = Vec::new();
-        let mut counter = 0u32;
-        let mut components = Vec::new();
         let inner = |v: usize| g.roles[v] != Role::Leaf;
-        for root in 0..n {
-            if !inner(root) || order[root] != UNSEEN {
-                continue;
-            }
-            order[root] = counter;
-            low[root] = counter;
-            counter += 1;
-            stack.push(root);
-            on_stack[root] = true;
-            calls.push((root, 0));
-            while let Some(&mut (v, ref mut pos)) = calls.last_mut() {
-                let successors = g.successors(v);
-                if *pos < successors.len() {
-                    let w = successors[*pos] as usize;
-                    *pos += 1;
-                    if !inner(w) {
-                        continue;
-                    }
-                    if order[w] == UNSEEN {
-                        order[w] = counter;
-                        low[w] = counter;
-                        counter += 1;
-                        stack.push(w);
-                        on_stack[w] = true;
-                        calls.push((w, 0));
-                    } else if on_stack[w] {
-                        low[v] = low[v].min(order[w]);
-                    }
-                    continue;
-                }
-                calls.pop();
-                if let Some(&(u, _)) = calls.last() {
-                    low[u] = low[u].min(low[v]);
-                }
-                if low[v] == order[v] {
-                    let mut members = Vec::new();
-                    while let Some(w) = stack.pop() {
-                        on_stack[w] = false;
-                        members.push(w);
-                        if w == v {
-                            break;
-                        }
-                    }
-                    let cyclic = members.len() > 1 || g.successors(v).contains(&(v as u32));
-                    if cyclic {
-                        components.push(members.into_iter().map(|w| g.keys[w]).collect());
-                    }
-                }
-            }
+        let keys = |members: Vec<usize>| -> Vec<Key> {
+            let mut keys: Vec<Key> = members.into_iter().map(|v| g.keys[v]).collect();
+            keys.sort_unstable();
+            keys
+        };
+        let exact: Vec<Vec<Key>> = lineage::cycles(g.len(), |v| g.successors(v), inner)
+            .into_iter()
+            .map(keys)
+            .collect();
+        if !g.has_possible() {
+            return (exact, Vec::new());
         }
-        components
+        let union: Vec<Vec<u32>> = (0..g.len())
+            .map(|v| {
+                g.successors(v)
+                    .iter()
+                    .chain(g.possible(v))
+                    .copied()
+                    .collect()
+            })
+            .collect();
+        let known: BTreeSet<&Vec<Key>> = exact.iter().collect();
+        let possible = lineage::cycles(g.len(), |v| &union[v], inner)
+            .into_iter()
+            .map(keys)
+            .filter(|component| !known.contains(component))
+            .collect();
+        (exact, possible)
     }
 }
 
@@ -201,6 +191,8 @@ enum Tok {
     Num(u64),
     Text(String),
     Atom(String),
+    /// The authored text from the first character the lexer cannot read.
+    Opaque(String),
 }
 
 type Template = Vec<Tok>;
@@ -294,13 +286,15 @@ fn template(parser: &mut Parser<'static>, raw: &str, sheet: &str, (_, row, col):
     let mut braces = 0usize;
     let mut lexed = true;
     loop {
+        let start = lexer.get_position() as usize;
         let token = lexer.next_token();
         let position = lexer.get_position() as usize;
         match &token {
             TokenType::EOF => break,
             TokenType::Illegal(_) => {
                 lexed = false;
-                tokens.push(Tok::Atom(body.to_string()));
+                let rest: String = body.chars().skip(start).collect();
+                tokens.push(Tok::Opaque(rest));
                 break;
             }
             TokenType::Addition(op) if operand_expected && braces == 0 => {
@@ -426,23 +420,21 @@ impl Walk {
                 }
                 None => self.ok = false,
             },
+            // Whether the qualifier names a tab is resolution, not authored
+            // structure: compare by the qualifier as written, case-folded.
             WrongReferenceKind {
                 sheet_name,
                 absolute_row,
                 absolute_column,
                 row,
                 column,
-            } => {
-                self.out.push(Tok::Open("wrong".into()));
-                self.out.push(Tok::Ref(
-                    sheet_key(sheet_name),
-                    *absolute_row,
-                    *row,
-                    *absolute_column,
-                    *column,
-                ));
-                self.out.push(Tok::Close);
-            }
+            } => self.out.push(Tok::Ref(
+                sheet_key(sheet_name),
+                *absolute_row,
+                *row,
+                *absolute_column,
+                *column,
+            )),
             OpRangeKind { left, right } => self.open("range", &[left, right]),
             OpIntersectKind { left, right } => self.open("intersect", &[left, right]),
             OpConcatenateKind { left, right } => self.open("&", &[left, right]),
@@ -483,8 +475,13 @@ impl Walk {
                 }
                 self.out.push(Tok::Close);
             }
+            // Parameter names are identifiers: their case is not structure.
             LambdaDefKind { parameters, body } => {
-                self.open(format!("lambda {parameters:?}"), &[body])
+                let parameters: Vec<String> = parameters
+                    .iter()
+                    .map(|p| format!("{p:?}").to_lowercase())
+                    .collect();
+                self.open(format!("lambda {}", parameters.join(" ")), &[body])
             }
             LambdaCallKind { lambda, args } => {
                 self.out.push(Tok::Open("apply".into()));
