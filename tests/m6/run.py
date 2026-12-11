@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from client import Client, Http, Stdio, exercise, observe_replay, read_state
+from client import Client, Http, RpcError, Stdio, exercise, observe_replay, read_state
 from host import HERE, ROOT, commitments, dump, journal_only, journals, server
 from scenario import prepare, tool
 import volatile
@@ -163,6 +163,33 @@ def integer_limit(directory):
             assert not result.get("isError"), f"{transport}: {limit - 1} < {limit}: {result['content']}"
 
 
+def typed_number_literals(directory):
+    spec = volatile.spec()
+    integer = spec["tools"][0]
+    number = copy.deepcopy(integer)
+    number["name"] = "book_fractional_lots"
+    number["inputSchema"]["properties"]["units"]["type"] = "number"
+    spec["tools"].append(number)
+    generate(directory, volatile.BOOK, spec)
+    state = directory / "typed-literals"
+    wide = 2**53 + 1
+    with stdio(directory) as cli, server(directory, state, volatile.HOST) as url:
+        for client in (cli, isolated(url, "A")):
+            client.initialize()
+            result = client.success(integer["name"], {"units": wide})
+            assert result["exposure"] == volatile.num(float(wide) + 6)
+            try:
+                client.call(number["name"], {"units": wide})
+            except RpcError as e:
+                assert e.code == -32602, e
+            else:
+                raise AssertionError("number parameter did not refuse an inexact integer literal")
+            assert client.success("review_lots_0", {}) == result
+    (_, rows), = journals(state)
+    assert len(rows) == 2 and rows[1]["ops"] == [
+        {"op": "set", "sheet_id": 1, "row": 9, "col": 5, "input": str(wide)}]
+
+
 def volatility(directory, seed):
     book, spec = volatile.BOOK, volatile.spec(8)
     read = f"quote_{seed:016x}"
@@ -234,6 +261,7 @@ def main():
         subprocess.run(["node", HERE / "exports.mjs", directory / "facade.wasm"], check=True)
         signed_zero(directory)
         integer_limit(directory)
+        typed_number_literals(directory)
         volatility(directory, seed)
         for case in cases:
             business(directory, case)
