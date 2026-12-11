@@ -66,6 +66,22 @@ reject 'gate-owned path tests/gate'
 git commit --amend -qm 'chore(gate): resolve conflict on own gate path'
 bash scripts/check-boundaries.sh
 
+git reset -q --hard "$first"
+echo conflicting >> tests/gate
+git commit -qam 'test(m5): conflict with upstream gate'
+ours=$(git rev-parse HEAD)
+for resolution in upstream ours manual; do
+    git reset -q --hard "$ours"
+    if git merge -q --no-ff --no-commit "$upstream" > "$tmp/result" 2>&1; then exit 1; fi
+    case $resolution in
+        upstream) git restore --source="$upstream" --staged --worktree -- tests/gate ;;
+        ours) git restore --source="$ours" --staged --worktree -- tests/gate ;;
+        manual) git restore --source="$upstream" --staged --worktree -- tests/gate; echo manual >> tests/gate ;;
+    esac
+    git commit -qam 'chore(sync): merge m4 into m5'
+    if [[ $resolution == upstream ]]; then bash scripts/check-boundaries.sh; else reject 'gate-owned path tests/gate'; fi
+done
+
 git reset -q --hard "$merge"
 git update-ref -d refs/remotes/origin/m4
 reject 'gate-owned path tests/gate'
