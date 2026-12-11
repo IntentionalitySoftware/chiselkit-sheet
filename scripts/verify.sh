@@ -35,9 +35,10 @@ if [[ $scope == m5-oracle-only ]]; then exec scripts/verify-m5.sh --oracle-only;
 run_m4() {
     echo '==> Checking M4 labels, semantic addressability, oracle parity and token budgets'
     export M4_SEED="${M4_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
-    python3 -B -m unittest discover -s tests/m4 &&
-        python3 -B tests/m4/gate.py || return 1
-    local spills=0 detection=0 patches=0 layouts=0 names=0
+    python3 -B -m unittest discover -s tests/m4 || return 1
+    local campaign=0 spills=0 detection=0 patches=0 layouts=0 names=0 novel=0
+    python3 -B tests/m4/gate.py || campaign=$?
+    ((campaign == 0 || campaign == 3)) || return "$campaign"
     local profile=${M4_PROFILE:-release}
     python3 -B tests/m4/red_spill_diff.py --already-built || spills=$?
     python3 -B tests/m4/red_detection.py --already-built --seed "$M4_SEED" || detection=$?
@@ -48,7 +49,24 @@ run_m4() {
     cargo test --profile "${profile/debug/dev}" --manifest-path crates/diff-harness/m4/candidate/Cargo.toml \
         --test round2_names || names=$?
     echo "M4 round 2 $profile: layouts=$layouts names=$names"
-    ((spills == 0 && detection == 0 && patches == 0 && layouts == 0 && names == 0))
+    local test failures=0
+    for test in extents headers statements freight; do
+        python3 -B "tests/m4/round3_$test.py" --already-built --seed "$M4_SEED" || ((failures+=1))
+    done
+    echo "M4 round 3 $profile: $failures/4 suites failed"
+    local reducers=0
+    if [[ ${M4_DEEP:-0} == 1 ]]; then
+        for test in red_detection round2_detection round3_statements; do
+            python3 -B "tests/m4/$test.py" --already-built --seed "$M4_SEED" --small || ((reducers+=1))
+        done
+        for stops in 9 10; do
+            python3 -B tests/m4/round3_freight.py --already-built --seed "$M4_SEED" --stops "$stops" || ((reducers+=1))
+        done
+        echo "M4 locked reducers $profile: $reducers/5 suites failed"
+    fi
+    python3 -B tests/m4/advisory.py --already-built --seed "$M4_SEED" || novel=$?
+    echo "M4 $profile: original=$campaign novel-safety=$novel"
+    ((campaign == 0 && spills == 0 && detection == 0 && patches == 0 && layouts == 0 && names == 0 && failures == 0 && reducers == 0 && novel == 0))
 }
 if [[ $scope == m4-only ]]; then
     run_m4

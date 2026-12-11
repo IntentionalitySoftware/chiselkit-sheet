@@ -70,6 +70,16 @@ fn snapshot(b: &Workbook) -> Value {
         .collect::<Vec<_>>())
 }
 
+fn undeclared(error: &str) {
+    let detail = parse(error);
+    assert_eq!(detail["code"], "UndeclaredExtent");
+    let hint = detail["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("with_schema") && hint.to_lowercase().contains("named range"),
+        "{error}"
+    );
+}
+
 fn replay(store: &SqliteStore, b: &mut Workbook) {
     for row in store.load().unwrap() {
         let (_, actual) = b
@@ -178,9 +188,66 @@ fn final_invalid_operation_leaves_no_state_tx_or_sqlite_delta() {
 }
 
 #[test]
+fn inferred_table_rejects_journaled_writes_even_inside_a_fixed_rectangle() {
+    for declared in [false, true] {
+        let mut names = vec![("Driver", "Sheet1!$H$1")];
+        if declared {
+            names.push(("Receipts", "Sheet1!$A$3:$B$4"));
+        }
+        let mut b = book(&[(1, "Sheet1")], &names);
+        b.apply_batch(
+            edits(&[
+                (1, 1, 8, "3"),
+                (1, 2, 1, "Receipt"),
+                (1, 2, 2, "Pallets"),
+                (1, 3, 1, "RC-81"),
+                (1, 3, 2, "7"),
+                (1, 4, 1, "RC-82"),
+                (1, 4, 2, "11"),
+            ]),
+            0,
+            1,
+        )
+        .unwrap();
+        let d = describe(&b);
+        let i = d["t"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|t| t == &json!([1, 2, 1, 4, ["Receipt", "Pallets"]]))
+            .unwrap();
+        let before = snapshot(&b);
+        let ops = json!([
+            ["p", "Sheet1", "Driver", "88"],
+            ["t", i, "Pallets", 1, "13"]
+        ]);
+        undeclared(
+            &b.apply_semantic_patch_journaled(&ops.to_string(), 1, 2)
+                .unwrap_err(),
+        );
+        assert_eq!(snapshot(&b), before);
+        let (op, expected) = if declared {
+            (
+                json!([["n", "Receipts", 1, 1, "13"]]),
+                edits(&[(1, 4, 2, "13")]),
+            )
+        } else {
+            (
+                json!([["p", "Sheet1", "Driver", "88"]]),
+                edits(&[(1, 1, 8, "88")]),
+            )
+        };
+        let (_, delta) = patch(&mut b, op, 1, 2);
+        assert_eq!(delta.tx_id, 2);
+        assert_eq!(delta.ops, expected);
+    }
+}
+
+#[test]
 fn durable_keys_rebind_across_rename_row_reorder_and_restore() {
     let sheets = [(1, "Sheet1"), (91, "North"), (7, "South")];
-    let mut b = book(&sheets, &[]);
+    let names = [("ResultWindow", "North!$B$4:$B$7")];
+    let mut b = book(&sheets, &names);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("keys.sqlite");
     let mut store = SqliteStore::open(&path).unwrap();
@@ -233,11 +300,15 @@ fn durable_keys_rebind_across_rename_row_reorder_and_restore() {
     store.append(&changes).unwrap();
     assert!(b.describe_model(1).is_err());
     check(&b, &old, "Net", 91, "North", 4, "k");
-    let (_, retained) = patch(&mut b, json!([["k", "North", "Net", "=14"]]), 2, 3);
+    let before = snapshot(&b);
+    let ops = r#"[["p","South","Units","99"],["k","South","Net","=14"]]"#;
+    undeclared(&b.apply_semantic_patch(ops, 2, 3).unwrap_err());
+    assert_eq!(snapshot(&b), before);
+    let (_, retained) = patch(&mut b, json!([["n", "ResultWindow", 0, 0, "=14"]]), 2, 3);
     assert_eq!(retained.ops, edits(&[(91, 4, 2, "=14")]));
     store.append(&retained).unwrap();
     drop(store);
-    let mut restored = book(&sheets, &[]);
+    let mut restored = book(&sheets, &names);
     replay(&SqliteStore::open(&path).unwrap(), &mut restored);
     for x in [&mut b, &mut restored] {
         let new = describe(x);
@@ -248,9 +319,15 @@ fn durable_keys_rebind_across_rename_row_reorder_and_restore() {
         assert!(x
             .apply_semantic_patch(r#"[["k","North","Loss","99"]]"#, 3, 4)
             .is_err());
+        let before = snapshot(x);
+        undeclared(&x.apply_semantic_patch_journaled(ops, 3, 4).unwrap_err());
+        assert_eq!(snapshot(x), before);
         let (_, rebound) = patch(
             x,
-            json!([["k", "North", "Net", "=17"], ["p", "South", "Units", "88"]]),
+            json!([
+                ["n", "ResultWindow", 3, 0, "=17"],
+                ["p", "South", "Units", "88"]
+            ]),
             3,
             4,
         );
@@ -283,12 +360,7 @@ fn same_sheet_label_and_duplicate_header_collisions_fail_closed() {
     )
     .unwrap();
     let digest = describe(&b);
-    let index = digest["t"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .position(|t| t == &json!([1, 20, 1, 21, ["X", "X"]]))
-        .unwrap();
+    let tables = digest["t"].as_array().unwrap();
     let before = snapshot(&b);
     for (kind, label) in [("p", "Units"), ("k", "Net")] {
         assert!(b
@@ -298,11 +370,73 @@ fn same_sheet_label_and_duplicate_header_collisions_fail_closed() {
             .apply_semantic_patch(&json!([[kind, "Sheet1", label, "9"]]).to_string(), 0, 1)
             .is_err());
     }
-    assert!(b
-        .apply_semantic_patch(&json!([["t", index, "X", 0, "9"]]).to_string(), 0, 1)
-        .is_err());
+    for (index, t) in tables.iter().enumerate() {
+        if t[4]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|h| *h == "X")
+            .count()
+            > 1
+        {
+            assert!(b
+                .apply_semantic_patch(&json!([["t", index, "X", 0, "9"]]).to_string(), 0, 1)
+                .is_err());
+        }
+    }
     assert_eq!(snapshot(&b), before);
     assert_eq!(patch(&mut b, json!([]), 0, 1).0["tx"], 2);
+    for (row, col, kind, authored) in [
+        (4, 2, "k", "Net"),
+        (7, 2, "k", "Net"),
+        (10, 2, "p", "Units"),
+        (13, 2, "p", "Units"),
+        (21, 1, "p", "X"),
+        (21, 2, "p", "X"),
+    ] {
+        let preserves_label = |s: &Value| {
+            s.as_str().is_some_and(|v| {
+                v.split(|c: char| !c.is_alphanumeric())
+                    .any(|v| v == authored)
+            })
+        };
+        let scalar = digest[kind]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .any(|(i, p)| {
+                p[1] == 1
+                    && p[2] == row
+                    && p[3] == col
+                    && preserves_label(&p[0])
+                    && digest[kind]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|x| x[0] == p[0] && x[1] == 1)
+                        .count()
+                        == 1
+                    && bind(&b, json!([kind, 1, p[0]])) == json!([kind, i, "Sheet1", p[0]])
+            });
+        let table = tables.iter().any(|t| {
+            let fields = t[4].as_array().unwrap();
+            let j = col - t[2].as_i64().unwrap();
+            t[0] == 1
+                && t[1].as_i64().unwrap() < row
+                && row <= t[3].as_i64().unwrap()
+                && usize::try_from(j)
+                    .ok()
+                    .and_then(|j| fields.get(j))
+                    .is_some_and(|field| {
+                        field == authored && fields.iter().filter(|v| *v == field).count() == 1
+                    })
+        });
+        assert!(
+            scalar || table,
+            "no unambiguous read route for {authored} at ({row},{col})"
+        );
+    }
 }
 
 #[test]

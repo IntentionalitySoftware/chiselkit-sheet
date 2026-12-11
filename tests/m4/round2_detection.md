@@ -16,6 +16,16 @@ expected labels or oracle addresses. Except in `--small` mode, all books have
 at least 10,000 distinct authored cells. The customer ledger supplies its own
 load; the others share round one's historical freight ledger.
 
+**Amended gate:** on each family the `k`/`t` keys remain read routes, not
+authorization. Round one's paired runs preserve the original left-hand-side
+and right-hand-side edits against IronCalc, using `n` for the positive
+KPI/column replay. The footnote-offset negative still rejects and must not
+consume a tx. `single_panel` still requires each exact KPI to be discoverable.
+For `sparse_text` and `paired_panel`, only the *shape* comparison is advisory:
+losing an authored field, reporting the wrong business label, exceeding a
+budget or violating write safety/parity is a hard failure. The unlabelled
+middle field needs a unique route but not an invented particular spelling.
+
 ## Reproduced on aeaa2da
 
 Ranked by consequence. Counts are total authored cells (small / full) at seed
@@ -34,7 +44,7 @@ digit to **one** customer name; spell `16` as `sixteen` in the one statement
 line; or replace the year formula with its evaluated literal. These contrasts
 isolate the classifier changes; they are not proposed user workarounds.
 
-## Scope controls (not four more bugs)
+## Historical scope controls (pre-amendment results)
 
 * `single_panel` (9 / 10,044): a headerless summary with exactly one authored
   label and one calculated result per row **passes**, including direct edits

@@ -148,3 +148,67 @@ def semantic(ops, digest):
             handle, = [h for h in digest[kind] if (h[0], sheets[h[1]]) == (label, sheet)]
             result.append([kind, sheets[handle[1]], handle[0], raw])
     return result
+
+
+def declared_replay(book, plan):
+    """A separate positive control. Never change the locked book or its budget wire."""
+    from fixtures import letters
+    sheets = dict(book["sheets"])
+    names = list(book["names"])
+    areas = {}
+    def declare(key, s, r, c, bottom, right):
+        name = "WriteArea_" + str(len(areas))
+        check(all(n.casefold() != name.casefold() for n, _ in names), "schema collision")
+        names.append([name, f"{sheets[s]}!${letters(c)}${r}:${letters(right)}${bottom}"])
+        areas[key] = [name, s, r, c]
+
+    replay = []
+    for batch in plan:
+        converted = []
+        for kind, item, args, raw in batch:
+            if kind not in ("t", "k"):
+                converted.append((kind, item, args, raw))
+                continue
+            key = (kind, wire(item))
+            if kind == "t":
+                s, header, c, bottom, heads = item
+                if key not in areas:
+                    declare(key, s, header + 1, c, bottom, c + len(heads) - 1)
+                col, offset = args
+            else:
+                _, s, r, c = item
+                key = (kind, s, c)
+                if key not in areas:
+                    rows = [target[2] for k, target, _, _ in batch
+                            if k == "k" and target[1] == s and target[3] == c]
+                    declare(key, s, min(rows), c, max(rows), c)
+                offset, col = r - areas[key][2], 0
+            converted.append(("n", areas[key], (offset, col), raw))
+        check(direct(converted) == direct(batch), "declared replay changed direct targets")
+        replay.append(converted)
+    return {**book, "names": names}, replay
+
+
+def error_body(response, code, state=None):
+    expected = {"error", "detail"} if state is None else {"error", "detail", "state"}
+    check(response.keys() == expected and response["error"] is True and
+          response.get("state") == state, f"expected atomic {code}; got {str(response)[:250]}")
+    try:
+        body = parse(response["detail"])
+    except (TypeError, ValueError) as exc:
+        raise AssertionError(f"expected JSON {code}, got {response['detail']!r}") from exc
+    check(isinstance(body, dict) and body.get("code") == code, f"expected {code}: {body}")
+    return body
+
+
+def budget_error(response, budget, required=None):
+    body = error_body(response, "BudgetExceeded")
+    check(type(body.get("budget")) is int and body["budget"] == budget and
+          type(body.get("required")) is int and body["required"] > budget and
+          (required is None or body["required"] == required), f"invalid budget error: {body}")
+
+
+def undeclared(response, state):
+    hint = error_body(response, "UndeclaredExtent", state).get("hint")
+    check(isinstance(hint, str) and "with_schema" in hint and "named range" in hint.lower(),
+          f"missing declaration guidance: {hint}")
