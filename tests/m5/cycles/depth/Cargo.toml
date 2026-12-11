@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "m5-cycle-depth"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+engine_base = { package = "engine-base", path = "../../../../crates/engine-base", features = ["tier3_full"] }
+serde_json = "1"

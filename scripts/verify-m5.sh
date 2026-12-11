@@ -10,6 +10,7 @@ if [[ ${M5_DEEP:-0} == 1 ]]; then cycles+=(--deep); fi
 python3 -B -m unittest discover -s tests/m5
 python3 -B -m unittest discover -s tests/m5/wasm
 "${cycles[@]}" --oracle-only
+python3 -B tests/m5/cycles/depth_sweep.py --oracle-only
 "${wasm[@]}" --oracle-only
 "${tiers[@]}" --with-wasm --oracle-only
 echo 'M5 referees OK (rules, pristine native and pristine wasm)'
@@ -17,16 +18,18 @@ if [[ ${1:-} == --oracle-only ]]; then exit 0; fi
 echo '==> Starting M5 candidate steps'
 
 if [[ ${M5_MULTI_HOST:-0} == 1 ]]; then wasm+=(--multi-host); fi
-e=0; w=0; t=0; c=0
+e=0; w=0; t=0; c=0; d=0
 python3 scripts/check-m2-evaluator.py || e=$?
 "${wasm[@]}" || w=$?
 if (( w == 0 )); then tiers+=(--with-wasm); fi
 "${tiers[@]}" || t=$?
 "${cycles[@]}" || c=$?
+python3 -B tests/m5/cycles/depth_sweep.py || d=$?
 echo "M5 candidate exit codes: evaluator=$e wasm=$w tiers=$t cycles=$c"
+echo "M5 depth sweep exit code: $d"
 r=0
 if (( w == 0 )); then
     python3 -B tests/m5/wasm/round1.py || r=$?
     echo "M5 red team WASM round 1 exit code: $r"
 fi
-(( e == 0 && w == 0 && t == 0 && c == 0 && r == 0 ))
+(( e == 0 && w == 0 && t == 0 && c == 0 && r == 0 && d == 0 ))

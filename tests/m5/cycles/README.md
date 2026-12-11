@@ -19,3 +19,12 @@ The replayable Rust proptest drives the same graph shapes in both phases. Every 
 The fixed histories distinguish two kinds of read: reading a formula already pinned to an error, and re-entering a still-active unpinned formula. Some histories therefore have an explicitly different reverse-order witness. Only ascending stable `(sheet_id,row,col)` order decides the answer, even when the sheets were added in descending ID order.
 
 `workbooks.py` checks a copy-down `RAND()+B(next)` calculation against the stock sum of independently keyed draws at every row (32 and 128 rows). Its journal history merges and splits two static cycles, retargets an executed cycle, and resizes, pins and restores a `RANDARRAY` anchor. A rejected provisional sheet and edits must not alter the spill or the next draw. The native SQLite check closes and reopens the journal at each prefix and compares the live and restored values, original inputs, sheet catalogue, successful deltas and both diff address/value lists to independent expectations. Extra unauthored, materialized blanks are permitted by the M2 contract.
+
+`depth_sweep.py` bypasses the facade's fixed recursion policy, not the
+evaluator. It sets the public depth and stack-byte limits on fresh full-tier
+models and repeats each run on 4 and 16 MiB threads in debug and release.
+Two dynamic loops distinguish an outside catcher from an unfinished
+continuation that must still read an active ancestor. A 16-cell chain draws
+on both sides of each dependency. Every budget is graded against the
+independent membership/ordinal rules and pristine cut-workbook values, not
+against another candidate run.
