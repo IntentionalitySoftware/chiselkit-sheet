@@ -108,6 +108,15 @@ function liveEngine(): Engine {
   return engine;
 }
 
+/** The engine release id INFO("release") answers, from engine-core's version (build.mjs). */
+declare const RELEASE: string;
+
+/** The SHA-256 of `text`'s UTF-8 bytes, lowercase hex. */
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /** Open refusals: every request to such a workbook answers 409 with the code. */
 const OPEN_REFUSALS = new Set(["EngineMismatch", "BundleMismatch", "MigrationFailed"]);
 /** A snapshot of the committed head at least every this many journal rows. */
@@ -118,11 +127,7 @@ const SHA256 = /^[0-9a-f]{64}$/;
 
 type Migration = { kind: "engine" | "bundle"; atTx: number; before: string; after: string };
 
-function refusal(code: string, message: string): string {
-  return JSON.stringify({ code, message });
-}
-
-/** The code of a typed refusal (a JSON string thrown by Rust or by refusal()). */
+/** The code of a typed refusal (a JSON string thrown by Rust). */
 function refusalCode(error: unknown): string | undefined {
   if (typeof error !== "string") return undefined;
   try {
@@ -188,8 +193,8 @@ export class FacadeObject extends DurableObject<Env> {
   private persisted = 0;
   /** The head of the newest stored snapshot, 0 if none. */
   private snapshotTx = 0;
-  /** This engine's release id and the SHA-256 of the bundle, for the identity row. */
-  private identity = { release: "", bundle: "" };
+  /** The SHA-256 of the bundle text, for the identity row. */
+  private bundle?: string;
   private readonly sql: SqlStorage;
   private readonly tracing = { enabled: false };
 
@@ -237,12 +242,17 @@ export class FacadeObject extends DurableObject<Env> {
     return row?.bundle;
   }
 
-  /** Replays the journal, from this engine's newest usable snapshot if there is one. */
-  private replay(engine: Engine, rows: { delta: string }[], host: string | undefined, rebase: boolean): Facade {
-    this.snapshotTx = 0;
-    if (!rebase && this.hasTable("snapshots")) {
+  /**
+   * Replays the journal (see Facade.restore for `mode` and `recorded`), from
+   * this engine's newest snapshot when it reproduces its digest.
+   */
+  private replay(engine: Engine, rows: { delta: string }[], host: string | undefined, mode: number, recorded?: string): Facade {
+    let checkpoint: string | undefined;
+    let digest: string | undefined;
+    let at = 0;
+    if (mode !== 2 && this.hasTable("snapshots")) {
       const [newest] = this.sql.exec<{ tx: number; parts: number; value_digest: string }>(
-        "SELECT tx, parts, value_digest FROM snapshots WHERE engine = ? ORDER BY tx DESC LIMIT 1", engine.Facade.release(),
+        "SELECT tx, parts, value_digest FROM snapshots WHERE engine = ? ORDER BY tx DESC LIMIT 1", RELEASE,
       ).toArray();
       if (newest && newest.tx >= 1 && newest.tx <= rows.length) {
         const parts = this.sql.exec<{ bytes: ArrayBuffer }>(
@@ -250,19 +260,17 @@ export class FacadeObject extends DurableObject<Env> {
         ).toArray();
         if (parts.length === newest.parts) {
           const decoder = new TextDecoder();
-          const text = parts.map((part, i) => decoder.decode(part.bytes, { stream: i + 1 < parts.length })).join("");
-          try {
-            const facade = engine.Facade.resume(this.bundleText(), rows[0].delta, text, newest.value_digest,
-              "[" + rows.slice(newest.tx).map((row) => row.delta).join(",") + "]", host, this.tracing, rebase);
-            this.snapshotTx = newest.tx;
-            return facade;
-          } catch (error) {
-            if (engine.lost) throw error;
-          }
+          checkpoint = parts.map((part, i) => decoder.decode(part.bytes, { stream: i + 1 < parts.length })).join("");
+          digest = newest.value_digest;
+          at = newest.tx;
         }
       }
     }
-    return engine.Facade.restore(this.bundleText(), "[" + rows.map((row) => row.delta).join(",") + "]", host, this.tracing, rebase);
+    const facade = engine.Facade.restore(this.bundleText(), "[" + rows.map((row) => row.delta).join(",") + "]",
+      host, this.tracing, mode, recorded, checkpoint, digest);
+    // A facade resumed from the snapshot holds only the rows after it.
+    this.snapshotTx = at > 0 && facade.journalSince(0).length < rows.length ? at : 0;
+    return facade;
   }
 
   private async open(): Promise<Facade> {
@@ -274,7 +282,7 @@ export class FacadeObject extends DurableObject<Env> {
       if (row.seq !== i + 1) throw new Error("journal sequence is not contiguous from 1");
     });
     const host = hostText(this.env.HOST);
-    this.identity = { release: engine.Facade.release(), bundle: engine.Facade.bundleDigest(this.bundleText()) };
+    this.bundle ??= await sha256(this.bundleText());
     let facade: Facade;
     let migration: Migration | undefined;
     if (rows.length === 0) {
@@ -285,22 +293,17 @@ export class FacadeObject extends DurableObject<Env> {
       const recorded = this.recordedDigest();
       const rebased = this.hasTable("migrations")
         && this.sql.exec("SELECT 1 FROM migrations WHERE kind = 'bundle'").toArray().length > 0
-        && this.recordedBundle() === this.identity.bundle;
+        && this.recordedBundle() === this.bundle;
       try {
-        facade = this.replay(engine, rows, host, rebased);
+        facade = this.replay(engine, rows, host, rebased ? 1 : 0, recorded);
       } catch (error) {
         if (rebased || refusalCode(error) !== "BundleMismatch") throw error;
-        if (!engine.Facade.migrates(host, "bundle")) throw error;
-        facade = engine.Facade.restore(this.bundleText(), "[" + rows.map((row) => row.delta).join(",") + "]", host, this.tracing, true);
-        migration = { kind: "bundle", atTx: rows.length, before: recorded ?? "", after: facade.valueDigest() };
+        facade = this.replay(engine, rows, host, 2);
+        migration = { kind: "bundle", atTx: rows.length, before: recorded ?? "", after: facade.stateDigest(true) };
       }
-      const digest = facade.valueDigest();
-      if (!migration && recorded !== undefined && digest !== recorded) {
-        if (!engine.Facade.migrates(host, "engine")) {
-          facade.free();
-          throw refusal("EngineMismatch", "this engine cannot reproduce the recorded value digest of the workbook");
-        }
-        migration = { kind: "engine", atTx: rows.length, before: recorded, after: digest };
+      const value = facade.stateDigest(true);
+      if (!migration && recorded !== undefined && value !== recorded) {
+        migration = { kind: "engine", atTx: rows.length, before: recorded, after: value };
       }
     }
     this.persisted = rows.length;
@@ -329,10 +332,11 @@ export class FacadeObject extends DurableObject<Env> {
     if (fresh.length === 0 && !always) return false;
     if (key !== undefined && !receipt) throw new Error("keyed journal row without receipt");
     if (receipt) this.trace("Apply", receipt.rid, tx);
-    const digest = facade.stateDigest();
-    const value = facade.valueDigest();
-    const { release, bundle } = this.identity;
-    const parts = tx - this.snapshotTx >= SNAPSHOT_EVERY ? chunks(facade.checkpoint()) : undefined;
+    const digest = facade.stateDigest(false);
+    const value = facade.stateDigest(true);
+    const release = RELEASE;
+    const bundle = this.bundle ?? "";
+    const parts = tx - this.snapshotTx >= SNAPSHOT_EVERY ? chunks(facade.journal(true)) : undefined;
     this.ctx.storage.transactionSync(() => {
       fresh.forEach((delta, i) => this.sql.exec("INSERT INTO journal(seq, delta) VALUES (?, ?)", this.persisted + i + 1, delta));
       if (receipt) this.sql.exec("INSERT INTO receipts(request_id, tx, result) VALUES (?, ?, ?)", receipt.rid, tx, receipt.result);

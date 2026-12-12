@@ -21,6 +21,9 @@ const target = resolve(process.env.CARGO_TARGET_DIR ?? join(root, "target"));
 const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio: "inherit", env: process.env });
 
 const manifest = readFileSync(join(root, "crates/engine-facade-wasm/Cargo.toml"), "utf8");
+// The engine release id, as engine-base's build.rs derives INFO("release").
+const core = /^version = "([^"]+)"$/m.exec(readFileSync(join(root, "crates/engine-core/Cargo.toml"), "utf8"))?.[1];
+if (!core) throw new Error("crates/engine-core/Cargo.toml has no package version");
 const version = /^wasm-bindgen = "=([0-9.]+)"$/m.exec(manifest)?.[1];
 if (!version) throw new Error("engine-facade-wasm must pin wasm-bindgen with =x.y.z");
 
@@ -66,6 +69,7 @@ await build({
   conditions: ["workerd", "worker", "browser"],
   target: "es2022",
   external: ["cloudflare:workers", "./facade.wasm"],
+  define: { RELEASE: JSON.stringify("chiselkit-sheet-" + core) },
   logLevel: "warning",
 });
 console.log("built dist/worker.mjs and dist/facade.wasm");

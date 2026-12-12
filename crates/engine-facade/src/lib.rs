@@ -555,24 +555,32 @@ impl Facade {
     }
 
     /// Resumes a running application from a checkpoint of transaction `n`
-    /// (see [`Facade::checkpoint`]) on the journal's `load`, then replays
-    /// `rest`, the journal entries after `n`. The resumed head must have the
-    /// value digest `digest`, or this is `SnapshotMismatch` and the host
-    /// replays the whole journal instead.
+    /// (see [`Facade::checkpoint`]) on the journal's load, then replays the
+    /// journal entries after `n`. The resumed head must have the value digest
+    /// `digest`, or this is `SnapshotMismatch` and the host replays the whole
+    /// journal instead.
     pub fn resume(
         bundle: &str,
-        load: &RowDelta,
+        journal: &[RowDelta],
         checkpoint: &str,
         digest: &str,
-        rest: &[RowDelta],
         rebase: bool,
     ) -> Result<Facade, FacadeError> {
         let (bundle, spec) = Self::open(bundle)?;
-        let mut bound = Self::loaded(&bundle, &spec, load, rebase)?;
+        let first = journal
+            .first()
+            .ok_or_else(|| FacadeError::new("InvalidJournal", "the journal has no load"))?;
+        let mut bound = Self::loaded(&bundle, &spec, first, rebase)?;
         let (base, clock_ms, seed) = bound
             .book
             .resume(checkpoint)
             .map_err(|e| FacadeError::new("SnapshotMismatch", e))?;
+        if base < 1 || base > journal.len() as u64 {
+            return Err(FacadeError::new(
+                "SnapshotMismatch",
+                "the checkpoint is not of a committed transaction",
+            ));
+        }
         let mut head = (clock_ms, seed);
         let facade = Self::assemble(spec, bound, Vec::new(), base, head);
         if facade.state_digest() != digest {
@@ -584,6 +592,7 @@ impl Facade {
         let Facade {
             spec, mut bound, ..
         } = facade;
+        let rest = &journal[base as usize..];
         Self::replay(&mut bound, rest, base, rebase, &mut head)?;
         Ok(Self::assemble(spec, bound, rest.to_vec(), base, head))
     }
