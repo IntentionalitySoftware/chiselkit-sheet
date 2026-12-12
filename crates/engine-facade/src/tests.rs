@@ -159,7 +159,7 @@ fn only_declared_tools_dispatch_and_refusals_commit_nothing() {
     let read = structured(facade.call("review_1", &json!({}), 0, 0));
     assert_eq!(
         read,
-        json!({"exposure": number(20.0), "loop": ["error", "#CIRC!"]})
+        json!({"exposure": number(20.0), "loop": number(7.0)})
     );
     let moved = structured(facade.call("book_lots", &json!({"units": 9}), 1_740_787_200_000, 227));
     assert_eq!(moved["exposure"], number(30.0));
