@@ -1,0 +1,14 @@
+# Hunt 1b public corpus, retrieved 2026-12-12. Files stay out of the repo; fetch by URL and check SHA-256.
+key	sha256	bytes	url	terms
+ginzu	df8f9e91cc53afe2bdb33cf39b8f2719206ac03b6a5031f1858f82235ea944c9	172200	https://pages.stern.nyu.edu/~adamodar/pc/fcffginzu.xlsx	Damodaran public teaching spreadsheet (NYU Stern); freely downloadable, no licence stated
+simpleginzu	d6ffb67d965dc22463e4d013636befab3da431e7fc608936a82612fa73198e72	287995	https://pages.stern.nyu.edu/~adamodar/pc/fcffsimpleginzu.xlsx	Damodaran public teaching spreadsheet (NYU Stern); freely downloadable, no licence stated
+ginzucorona	ea1320dd137d0135f7e31e69b80eb9a1dfa611ff5d5e1f618a00eda31bc5ac70	176177	https://pages.stern.nyu.edu/~adamodar/pc/fcffsimpleginzuCorona.xlsx	Damodaran public teaching spreadsheet (NYU Stern); freely downloadable, no licence stated
+capstru	32ccdad0e50d87226908162ab512e067a7614fbbe26b9291b7f0de155d2b7115	100960	https://pages.stern.nyu.edu/~adamodar/pc/capstru.xlsx	Damodaran public teaching spreadsheet (NYU Stern); freely downloadable, no licence stated
+cbax22	d00d91589125d6e3247767262ee53c51f8511f666568819fd267c208877e7a91	1107956	https://www.treasury.govt.nz/sites/default/files/2022-10/cbax-model-oct2022.xlsx	NZ Treasury, CC BY 4.0
+cbax25	d36ce847010082b78a8fbe8b8b6547058380c5f678351d59c16af416abd4695d	2179686	https://www.treasury.govt.nz/sites/default/files/2025-11/cbax-model-oct25.xlsx	NZ Treasury, CC BY 4.0
+tagcost	dd4bb6d199910d34385bb8be1ad848f2893723563ac00b7eb957e9549af57022	50799	https://assets.publishing.service.gov.uk/media/6a17144359fb7a60f827f3e6/tag-cost-proforma.xlsx	UK DfT, Open Government Licence v3
+tagdi	c609ba9e187279761a63e1dfdca3112228a3e58487095b2669f69ffccae6be08	29068	https://assets.publishing.service.gov.uk/media/5cefd218e5274a2324d82a16/tag-worksheet-di-proforma.xlsx	UK DfT, Open Government Licence v3
+onsqna	85ada333ff7575e623c828eb8301c4f02621dce9312f6a853356d476d68d9e9a	1933356	https://www.ons.gov.uk/file?uri=%2Feconomy%2Fgrossdomesticproductgdp%2Fdatasets%2Fquarterlynationalaccounts%2Fcurrent%2Fqna.xlsx	ONS, Open Government Licence v3
+secaapl	-	-	https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/Financial_Report.xlsx	not retrieved: sec.gov returned HTTP 403 to this cloud IP
+f1f9corp	3309f7be269e64c8b0333da6446be41ca79b0c807352455884cd46b3a1c9a335	690981	https://www.f1f9.com/wp-content/uploads/2026/02/F1F9-Example-Corporate-Model-01a.xlsx	F1F9 free example model (public download page)
+f1f9renew	b8a92cc548229231499ab1afc3641c4ab27f3ef533d73ca9de9f0aa6f233714a	1015362	https://www.f1f9.com/wp-content/uploads/2026/02/F1F9-Example-Renewables-Model-01a.xlsm	F1F9 free example model (public download page)
