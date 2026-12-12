@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# M9 hardening gate (docs/contracts/m9.md). Oracle-side controls first; every
+# candidate step then runs and reports, and the gate fails if any failed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C CARGO_TARGET_DIR="$PWD/target"
+fuzz=()
+oracle_only=0
+for arg in "$@"; do
+    case $arg in
+        --m9-fuzz) fuzz=(--m9-fuzz) ;;
+        --oracle-only) oracle_only=1 ;;
+        *) echo "Usage: scripts/verify-m9.sh [--oracle-only] [--m9-fuzz]" >&2; exit 2 ;;
+    esac
+done
+export M9_SEED="${M9_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
+echo "==> M9 seed $M9_SEED (fuzz=${fuzz[*]:-gate budget})"
+if [[ -d $HOME/.cache/sheet-m5-tools/bin ]]; then
+    export PATH="$PATH:$HOME/.cache/sheet-m5-tools/bin"
+fi
+for tool in node npm wasm-bindgen wasm-opt wasm-dis workerd; do
+    command -v "$tool" >/dev/null || {
+        echo "M9 requires $tool (see docs/contracts/m9.md and scripts/install-m5-wasm-tools.sh)" >&2
+        exit 1
+    }
+done
+
+echo '==> M9 evaluator pins, deviation register and oracle-side controls'
+python3 -B scripts/check-m2-evaluator.py
+python3 -B -m unittest discover -s tests/m9 -p 'test_*.py'
+python3 -B tests/m9/register_check.py --oracle-only
+python3 -B tests/m9/fuzz.py controls
+echo 'M9 controls OK (register oracle values, unlisted and unimplemented deviation controls, fuzz detectors)'
+if (( oracle_only )); then exit 0; fi
+
+echo '==> Starting M9 candidate steps'
+python3 -B tests/m9/build.py
+register=0; invariants=0; fuzzing=0; plain=0; worker=0
+python3 -B tests/m9/register_check.py --candidate || register=$?
+python3 -B tests/m9/invariants.py || invariants=$?
+python3 -B tests/m9/fuzz.py candidate "${fuzz[@]}" || fuzzing=$?
+python3 -B tests/m9/worker_trap.py || worker=$?
+python3 -B tests/m9/plain.py || plain=$?
+echo "M9 candidate exit codes: register=$register invariants=$invariants fuzz=$fuzzing worker=$worker plain=$plain"
+((register == 0 && invariants == 0 && fuzzing == 0 && plain == 0 && worker == 0))
+echo 'M9 gate OK'
