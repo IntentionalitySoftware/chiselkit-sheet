@@ -90,11 +90,82 @@ impl LookupTable {
             .collect()
     }
 
-    /// Materializes the first column of the table (the search vector for VLOOKUP).
-    fn first_column(&self, model: &mut Model, cell: CellReferenceIndex) -> Vec<CalcResult> {
-        (0..self.rows())
-            .map(|row| self.get(model, row, 0, cell))
-            .collect()
+    fn search_column(
+        &self,
+        model: &mut Model,
+        cell: CellReferenceIndex,
+        target: &CalcResult,
+        sorted: bool,
+    ) -> Option<i32> {
+        let left = match self {
+            Self::Range { left, right } if left.row == 1 && right.row == LAST_ROW => left,
+            _ => {
+                let values: Vec<_> = (0..self.rows())
+                    .map(|row| self.get(model, row, 0, cell))
+                    .collect();
+                return lookup_index(target, &values, sorted).map(|i| i as i32);
+            }
+        };
+        let rows: Vec<_> = model
+            .workbook
+            .worksheet(left.sheet)
+            .ok()?
+            .sheet_data
+            .cells()
+            .filter_map(|(row, col, _)| (col == left.column).then_some(row - 1))
+            .collect();
+        let mut next = 0;
+        let mut first_blank = None;
+        for row in rows.iter().copied().chain(std::iter::once(LAST_ROW)) {
+            if next < row {
+                first_blank.get_or_insert(next);
+                model.record_seen_empty_range(left.sheet, next + 1, left.column, row, left.column);
+            }
+            next = row + 1;
+        }
+        if !sorted {
+            let matches = exact_matcher(target);
+            let mut found = first_blank.filter(|_| matches(&CalcResult::EmptyCell));
+            for row in rows {
+                let value = self.get(model, row, 0, cell);
+                if found.is_none_or(|i| row < i) && matches(&value) {
+                    found = Some(row);
+                }
+            }
+            return found;
+        }
+        let order: Vec<_> = rows
+            .iter()
+            .map(|&row| compare_values(&self.get(model, row, 0, cell), target))
+            .collect();
+        let mut lo = 0;
+        let mut hi = LAST_ROW;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let cmp = match rows.binary_search(&mid) {
+                Ok(i) => order[i],
+                Err(_) => compare_values(&CalcResult::EmptyCell, target),
+            };
+            match cmp {
+                -1 => lo = mid + 1,
+                1 => hi = mid,
+                _ => return Some(mid),
+            }
+        }
+        (lo > 0).then_some(lo - 1)
+    }
+}
+
+fn exact_matcher(lookup_value: &CalcResult) -> Box<dyn Fn(&CalcResult) -> bool> {
+    if let CalcResult::String(s) = lookup_value {
+        if let Ok(reg) = from_wildcard_to_regex(&s.to_lowercase(), true) {
+            Box::new(move |x| result_matches_regex(x, &reg))
+        } else {
+            Box::new(move |_| false)
+        }
+    } else {
+        let lookup_value = lookup_value.clone();
+        Box::new(move |x| compare_values(x, &lookup_value) == 0)
     }
 }
 
@@ -114,18 +185,7 @@ fn lookup_index(
             l => Some(l as usize),
         }
     } else {
-        let result_matches: Box<dyn Fn(&CalcResult) -> bool> =
-            if let CalcResult::String(s) = lookup_value {
-                if let Ok(reg) = from_wildcard_to_regex(&s.to_lowercase(), true) {
-                    Box::new(move |x| result_matches_regex(x, &reg))
-                } else {
-                    Box::new(move |_| false)
-                }
-            } else {
-                let lookup_value = lookup_value.clone();
-                Box::new(move |x| compare_values(x, &lookup_value) == 0)
-            };
-        search_vector.iter().position(result_matches)
+        search_vector.iter().position(exact_matcher(lookup_value))
     }
 }
 
@@ -619,9 +679,8 @@ impl<'a> Model<'a> {
             };
         }
         // We look for `lookup_value` in the first column of the table
-        let search_vector = table.first_column(self, cell);
-        match lookup_index(&lookup_value, &search_vector, is_sorted) {
-            Some(row) => table.get(self, row as i32, column_index - 1, cell),
+        match table.search_column(self, cell, &lookup_value, is_sorted) {
+            Some(row) => table.get(self, row, column_index - 1, cell),
             None => CalcResult::Error {
                 error: Error::NA,
                 origin: cell,
@@ -703,9 +762,8 @@ impl<'a> Model<'a> {
             }
         } else {
             // Search the first column, return from the last column.
-            let search_vector = table.first_column(self, cell);
-            match lookup_index(&target, &search_vector, true) {
-                Some(row) => table.get(self, row as i32, table.columns() - 1, cell),
+            match table.search_column(self, cell, &target, true) {
+                Some(row) => table.get(self, row, table.columns() - 1, cell),
                 None => not_found,
             }
         }

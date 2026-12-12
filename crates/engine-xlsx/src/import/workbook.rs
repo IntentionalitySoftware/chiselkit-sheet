@@ -6,6 +6,7 @@ use ironcalc_base::types::{DefinedName, SheetState};
 use crate::error::XlsxError;
 
 use super::{
+    shared_strings::decode_xlsx_escapes,
     util::get_attribute,
     worksheets::{Sheet, WorkbookXML},
 };
@@ -30,7 +31,7 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
         .filter(|n| n.has_tag_name("sheet"))
         .collect();
     for sheet in sheet_nodes {
-        let name = get_attribute(sheet, "name")?.to_string();
+        let name = decode_xlsx_escapes(get_attribute(sheet, "name")?);
         let sheet_id = get_attribute(sheet, "sheetId")?.to_string();
         let sheet_id = sheet_id.parse::<u32>()?;
         let id = sheet
@@ -59,19 +60,22 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
         .filter(|n| n.has_tag_name("definedName"))
         .collect();
     for node in name_nodes {
-        let name = get_attribute(node, "name")?.to_string();
+        let name = decode_xlsx_escapes(get_attribute(node, "name")?);
         let formula = node.text().unwrap_or("").to_string();
         // NOTE: In Excel the `localSheetId` is just the index of the worksheet and unrelated to the sheetId
         let sheet_id = match node.attribute("localSheetId") {
             Some(s) => {
                 let index = s.parse::<usize>()?;
-                Some(sheets[index].sheet_id)
+                let scope = sheets.get(index).ok_or_else(|| {
+                    XlsxError::Xml("Defined name has an invalid localSheetId".to_string())
+                })?;
+                Some(scope.sheet_id)
             }
             None => None,
         };
         // `hidden` is an xsd:boolean: "1"/"true" or "0"/"false", default false
         let hidden = matches!(node.attribute("hidden"), Some("1") | Some("true"));
-        let comment = node.attribute("comment").unwrap_or("").to_string();
+        let comment = decode_xlsx_escapes(node.attribute("comment").unwrap_or(""));
         defined_names.push(DefinedName {
             name,
             formula,

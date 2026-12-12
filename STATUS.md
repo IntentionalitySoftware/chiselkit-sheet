@@ -25,6 +25,8 @@ Verify with `diff -r oracle/ironcalc-upstream/base crates/engine-base` and `pyth
 | `src/host_entropy.rs`, `random.rs` (M5) | `random(cell)` calls `host_entropy::draw_for(cell)`: with a key installed, a SplitMix64 stream keyed by (seed, transaction, stable sheet ID, row, col) with a per-cell draw ordinal; otherwise the M2 sequential stream. | Per-cell keyed draws: unrelated formulas cannot move a cell's stream. |
 | `src/evaluation.rs` (M5-EVAL-1, fix round 1) | Exactly `scripts/m5-eval-1.patch` (patch SHA-256 `444b8b16…d18c`, resulting file `af5a0b79…65ed`), every hunk behind `feature = "tier0_calc"`: (a) `sheets_with_formulas` yields sheets in stable `sheet_id` order; (b) a read of an `Evaluating` cell already in `circular` returns `#CIRC!` without marking a new loop; (c) `run_top(…, replayed)`: a replayed pinned cell still runs its formula (it stores `#CIRC!` afterwards), a fresh pinned cell does not; (d) `run_top` first calls `host_entropy::begin_run(cell)`. The zero-tier build keeps upstream behavior and upstream's stack frames: the zero-tier evaluator unwinds on stack bytes, so (c) adds no local (a first version's `let pinned` grew the debug `run_top` frame from 504 to 520 bytes and moved an M2 unwind point). | The executed-read rule of `docs/contracts/m5.md` is a property of the traversal: root order, re-reading a pinned formula, and a replay cutting a pinned formula's remaining reads all decided membership, and a replay re-consumed draws. Ruled by Noggin (option A), allowlisted by CHIS-46. |
 | `src/host_entropy.rs` (fix round 1) | `begin_run(cell)` drops that cell's draw ordinal. | A formula replayed after an unwind or restart draws from ordinal 1 again. |
+| `src/expressions/parser/stringify.rs` (M8) | Preserve expression grouping when writing internal R1C1 and Excel formulas. | A comparison under `&` could lose its parentheses even during import. The no-tier replay build retains the historical plain-reference R1C1 range key. |
+| `src/functions/lookup_and_reference/mod.rs` (M8) | Search stored rows of whole lookup columns in order and register intervening empty ranges with the spill evaluator. | Preserve the first matching blank or duplicate, and the logical binary-search indices for approximate lookups, without allocating 1,048,576 values per lookup. |
 
 The clock is not patched: `engine-core` enables upstream's existing `mock_time` feature and installs the batch clock with `mock_time::set_mock_time`. Timezone code is upstream's `os_tz` on every target, over the workspace crate `engine-tz`; on wasm32 the clock and zone names are mapped to what pristine wasm's `Intl` gives (Milestone 5, fix round 1).
 
@@ -746,3 +748,76 @@ without consuming the key, then persisted verbatim for an `integer` parameter
 with edit seed `9223372036854775807`. Restart and retry returned identical
 result bytes at tx 2. The full M6 differential matched across 154 messages
 and 52 journal rows, in addition to the wide-seed restart and refusal cases.
+
+## Milestone 8 — trusted workbook sessions
+
+[`engine-wasm`](crates/engine-wasm/src/session.rs) supplies the [ABI 1 contract](docs/contracts/m8.md) to Rust (`Sessions::default().call(request, xlsx)`) and the full XLSX WASM product (`ck_session_version`, `ck_session`). There are no new MCP tools or facade exports. Use one dispatcher per host instance and serialize access. In WASM, allocate one buffer with `ck_alloc`, write JSON followed by the optional original XLSX, and pass its offset and both lengths to `ck_session`. Copy the returned byte count from `ck_out_ptr()` in a **fresh** memory view before the next call. A successful `export` is a ZIP, not JSON.
+
+### Run the host example
+
+From the repository root with Rust 1.99.0 and Node 24.22.3, no npm dependencies:
+
+```sh
+rustup target add wasm32-unknown-unknown
+RUSTFLAGS='--cfg getrandom_backend="unsupported"' cargo build --release \
+  -p engine-wasm --no-default-features --features tier3_full,xlsx_io \
+  --target wasm32-unknown-unknown
+node crates/engine-wasm/examples/revenue.mjs target/wasm32-unknown-unknown/release/engine_wasm.wasm
+```
+
+The example uses the immutable fixtures as its original files. It resolves `GrowthRate` in each workbook, commits the base and delta to disk, replaces the WASM instance, restores from the original plus journal, then exports and reopens both books. It writes journals and exports in a new `target/revenue-*` directory. At 5% → 8%, `Year3Revenue` moves from 1,157.625 to 1,259.712 (v1, B1) and from 2,315.250 to 2,519.424 (v2, B3). These are display decimals; the example checks the binary64 bits across recovery.
+
+For the measured optimized module and independent acceptance checks on Linux:
+
+```sh
+scripts/install-m5-wasm-tools.sh "$HOME/.cache/sheet-m5-tools"
+export PATH="$HOME/.cache/sheet-m5-tools/bin:$PATH"
+scripts/verify.sh --m8-only
+node crates/engine-wasm/examples/revenue.mjs
+```
+
+### Replay v1 and refusals
+
+Record the original bytes once (none for an empty workbook) with the returned base, whose ID is SHA-256 of `m8:1:<kind>:<clock_ms>:<seed>:` followed by those bytes. Load is tx `"0"`. Journal every successful ordered batch including duplicates and no-ops, with its base ID, clock, seed and consecutive tx `"1"`…`"N"`. Keep all three integer fields as decimal **strings** through JS and storage; numbers in cells are hex binary64 bits. Do not compact to latest writes or use an export as the original. Commit the delta before acknowledging. On a storage failure discard the speculative session and restore the durable prefix. For replacements, open separately, re-resolve required bindings and recheck source/version at the host commit point.
+
+`{"error":"NotSingleCell"}` rejects a write to `A:A` even if a read trims it to one row. A 5,001-cell read at limit 5,000 returns `{"error":"ReadLimitExceeded"}`. `{"error":"StaleHandle"}` means the live token is unknown or closed; use the new handle after restore. A seed of `"01"` yields `{"error":"InvalidHost"}`. Changed original bytes give `{"error":"BaseMismatch"}`; an out-of-order delta gives `{"error":"ReplaySequence"}`. A formula yielding `["error","#DIV/0!"]` is a successful typed result.
+
+Limits: one rectangle per read (positive host limit up to 10,000), at most 500 ordered writes per batch, M5 nesting limit 64. The handle space is local and not an authorization boundary. Inputs and storage must be trusted. The supported XLSX subset is IronCalc's, not arbitrary OOXML preservation. The engine stages a workbook copy for atomicity and evaluates the full book once per batch; recovery replays all batches. Size memory and time for the workbook and journal accordingly. Replay is same-build, same-target; the native and WASM power results may differ by one bit. No durable store, permissions, UI, structural edits or incremental recalculation are supplied by the session API.
+
+### Verification round 1 — name collisions
+
+XLSX import moves named LAMBDAs into IronCalc's `named_functions` store. Looking in `defined_names` first used to hide a second, local `GrowthRate` and authorize the workbook input incorrectly. Inspection and resolution now share one iterator over both stores, including hidden entries. Inspection preserves ABI 1: a function's `definition` contains the complete `LAMBDA(...)` expression. Table identifiers count as competing bindings, not defined-name records. Bare names must be unique across scopes. A qualified lookup considers the local scope first and falls back to workbook scope only if there is no local match. A function or computed name never authorizes a cell write.
+
+`cargo test --release -p engine-wasm -p engine-core --no-default-features --features engine-wasm/xlsx_io --lib session::` checks 2,736 generated cases spanning local and workbook names, mixed case, visibility, fixed/computed/function definitions and table collisions. Each successful write must hit the cell observed by an independent IronCalc model; refused batches must leave the target cells and a preceding write untouched. A separate regression covers names whose parser keys differ but whose evaluator keys coincide.
+
+### Verification round 2 — XLSX strings
+
+An exported `="SKU_x0041_"` used to reopen as `="SKU_x005F_x0041_"`. A comparison against the corresponding text cell then became FALSE, even though its exported cache still said TRUE. Formula source (including defined-name and LAMBDA bodies) now uses XML entities only. Spreadsheet strings such as shared text, string caches and sheet-name attributes additionally escape `_xHHHH_` lookalikes and XML-forbidden characters. Import decodes them exactly once. A control immediately after `_x0041` must not supply the underscore that turns the preceding text into an escape. A sheet name containing `!` no longer splits the formula context at the wrong separator.
+
+After the M8 gate, run `python3 -Bu crates/engine-wasm/tests/export_roundtrip.py` with the same tool `PATH`. Seeds `8002` (default) and `EXPORT_SEED=904785012` each passed 319 rows per host, before and after SQLite restart. The test checks exact formulas, types and values in the session and the gate’s independent OOXML reader, including a second reopen with deliberately stale caches. It uses the gate evaluator on literal fragments and adds doubled-quote, text-escape and reference/equality checks for this corpus. It also covers array formulas, names, inline text, XML specials, whitespace, non-BMP characters and a 32,767-character input. `cargo test --release -p engine-xlsx --lib` passed 68 tests, including all 65,536 four-hex escape patterns.
+
+Tab, LF and CR survive in formula literals. Other XML 1.0-forbidden controls, U+FFFE and U+FFFF can be cell text or computed values (for example, via `=A1`). If the formula **source itself** contains such a scalar, export returns `ExportFailed` without changing the session rather than writing invalid XML or a different expression. Unpaired surrogates are not Unicode scalars and are rejected in JSON. Escaped UTF-16 pairs in spreadsheet text decode together; an isolated surrogate escape retains its spelling.
+
+### Measurements and verification
+
+Tested clean revision `f40c02d51debadeb6820f8242b5574d9fe250270` (M7 included), Linux x86_64, 4 vCPU, Rust 1.99.0, Binaryen 132, Node 24.22.3 / Brotli 1.2.1, workerd 1.20261209.1. `M8_SEED=633812409 scripts/verify.sh --m8-only` exited 0: the Rust public API, Node and the local SQLite Durable Object passed revenue, replacement, cold restore, failed append, refusal including the scoped LAMBDA regression, read bounds, handle lifetime, precedence, literal formula export and lookup checks. The production `target/m5/wasm/tier3_xlsx.wasm` used by **both** WASM hosts had SHA-256 `b207a7019a564338b4faeec91be22181fba6c178477260c42c6abc037afb00bc`. This identifies that build, not every rebuild: `INFO("release")` embeds `git describe` (`f40c02d` here), so even a documentation commit or dirty tree can change the bytes.
+
+| Optimized artifact | Raw bytes | Brotli bytes | Ceiling | Imports |
+| --- | ---: | ---: | ---: | ---: |
+| `tier0_calc` | 802,243 | 234,498 | 248,000 | 0 |
+| `tier1_table` | 966,044 | 274,368 | 291,000 | 0 |
+| `tier2_finance` | 1,056,589 | 291,195 | 327,000 | 0 |
+| `tier3_full` | 2,479,794 | 464,603 | 497,000 | 0 |
+| `tier3_full,xlsx_io` | 3,202,794 | 673,328 | 688,000 | 0 |
+
+The 300 exact VLOOKUPs all matched. Open plus recalculation, including transport, one warm-up then five alternating samples per fixture:
+
+| Host | Bounded median (ms) | Whole-column median (ms) |
+| --- | ---: | ---: |
+| Native release | 33.908 | 36.855 |
+| Node | 69.859 | 76.568 |
+| workerd | 61.040 | 73.368 |
+
+Native cumulative allocations across open, read and edit were 24,219,898 B bounded and 19,478,851 B whole-column, with no requests ≥1 MiB. Fresh WASM memory grew by 393,216 B for either file. The timing is descriptive; the gate bounds allocation and memory growth. The sparse search still scans stored cells and evaluates the populated key column in order, not a persistent lookup index.
+
+The standalone example also passed the direct Cargo build from a clean source export of `f40c02d`. On that revision `scripts/verify.sh --m6-only` passed and `scripts/verify.sh --m7-only` returned `model=0 controls=0 candidate=0`; the closed MCP surface and keyed receipt/retry behavior are separate from sessions.

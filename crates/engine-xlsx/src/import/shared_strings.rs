@@ -92,42 +92,42 @@ fn push_text(node: &XmlNode, preserve_space: bool, text: &mut String) {
     }
 }
 
-/// Decodes Excel's `_xXXXX_` escape sequences for characters that are invalid in XML 1.0.
-/// For example, `_x0001_` → U+0001 (SOH).
-pub(crate) fn decode_xlsx_escapes(s: &str) -> String {
-    if !s.contains("_x") {
-        return s.to_string();
+fn escaped_unit(s: &str) -> Option<u16> {
+    let hex = s.get(..7)?.strip_prefix("_x")?.strip_suffix('_')?;
+    if !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+        return None;
     }
+    u16::from_str_radix(hex, 16).ok()
+}
 
-    let bytes = s.as_bytes();
-    let len = bytes.len();
-    let mut result = String::with_capacity(len);
-    let mut i = 0;
-
-    while i < len {
-        // Look for _xHHHH_ pattern (7 bytes: '_', 'x', 4 hex digits, '_')
-        if i + 6 < len && bytes[i] == b'_' && bytes[i + 1] == b'x' && bytes[i + 6] == b'_' {
-            let hex = &s[i + 2..i + 6];
-
-            if hex.chars().all(|c| c.is_ascii_hexdigit()) {
-                if let Ok(code) = u32::from_str_radix(hex, 16) {
-                    if let Some(c) = char::from_u32(code) {
-                        result.push(c);
-                        i += 7;
-                        continue;
-                    }
+/// Decode once, left to right. A lone surrogate has no Unicode scalar; keep
+/// its original spelling rather than deleting it or inserting a replacement.
+pub(crate) fn decode_xlsx_escapes(mut s: &str) -> String {
+    let mut result = String::with_capacity(s.len());
+    while let Some(i) = s.find("_x") {
+        result.push_str(&s[..i]);
+        s = &s[i..];
+        if let Some(unit) = escaped_unit(s) {
+            if let Some(c) = char::from_u32(unit.into()) {
+                result.push(c);
+                s = &s[7..];
+                continue;
+            }
+            if let Some(next) = escaped_unit(&s[7..]) {
+                if let Some(Ok(c)) = char::decode_utf16([unit, next]).next() {
+                    result.push(c);
+                    s = &s[14..];
+                    continue;
                 }
             }
-        }
-
-        if let Some(c) = s[i..].chars().next() {
-            result.push(c);
-            i += c.len_utf8();
+            result.push_str(&s[..7]);
+            s = &s[7..];
         } else {
-            break;
+            result.push_str("_x");
+            s = &s[2..];
         }
     }
-
+    result.push_str(s);
     result
 }
 
@@ -202,6 +202,19 @@ mod tests {
     #[test]
     fn test_decode_xlsx_escapes_nul() {
         assert_eq!(decode_xlsx_escapes("_x0000_"), "\x00");
+    }
+
+    #[test]
+    fn escaped_utf16_is_decoded_only_for_complete_scalars() {
+        assert_eq!(decode_xlsx_escapes("_xD83D__xDE80_"), "🚀");
+        assert_eq!(
+            decode_xlsx_escapes("_xd800__x0041__xDC00_"),
+            "_xd800_A_xDC00_"
+        );
+        assert_eq!(
+            decode_xlsx_escapes("_x005F_xD83D__xDE80_"),
+            "_xD83D__xDE80_"
+        );
     }
 }
 

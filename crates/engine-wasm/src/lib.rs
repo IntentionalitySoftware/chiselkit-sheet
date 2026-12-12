@@ -15,6 +15,10 @@
 //! .xlsx file, the output the exported .xlsx after recalculation.
 
 mod json;
+#[cfg(feature = "xlsx_io")]
+mod session;
+#[cfg(feature = "xlsx_io")]
+pub use session::{Sessions, SESSION_ABI};
 
 use engine_core::{CellValue, Workbook};
 
@@ -104,6 +108,8 @@ mod abi {
     thread_local! {
         static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
         static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        #[cfg(feature = "xlsx_io")]
+        static SESSIONS: RefCell<super::Sessions> = RefCell::new(super::Sessions::default());
     }
 
     fn respond(out: Vec<u8>) -> usize {
@@ -149,6 +155,25 @@ mod abi {
     #[no_mangle]
     pub extern "C" fn ck_out_ptr() -> *const u8 {
         OUTPUT.with(|o| o.borrow().as_ptr())
+    }
+
+    #[cfg(feature = "xlsx_io")]
+    #[no_mangle]
+    pub extern "C" fn ck_session_version() -> u32 {
+        super::SESSION_ABI
+    }
+
+    #[cfg(feature = "xlsx_io")]
+    #[no_mangle]
+    pub extern "C" fn ck_session(ptr: *const u8, json_len: usize, file_len: usize) -> usize {
+        INPUT.with(|i| {
+            let buffer = i.borrow();
+            if ptr != buffer.as_ptr() || json_len.checked_add(file_len) != Some(buffer.len()) {
+                return respond(super::error("InvalidRequest").into_bytes());
+            }
+            let (request, file) = buffer.split_at(json_len);
+            respond(SESSIONS.with(|sessions| sessions.borrow_mut().call(request, file)))
+        })
     }
 
     /// Imports, recalculates and exports the .xlsx file in the `ck_alloc`

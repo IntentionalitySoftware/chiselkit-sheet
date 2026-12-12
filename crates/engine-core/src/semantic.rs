@@ -115,7 +115,7 @@ pub(crate) struct Area {
 }
 
 impl Area {
-    fn new(sheet: u32, (r1, c1): (i32, i32), (r2, c2): (i32, i32)) -> Option<Self> {
+    pub(crate) fn new(sheet: u32, (r1, c1): (i32, i32), (r2, c2): (i32, i32)) -> Option<Self> {
         let rows = 1..=crate::LAST_ROW;
         let cols = 1..=crate::LAST_COLUMN;
         (rows.contains(&r1) && rows.contains(&r2) && cols.contains(&c1) && cols.contains(&c2))
@@ -128,11 +128,11 @@ impl Area {
             })
     }
 
-    fn contains(&self, row: i32, col: i32) -> bool {
+    pub(crate) fn contains(&self, row: i32, col: i32) -> bool {
         (self.top..=self.bottom).contains(&row) && (self.left..=self.right).contains(&col)
     }
 
-    fn is_cell(&self) -> bool {
+    pub(crate) fn is_cell(&self) -> bool {
         (self.top, self.left) == (self.bottom, self.right)
     }
 }

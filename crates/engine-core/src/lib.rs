@@ -16,6 +16,8 @@ mod nesting;
 mod probe;
 mod recalc;
 mod semantic;
+#[cfg(feature = "workbook_sessions")]
+pub mod session;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -337,13 +339,17 @@ impl Workbook {
     /// IronCalc's default date system.
     pub fn new() -> Result<Self, String> {
         let model = Model::new_empty(WORKBOOK_NAME, LOCALE, TIMEZONE, LANGUAGE)?;
+        Ok(Self::from_model(model))
+    }
+
+    fn from_model(model: Model<'static>) -> Self {
         let ids = model
             .workbook
             .worksheets
             .iter()
             .map(|w| w.sheet_id)
             .collect();
-        Ok(Self {
+        Self {
             model,
             ids,
             inputs: BTreeMap::new(),
@@ -356,7 +362,7 @@ impl Workbook {
             nesting: FxMap::default(),
             nesting_counts: BTreeMap::new(),
             name_nesting: 0,
-        })
+        }
     }
 
     /// Creates an empty workbook with the sheet catalog `sheets` (first

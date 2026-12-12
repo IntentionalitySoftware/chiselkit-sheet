@@ -16,7 +16,7 @@ use quick_xml::events::{BytesEnd, BytesStart, Event};
 
 use crate::error::XlsxError;
 
-use super::shared_strings::SharedStringTable;
+use super::shared_strings::{decode_xlsx_escapes, SharedStringTable};
 use super::util::parse_bool_with_default;
 use super::value_metadata::ValueMetadata;
 use super::worksheets::{
@@ -291,8 +291,8 @@ impl SheetDataReader<'_, '_> {
             if tag == Tag::Text {
                 if let Some(rich_text) = self.cell.as_mut().and_then(|c| c.rich_text.as_mut()) {
                     let kept = string_text(&rich_text[self.text_start..], preserve_space);
-                    if kept.len() < rich_text.len() - self.text_start {
-                        let kept = kept.to_string();
+                    if kept.len() < rich_text.len() - self.text_start || kept.contains("_x") {
+                        let kept = decode_xlsx_escapes(kept);
                         rich_text.truncate(self.text_start);
                         rich_text.push_str(&kept);
                     }

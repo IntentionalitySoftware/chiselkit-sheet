@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "m8-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+engine-wasm = { path = "../../engine-wasm", default-features = false, features = ["tier3_full", "xlsx_io"] }
+serde_json = "1"

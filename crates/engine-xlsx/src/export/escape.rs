@@ -6,100 +6,70 @@
 
 use std::borrow::Cow;
 
-enum Value {
-    Char(char),
-    Str(&'static str),
-}
-
-fn escape_char(c: char) -> Value {
+fn escape_char(c: char) -> Option<&'static str> {
     match c {
-        '<' => Value::Str("&lt;"),
-        '>' => Value::Str("&gt;"),
-        '"' => Value::Str("&quot;"),
-        '\'' => Value::Str("&apos;"),
-        '&' => Value::Str("&amp;"),
-        '\n' => Value::Str("&#xA;"),
-        '\r' => Value::Str("&#xD;"),
-        _ => Value::Char(c),
+        '<' => Some("&lt;"),
+        '>' => Some("&gt;"),
+        '"' => Some("&quot;"),
+        '\'' => Some("&apos;"),
+        '&' => Some("&amp;"),
+        '\t' => Some("&#x9;"),
+        '\n' => Some("&#xA;"),
+        '\r' => Some("&#xD;"),
+        _ => None,
     }
 }
 
-/// Returns true for characters that are restricted/forbidden in XML 1.0 and
-/// must be encoded using Excel's `_xXXXX_` convention.
-fn needs_xlsx_escape(c: char) -> bool {
-    let cp = c as u32;
-    // XML 1.0 forbidden: 0x00-0x08, 0x0B, 0x0C, 0x0E-0x1F
-    // (0x09=TAB, 0x0A=LF, 0x0D=CR are valid in XML and handled above)
-    matches!(cp, 0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F)
+pub(super) fn forbidden_in_xml(c: char) -> bool {
+    matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}')
 }
 
-/// Returns true if `bytes` starts with `_xHHHH_` (7 bytes, 4 hex digits).
-/// A literal `_` at such a position must be written as `_x005F_` so the
-/// decoder does not misread the surrounding text as an escape sequence.
-fn starts_xlsx_escape_pattern(bytes: &[u8]) -> bool {
-    bytes.len() >= 7
-        && bytes[0] == b'_'
-        && bytes[1] == b'x'
-        && bytes[6] == b'_'
-        && bytes[2].is_ascii_hexdigit()
-        && bytes[3].is_ascii_hexdigit()
-        && bytes[4].is_ascii_hexdigit()
-        && bytes[5].is_ascii_hexdigit()
+fn starts_xlsx_escape_pattern(s: &str) -> bool {
+    s.len() >= 7
+        && s.starts_with("_x")
+        && s.as_bytes()[2..6].iter().all(u8::is_ascii_hexdigit)
+        && s[6..].starts_with(|c| c == '_' || forbidden_in_xml(c))
 }
 
-/// Performs escaping of common XML characters inside an attribute value.
-///
-/// Also encodes control characters (U+0001-U+0008, U+000B, U+000C, U+000E-U+001F)
-/// using Excel's `_xXXXX_` convention so the output is valid XML 1.0.
-///
-/// Literal underscores that begin a `_xHHHH_` look-alike are written as `_x005F_`
-/// so the decoder cannot misread them as escape sequences.
-///
-/// Does not perform allocations if the given string does not contain escapable characters.
+/// Spreadsheet strings include `_xHHHH_` escapes in addition to XML entities.
 pub fn escape_xml(s: &'_ str) -> Cow<'_, str> {
-    // Fast path: if no special characters, return borrowed slice.
-    let needs_escape = s.char_indices().any(|(i, c)| {
-        matches!(c, '<' | '>' | '"' | '\'' | '&' | '\n' | '\r')
-            || needs_xlsx_escape(c)
-            || (c == '_' && starts_xlsx_escape_pattern(&s.as_bytes()[i..]))
-    });
-    if !needs_escape {
+    escape(s, true)
+}
+
+/// Formula source and ordinary XML fields do not decode spreadsheet escapes.
+pub(super) fn escape_xml_only(s: &str) -> Cow<'_, str> {
+    escape(s, false)
+}
+
+fn escape(s: &str, spreadsheet: bool) -> Cow<'_, str> {
+    let mut result = String::new();
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        let entity = escape_char(c);
+        let control = spreadsheet && forbidden_in_xml(c);
+        let literal = spreadsheet && c == '_' && starts_xlsx_escape_pattern(&s[i..]);
+        if !control && !literal && entity.is_none() {
+            continue;
+        }
+        if start == 0 {
+            result.reserve(s.len() + 8);
+        }
+        result.push_str(&s[start..i]);
+        if control {
+            result.push_str(&format!("_x{:04X}_", c as u32));
+        } else if literal {
+            result.push_str("_x005F_");
+        } else if let Some(esc) = entity {
+            result.push_str(esc);
+        }
+        start = i + c.len_utf8();
+    }
+    if start == 0 {
         return Cow::Borrowed(s);
     }
-
-    let mut result = String::with_capacity(s.len() + 8);
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < s.len() {
-        let c = s[i..].chars().next().unwrap();
-        if needs_xlsx_escape(c) {
-            result.push_str(&format!("_x{:04X}_", c as u32));
-        } else if c == '_' && starts_xlsx_escape_pattern(&bytes[i..]) {
-            result.push_str("_x005F_");
-        } else {
-            match escape_char(c) {
-                Value::Str(esc) => result.push_str(esc),
-                Value::Char(ch) => result.push(ch),
-            }
-        }
-        i += c.len_utf8();
-    }
+    result.push_str(&s[start..]);
     Cow::Owned(result)
 }
-
-// A simpler function that allocates memory for each replacement
-// fn escape_xml(value: &str) -> String {
-//     value
-//         .replace('&', "&amp")
-//         .replace('<', "&lt;")
-//         .replace('>', "&gt;")
-//         .replace('"', "&quot;")
-//         .replace('\'', "&apos;")
-// }
-
-// See also:
-// https://docs.rs/shell-escape/0.1.5/src/shell_escape/lib.rs.html#17-23
-// https://aaronerhardt.github.io/docs/relm4/src/quick_xml/escapei.rs.html#69-106
 
 #[cfg(test)]
 mod tests {
@@ -156,5 +126,19 @@ mod tests {
         assert_eq!(roundtrip("_hello"), "_hello");
         assert_eq!(roundtrip("a_b"), "a_b");
         assert_eq!(roundtrip("_x"), "_x");
+    }
+
+    #[test]
+    fn adjacent_escapes_do_not_complete_a_literal_prefix() {
+        for cp in 0..=u16::MAX {
+            let prefix = format!("_x{cp:04X}");
+            for suffix in ["\0", "\u{ffff}", "_x005F_"] {
+                let s = format!("{prefix}{suffix}");
+                assert_eq!(roundtrip(&s), s);
+            }
+            let literal = format!("{prefix}_");
+            assert_eq!(escape_xml_only(&literal), literal);
+            assert_eq!(roundtrip(&literal), literal);
+        }
     }
 }

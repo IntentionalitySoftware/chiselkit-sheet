@@ -15,6 +15,8 @@ mod workbook_xml_rels;
 mod worksheets;
 mod xml_constants;
 
+pub use workbook::lambda_definition;
+
 use std::io::BufWriter;
 use std::{
     fs,
@@ -84,6 +86,16 @@ pub fn save_to_xlsx(model: &Model, file_name: &str) -> Result<(), XlsxError> {
     Ok(())
 }
 
+fn write_xml(writer: &mut impl Write, xml: &str) -> Result<(), XlsxError> {
+    if xml.chars().any(escape::forbidden_in_xml) {
+        return Err(XlsxError::Xml(
+            "Character not representable in XML 1.0".into(),
+        ));
+    }
+    writer.write_all(xml.as_bytes())?;
+    Ok(())
+}
+
 pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<W, XlsxError> {
     let workbook = &model.workbook;
     // IronCalc does not keep track of the selected sheet or cell. The workbook
@@ -118,7 +130,7 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
     zip.write_all(doc_props::get_app_xml(workbook).as_bytes())?;
     zip.start_file("docProps/core.xml", options)?;
     let milliseconds = get_milliseconds_since_epoch();
-    zip.write_all(doc_props::get_core_xml(workbook, milliseconds)?.as_bytes())?;
+    write_xml(&mut zip, &doc_props::get_core_xml(workbook, milliseconds)?)?;
     zip.start_file("docProps/custom.xml", options)?;
     zip.write_all(doc_props::get_custom_xml(workbook).as_bytes())?;
 
@@ -133,7 +145,10 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
     zip.start_file("xl/styles.xml", options)?;
     zip.write_all(styles::get_styles_xml(workbook).as_bytes())?;
     zip.start_file("xl/workbook.xml", options)?;
-    zip.write_all(workbook::get_workbook_xml(workbook, selected_sheet).as_bytes())?;
+    write_xml(
+        &mut zip,
+        &workbook::get_workbook_xml(workbook, selected_sheet),
+    )?;
     zip.start_file("xl/metadata.xml", options)?;
     let metadata_xml = if has_value_metadata {
         value_metadata::METADATA_XML
@@ -151,7 +166,7 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
 
     zip.add_directory("xl/theme", options)?;
     zip.start_file("xl/theme/theme1.xml", options)?;
-    zip.write_all(theme::get_theme_xml(&workbook.theme).as_bytes())?;
+    write_xml(&mut zip, &theme::get_theme_xml(&workbook.theme))?;
 
     zip.add_directory("xl/_rels", options)?;
     zip.start_file("xl/_rels/workbook.xml.rels", options)?;
@@ -172,7 +187,7 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
                 format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet_index + 1),
                 options,
             )?;
-            zip.write_all(rels_xml.as_bytes())?;
+            write_xml(&mut zip, &rels_xml)?;
         }
     }
     for (sheet_index, worksheet) in workbook.worksheets.iter().enumerate() {
@@ -193,15 +208,15 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
             Some((sheet, row, column)) if sheet as usize == sheet_index => (row, column),
             _ => (1, 1),
         };
-        zip.write_all(
-            worksheets::get_worksheet_xml(
+        write_xml(
+            &mut zip,
+            &worksheets::get_worksheet_xml(
                 worksheet,
                 &model.parsed_formulas[sheet_index],
                 sheet_dimension_str,
                 is_sheet_selected,
                 selected_cell,
-            )
-            .as_bytes(),
+            ),
         )?;
     }
 

@@ -1,4 +1,4 @@
-use super::escape::escape_xml;
+use super::escape::{escape_xml, escape_xml_only};
 use ironcalc_base::cf_types::{
     icon_set_icons, CfRule, Cfvo, ConditionalFormatting, Icon, IconThreshold, PeriodType,
     TextOperator, ValueOperator,
@@ -12,7 +12,7 @@ fn cfvo_xml(cfvo: &Cfvo) -> String {
         Cfvo::Number(n) => format!(r#"<cfvo type="num" val="{n}"/>"#),
         Cfvo::Percent(p) => format!(r#"<cfvo type="percent" val="{p}"/>"#),
         Cfvo::Percentile(p) => format!(r#"<cfvo type="percentile" val="{p}"/>"#),
-        Cfvo::Formula(f) => format!(r#"<cfvo type="formula" val="{}"/>"#, escape_xml(f)),
+        Cfvo::Formula(f) => format!(r#"<cfvo type="formula" val="{}"/>"#, escape_xml_only(f)),
     }
 }
 
@@ -24,7 +24,10 @@ fn cfvo_with_gte_xml(cfvo: &Cfvo, is_strict: bool) -> String {
         Cfvo::Number(n) => format!(r#"<cfvo type="num" val="{n}"{gte}/>"#),
         Cfvo::Percent(p) => format!(r#"<cfvo type="percent" val="{p}"{gte}/>"#),
         Cfvo::Percentile(p) => format!(r#"<cfvo type="percentile" val="{p}"{gte}/>"#),
-        Cfvo::Formula(f) => format!(r#"<cfvo type="formula" val="{}"{gte}/>"#, escape_xml(f)),
+        Cfvo::Formula(f) => format!(
+            r#"<cfvo type="formula" val="{}"{gte}/>"#,
+            escape_xml_only(f)
+        ),
     }
 }
 
@@ -39,7 +42,7 @@ fn cfvo_x14_xml(cfvo: &Cfvo) -> String {
         }
         Cfvo::Formula(f) => format!(
             r#"<x14:cfvo type="formula"><xm:f>{}</xm:f></x14:cfvo>"#,
-            escape_xml(f)
+            escape_xml_only(f)
         ),
     }
 }
@@ -254,10 +257,10 @@ fn build_cf_rule_xml(
         } => {
             let op = value_operator_to_str(operator);
             let sif = stop_if_true_attr(*stop_if_true);
-            let f1 = format!("<formula>{}</formula>", escape_xml(formula));
+            let f1 = format!("<formula>{}</formula>", escape_xml_only(formula));
             let f2 = formula2
                 .as_deref()
-                .map(|f| format!("<formula>{}</formula>", escape_xml(f)))
+                .map(|f| format!("<formula>{}</formula>", escape_xml_only(f)))
                 .unwrap_or_default();
             format!(
                 r#"<conditionalFormatting sqref="{range}"><cfRule type="cellIs" dxfId="{dxf_id}" priority="{excel_priority}"{sif} operator="{op}">{f1}{f2}</cfRule></conditionalFormatting>"#
@@ -272,7 +275,7 @@ fn build_cf_rule_xml(
             let body = formula.trim().strip_prefix('=').unwrap_or(formula.trim());
             format!(
                 r#"<conditionalFormatting sqref="{range}"><cfRule type="expression" dxfId="{dxf_id}" priority="{excel_priority}"{sif}><formula>{}</formula></cfRule></conditionalFormatting>"#,
-                escape_xml(body)
+                escape_xml_only(body)
             )
         }
         CfRule::DuplicateValues {
@@ -348,14 +351,14 @@ fn build_cf_rule_xml(
                 // "expression" rules don't use a text= attribute
                 format!(
                     r#"<conditionalFormatting sqref="{range}"><cfRule type="expression" dxfId="{dxf_id}" priority="{excel_priority}"{sif}><formula>{}</formula></cfRule></conditionalFormatting>"#,
-                    escape_xml(&formula),
+                    escape_xml_only(&formula),
                 )
             } else {
                 let type_str = text_operator_to_type(operator);
                 format!(
                     r#"<conditionalFormatting sqref="{range}"><cfRule type="{type_str}" dxfId="{dxf_id}" priority="{excel_priority}"{sif} text="{}"><formula>{}</formula></cfRule></conditionalFormatting>"#,
                     escape_xml(value),
-                    escape_xml(&formula),
+                    escape_xml_only(&formula),
                 )
             }
         }
@@ -380,7 +383,7 @@ fn build_cf_rule_xml(
                     };
                     format!(
                         r#"<conditionalFormatting sqref="{range}"><cfRule type="expression" dxfId="{dxf_id}" priority="{excel_priority}"{sif}><formula>{}</formula></cfRule></conditionalFormatting>"#,
-                        escape_xml(&formula),
+                        escape_xml_only(&formula),
                     )
                 }
                 _ => {
@@ -388,7 +391,7 @@ fn build_cf_rule_xml(
                     let formula = time_period_formula_str(anchor, time_period);
                     format!(
                         r#"<conditionalFormatting sqref="{range}"><cfRule type="timePeriod" dxfId="{dxf_id}" priority="{excel_priority}"{sif} timePeriod="{period_str}"><formula>{}</formula></cfRule></conditionalFormatting>"#,
-                        escape_xml(&formula),
+                        escape_xml_only(&formula),
                     )
                 }
             }

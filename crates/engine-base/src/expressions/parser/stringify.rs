@@ -5,7 +5,7 @@ use super::{
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::move_formula::to_string_array_node;
 use crate::expressions::parser::static_analysis::remove_redundant_implicit_intersection;
-use crate::expressions::token::{OpSum, OpUnary};
+use crate::expressions::token::OpUnary;
 use crate::functions::Function;
 use crate::language::{get_language, Language};
 use crate::locale::{get_locale, Locale};
@@ -918,7 +918,19 @@ fn stringify(
             format!("{s1}:{s2}")
         }
         OpRangeKind { left, right } => {
-            let end = |node: &Node| {
+            let group_left = (cfg!(feature = "tier0_calc") || context.is_some())
+                && match **left {
+                    WrongReferenceKind { .. }
+                    | ReferenceKind {
+                        sheet_name: Some(_),
+                        ..
+                    } => true,
+                    ReferenceKind { .. } => {
+                        matches!(**right, ReferenceKind { .. } | WrongReferenceKind { .. })
+                    }
+                    _ => false,
+                };
+            let end = |node: &Node, is_right: bool| {
                 let s = stringify(
                     node,
                     context,
@@ -927,13 +939,31 @@ fn stringify(
                     locale,
                     language,
                 );
-                if range_operand_needs_parentheses(node) {
+                if (!is_right && group_left)
+                    || range_operand_needs_parentheses(node)
+                    || matches!(
+                        node,
+                        OpRangeKind { .. }
+                            | ImplicitIntersection { .. }
+                            | CompareKind { .. }
+                            | OpConcatenateKind { .. }
+                            | OpSumKind { .. }
+                            | OpProductKind { .. }
+                            | OpPowerKind { .. }
+                            | UnaryKind { .. }
+                    )
+                    || (is_right
+                        && matches!(
+                            node,
+                            RangeKind { .. } | WrongRangeKind { .. } | SpillRangeOperator { .. }
+                        ))
+                {
                     format!("({s})")
                 } else {
                     s
                 }
             };
-            format!("{}:{}", end(left), end(right))
+            format!("{}:{}", end(left, false), end(right, true))
         }
         OpIntersectKind { left, right } => {
             let operand = |node: &Node, is_right: bool| {
@@ -975,141 +1005,42 @@ fn stringify(
                 .collect();
             format!("({})", areas.join(separator))
         }
-        OpConcatenateKind { left, right } => format!(
-            "{}&{}",
-            stringify(
-                left,
-                context,
-                displace_data,
-                export_to_excel,
-                locale,
-                language
-            ),
-            stringify(
-                right,
-                context,
-                displace_data,
-                export_to_excel,
-                locale,
-                language
-            )
-        ),
-        CompareKind { kind, left, right } => format!(
-            "{}{}{}",
-            stringify(
-                left,
-                context,
-                displace_data,
-                export_to_excel,
-                locale,
-                language
-            ),
-            kind,
-            stringify(
-                right,
-                context,
-                displace_data,
-                export_to_excel,
-                locale,
-                language
-            )
-        ),
-        OpSumKind { kind, left, right } => {
-            // CompareKind has lower precedence than +/-, so wrap it to preserve semantics
-            let left_str = if matches!(**left, CompareKind { .. }) {
-                format!(
-                    "({})",
-                    stringify(
-                        left,
-                        context,
-                        displace_data,
-                        export_to_excel,
-                        locale,
-                        language
-                    )
-                )
-            } else {
-                stringify(
-                    left,
+        OpConcatenateKind { left, right }
+        | CompareKind { left, right, .. }
+        | OpSumKind { left, right, .. }
+        | OpProductKind { left, right, .. } => {
+            let precedence = |n: &Node| match n {
+                CompareKind { .. } => 1,
+                OpConcatenateKind { .. } => 2,
+                OpSumKind { .. } => 3,
+                OpProductKind { .. } => 4,
+                _ => 5,
+            };
+            let operand = |child: &Node, is_right: bool| {
+                let s = stringify(
+                    child,
                     context,
                     displace_data,
                     export_to_excel,
                     locale,
                     language,
-                )
+                );
+                let child_level = precedence(child);
+                let level = precedence(node);
+                if child_level < level || (is_right && child_level == level) {
+                    format!("({s})")
+                } else {
+                    s
+                }
             };
-            // if kind is minus then we need parentheses in the right side if they are OpSumKind or CompareKind
-            let right_str = if (matches!(kind, OpSum::Minus) && matches!(**right, OpSumKind { .. }))
-                | matches!(**right, CompareKind { .. })
-            {
-                format!(
-                    "({})",
-                    stringify(
-                        right,
-                        context,
-                        displace_data,
-                        export_to_excel,
-                        locale,
-                        language
-                    )
-                )
-            } else {
-                stringify(
-                    right,
-                    context,
-                    displace_data,
-                    export_to_excel,
-                    locale,
-                    language,
-                )
-            };
-
-            format!("{left_str}{kind}{right_str}")
-        }
-        OpProductKind { kind, left, right } => {
-            let x = match **left {
-                OpSumKind { .. } | CompareKind { .. } => format!(
-                    "({})",
-                    stringify(
-                        left,
-                        context,
-                        displace_data,
-                        export_to_excel,
-                        locale,
-                        language
-                    )
-                ),
-                _ => stringify(
-                    left,
-                    context,
-                    displace_data,
-                    export_to_excel,
-                    locale,
-                    language,
-                ),
-            };
-            let y = match **right {
-                OpSumKind { .. } | CompareKind { .. } | OpProductKind { .. } => format!(
-                    "({})",
-                    stringify(
-                        right,
-                        context,
-                        displace_data,
-                        export_to_excel,
-                        locale,
-                        language
-                    )
-                ),
-                _ => stringify(
-                    right,
-                    context,
-                    displace_data,
-                    export_to_excel,
-                    locale,
-                    language,
-                ),
-            };
-            format!("{x}{kind}{y}")
+            let x = operand(left, false);
+            let y = operand(right, true);
+            match node {
+                CompareKind { kind, .. } => format!("{x}{kind}{y}"),
+                OpSumKind { kind, .. } => format!("{x}{kind}{y}"),
+                OpProductKind { kind, .. } => format!("{x}{kind}{y}"),
+                _ => format!("{x}&{y}"),
+            }
         }
         OpPowerKind { left, right } => {
             let x = match **left {
@@ -1298,7 +1229,6 @@ fn stringify(
                     | OpRangeKind { .. }
                     | OpIntersectKind { .. }
                     | OpUnionKind(_)
-                    | OpProductKind { .. }
                     | FunctionKind { .. }
                     | NamedFunctionKind { .. }
                     | LambdaDefKind { .. }
@@ -1321,6 +1251,7 @@ fn stringify(
 
                     // What binds less than the minus: `-(A1=B1)` is not `-A1=B1`
                     OpPowerKind { .. }
+                    | OpProductKind { .. }
                     | OpSumKind { .. }
                     | OpConcatenateKind { .. }
                     | CompareKind { .. }

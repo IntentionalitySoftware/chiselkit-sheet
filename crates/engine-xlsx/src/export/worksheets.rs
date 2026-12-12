@@ -41,7 +41,8 @@ use crate::export::conditional_formatting::get_conditional_formatting_xml;
 use crate::export::styles_util::get_color_xml;
 
 use super::{
-    escape::escape_xml, value_metadata::get_value_metadata_attribute,
+    escape::{escape_xml, escape_xml_only},
+    value_metadata::get_value_metadata_attribute,
     xml_constants::XML_DECLARATION,
 };
 
@@ -169,7 +170,7 @@ pub(crate) fn get_worksheet_xml_rels(worksheet: &Worksheet) -> Option<String> {
     for (_, link) in get_sorted_links(worksheet) {
         if let Link::External { target, .. } = link {
             rel_id += 1;
-            let target = escape_xml(split_external_target(target).0);
+            let target = escape_xml_only(split_external_target(target).0);
             relationships_str.push(format!(
                 "<Relationship Id=\"rId{rel_id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{target}\" TargetMode=\"External\"/>"
             ));
@@ -196,7 +197,7 @@ fn get_formula_attribute(
         column,
     };
     let formula = &to_excel_string(parsed_formula, &cell_ref);
-    escape_xml(formula).to_string()
+    escape_xml_only(formula).into_owned()
 }
 
 /// The formula of an array, CSE or dynamic. It keeps every implicit
@@ -213,7 +214,7 @@ fn get_array_formula_attribute(
         column,
     };
     let formula = &to_excel_array_formula_string(parsed_formula, &cell_ref);
-    escape_xml(formula).to_string()
+    escape_xml_only(formula).into_owned()
 }
 
 // IronCalc does not know the size of the window the file will be opened in.
