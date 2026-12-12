@@ -675,3 +675,33 @@ class = "excel-function"
 reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
 ruling = "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented"
 source = "hunt-xlsx 451241b (CHIS-85 F5)"
+
+[[deviation]]
+id = "precision-multinomial-1"
+formula = "=MULTINOMIAL(25,25)"
+pristine = "TBD"
+excel = ["number", "42dcbe10d2b95e00"]
+class = "precision"
+reason = "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a)."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked against COMBIN"
+
+[[deviation]]
+id = "precision-multinomial-2"
+formula = "=MULTINOMIAL(17,38)"
+pristine = "TBD"
+excel = ["number", "42cf092550b7de80"]
+class = "precision"
+reason = "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a)."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked against COMBIN"
+
+[[deviation]]
+id = "precision-multinomial-3"
+formula = "=MULTINOMIAL(19,33)"
+pristine = "TBD"
+excel = ["number", "42d15cc256daf300"]
+class = "precision"
+reason = "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a)."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked against COMBIN"

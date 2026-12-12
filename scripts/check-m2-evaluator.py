@@ -22,6 +22,12 @@ M8_PATCHES: dict[Path, tuple[str, str]] = {
     LOOKUP: ("d4cb625745ac04cb3a5cca8ce4faf143d9e39e77f4e32817713749cb581487c4",
              "440081bed34a714bf5d24077df8cd305aee4bc836f94ce3d493947574767e40d"),
 }
+# M9 (docs/contracts/m9.md): reviewed hardening patches. The builder proposes
+# each path with its full pristine and patched SHA-256; the gatekeeper reviews
+# the diff and pins the pair here. A pin replaces any earlier rule for its path.
+M9_PATCHES: dict[Path, tuple[str, str]] = {}
+# New engine-base source files the builder proposes, pinned by full SHA-256.
+M9_NEW_FILES: dict[Path, str] = {}
 TIER_DISPATCH = b"        crate::tiers::tier_dispatch!(self, kind, args, cell);\n"
 DISPATCH_POINT = b"        match kind {\n            Function::And => self.fn_and(args, cell),"
 TZ_SELECTOR = b"""#[cfg(feature = "tz_db")]
@@ -39,7 +45,9 @@ def patch_pin(upstream, candidate):
     return hashlib.sha256(upstream).hexdigest(), hashlib.sha256(candidate).hexdigest()
 
 
-def allowed(path, upstream, candidate, m8_patches=M8_PATCHES):
+def allowed(path, upstream, candidate, m8_patches=M8_PATCHES, m9_patches=M9_PATCHES):
+    if path in m9_patches:
+        return upstream != candidate and patch_pin(upstream, candidate) == m9_patches[path]
     if path in m8_patches:
         return (path in (LOOKUP, STRINGIFY) and upstream != candidate
                 and patch_pin(upstream, candidate) == m8_patches[path])
@@ -89,13 +97,37 @@ def patch_controls():
             and not allowed(LOOKUP, original, original, pins)
             and not allowed(LOOKUP, original, patched + b"fn unrelated() {}\n", pins)
             and not allowed(LOOKUP, original + b"\n", patched, pins)
-            and not allowed(STRINGIFY, original, patched, pins))
+            and not allowed(STRINGIFY, original, patched, pins)
+            and m9_controls())
+
+
+def m9_controls():
+    original = b"fn original() {}\n"
+    patched = b"fn guarded() {}\n"
+    path = Path("functions/statistical/any.rs")
+    pins = {path: patch_pin(original, patched)}
+    unpinned = {**M8_PATCHES}
+    return (allowed(path, original, patched, {}, pins)
+            and not allowed(path, original, original, {}, pins)
+            and not allowed(path, original, patched + b"fn unrelated() {}\n", {}, pins)
+            and not allowed(path, original + b"\n", patched, {}, pins)
+            and not allowed(Path("functions/statistical/other.rs"), original, patched, {}, pins)
+            and not allowed(path, original, patched, unpinned, {})
+            and new_file_ok(path, patched, {path: hashlib.sha256(patched).hexdigest()})
+            and not new_file_ok(path, patched + b"\n", {path: hashlib.sha256(patched).hexdigest()})
+            and not new_file_ok(path, patched, {}))
+
+
+def new_file_ok(path, candidate, pins=M9_NEW_FILES):
+    return path in pins and hashlib.sha256(candidate).hexdigest() == pins[path]
 
 
 def main():
     upstream, fork = sources(UPSTREAM), sources(FORK)
     extra = {Path("host_entropy.rs"), Path("tiers.rs"), Path("tz/utc_tz.rs")}
-    bad = sorted((fork - upstream - extra) | (upstream - fork) | (M8_PATCHES.keys() - upstream)
+    added = {p for p in fork - upstream - extra if new_file_ok(p, (FORK / p).read_bytes())}
+    bad = sorted((fork - upstream - extra - added) | (upstream - fork) | (M8_PATCHES.keys() - upstream)
+                 | (M9_PATCHES.keys() - upstream) | (M9_NEW_FILES.keys() - added)
                  | {p for p in upstream & fork
                     if not allowed(p, (UPSTREAM / p).read_bytes(), (FORK / p).read_bytes())})
     tz = FORK / "tz/utc_tz.rs"
@@ -110,7 +142,8 @@ def main():
         print("M8 FAIL evaluator patch controls: expected exact, path-bound edits only")
         return 1
     print("Evaluator sources OK (entropy leaf, mechanical tier dispatch, timezone selector, "
-          f"M5-EVAL-1, {len(M8_PATCHES)} exact M8 patches; negative controls passed)")
+          f"M5-EVAL-1, {len(M8_PATCHES)} exact M8 patches, {len(M9_PATCHES)} M9 patches, "
+          f"{len(M9_NEW_FILES)} M9 files; negative controls passed)")
     return 0
 
 
