@@ -94,6 +94,7 @@ fn pin(model: &mut Model<'static>, members: &[Key]) -> Vec<(Key, i32)> {
         let cell = model.workbook.worksheets[s].sheet_data.cell_mut(row, col);
         if let Some(f) = cell.and_then(formula_index) {
             saved.push(((sheet, row, col), *f));
+            model.pinned_formulas.insert((sheet, row, col), *f);
             *f = sentinel;
         }
     }
@@ -101,6 +102,7 @@ fn pin(model: &mut Model<'static>, members: &[Key]) -> Vec<(Key, i32)> {
 }
 
 fn unpin(model: &mut Model<'static>, saved: Vec<(Key, i32)>) {
+    model.pinned_formulas.clear();
     let mut sheets: Vec<usize> = Vec::new();
     for ((sheet, row, col), original) in saved {
         let s = sheet as usize;
