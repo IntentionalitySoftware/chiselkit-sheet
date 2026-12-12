@@ -54,6 +54,8 @@ def corpus(seed):
                             '=NOW("aMeRiCa/cHiCaGo")'])
     add("vancouver-winter-midnight", 3,
         batch([cell(1, 1, '=TODAY("America/Vancouver")')], clock=1796110200000))
+    add("new-york-midnight-after-2100-spring-forward", 3,
+        batch([cell(1, 1, '=TODAY("America/New_York")')], clock=4108768200000))
     rng = random.Random(seed)
     for i in range(12):
         ops = [cell(1, 1, str(rng.uniform(-75, 75)))]

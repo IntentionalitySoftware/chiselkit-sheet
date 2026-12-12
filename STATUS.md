@@ -570,7 +570,7 @@ Done under `docs/contracts/m5.md`. `tiers.toml` is the single build driver: `tie
 - **Admission** (`engine-core/src/capability.rs`). Before IronCalc parses anything, the direct setter, batch validation, schema names and signed writes lex each formula with IronCalc's lexer: nesting above 64 is `FormulaNestingExceeded`; the first function outside the installed tier, in input order, is `CapabilityNotInstalled { required_tier: tierN_name }`. A rejected batch changes nothing (no cell, catalogue entry, tx number, diff, delta or draw). Unknown names and text are left to IronCalc.
 - **Cycles** (`engine-core/src/recalc.rs`, `integrity.rs`). Static members are M3's integrity graph (`StaticGraph::cycles()`, shared with M3, dormant branches included). Their formulas are swapped for a `#CIRC!` formula for the pass and restored after it. A real value read that re-enters an active formula pins every formula on that loop, not downstream consumers. Pins are derived again on every successful transaction.
 - **Depth.** The recursion depth is a count of formulas (level budget 500 over the deepest admitted nesting + 2, at most 512), the same on every build and host, set through upstream's `Model::set_max_evaluation_depth`. Native evaluation runs on its own thread with a 1 GiB stack. No result depends on stack bytes.
-- **Draws and clock.** RAND, RANDBETWEEN and RANDARRAY use the per-cell keyed stream above. NOW/TODAY read `clock_ms` and the named zone from the embedded database, never the process clock or host. On wasm32, `engine-tz` matches zone names in any ASCII case, as pristine wasm's `Intl` does; native stays exact-case like pristine native (ruled necessary by CHIS-42). The wasm32 zone data is IANA 2026e (`engine-tzdata`), the release the oracle's Node 24.22.3 ICU embeds; native keeps chrono-tz 0.10.4 (2025b) like pristine native. `engine_tz::WASM_IANA_TZDB_VERSION` reports the embedded wasm release on every target.
+- **Draws and clock.** RAND, RANDBETWEEN and RANDARRAY use the per-cell keyed stream above. NOW/TODAY read `clock_ms` and the named zone from the embedded database, never the process clock or host. On wasm32, `engine-tz` matches zone names in any ASCII case, as pristine wasm's `Intl` does; native stays exact-case like pristine native (ruled necessary by CHIS-42). The wasm32 zone data is IANA 2026e (`engine-tzdata`), the release the oracle's Node 24.22.3 ICU embeds, with each zone's final recurring rules applied past 2099 as ICU does; native keeps chrono-tz 0.10.4 (2025b) like pristine native. `engine_tz::WASM_IANA_TZDB_VERSION` reports the embedded wasm release on every target.
 - **Published default.** `engine-core` defaults to `tier3_full` + `exact_tokens` (tiktoken `o200k_base` for `describe_model`). `tiktoken-rs` is optional; no wasm tier links it. Without `exact_tokens`, `describe_model` admits a catalogue only if its UTF-8 byte length fits the budget (a token spans at least one byte), and otherwise refuses with `{"code":"BudgetUnverified","budget","upper_bound_bytes"}`, keeping the previous handles; `usize::MAX` is unbounded. A build with no tier feature replays the M1–M3 contracts.
 - **WebAssembly** (`crates/engine-wasm`). An import-free C ABI (`ck_alloc`, `ck_run`, `ck_out_ptr`; `ck_xlsx_roundtrip` with `xlsx_io`) over a hand-written JSON codec. One artifact per tier plus `tier3_full + xlsx_io` (`crates/engine-xlsx`, upstream's xlsx crate on `engine-base`). 16 MiB linear-memory stack.
 
@@ -589,15 +589,19 @@ Done under `docs/contracts/m5.md`. `tiers.toml` is the single build driver: `tie
 1. **WASM `TODAY("America/Vancouver")` lost a day.** The wasm resolver accepted ICU's names but read chrono-tz 0.10.4's IANA 2025b offsets, while pristine wasm reads Node 24.22.3's ICU (IANA 2026e). Under 2026e, British Columbia stays on UTC−07 from 2026-11; under 2025b it falls back to UTC−08, so 2026-12-01T07:30Z was 30 November. No chrono-tz release carries 2026e (0.10.4 is the latest), so `crates/engine-tzdata` is chrono-tz 0.10.4 with its tables generated at build time by `chrono-tz-build` 0.5.0 from `tzdata2026e` (the generator reproduces chrono-tz 0.10.4's prebuilt tables byte for byte from 2025b). `engine-tz` resolves wasm32 zones against it; native keeps chrono-tz 0.10 (pristine native parity). `WASM_IANA_TZDB_VERSION` is read from `tz/NEWS`. Every one of ICU's 637 zone IDs matched pristine wasm `NOW()` at each 2024–2030 transition (±1 s) of either data set and at 672 sampled instants: 433,960 cells, 0 mismatches.
 2. **A byte length was reported as a token count.** Without `exact_tokens`, `describe_model` reported the digest's byte length as `BudgetExceeded.required`. It now admits a digest whose byte length fits the budget and otherwise returns `{"code":"BudgetUnverified","budget","upper_bound_bytes"}`; `BudgetExceeded` with exact tokens is unchanged in `exact_tokens` builds.
 
+### Verification round 3 (CHIS-71): root cause
+
+**Recurring DST stopped after 2099 on wasm.** `chrono-tz-build` (through `parse-zoneinfo` 0.4.1) expands recurring rules for 1800–2099 only, and the final generated span is unbounded, so New York stayed on EST from November 2099 and `TODAY("America/New_York")` at 2100-03-15T04:30Z was 14 March. ICU keeps applying a zone's final rule (the rules that run to `max`; the POSIX TZ footer). `engine-tzdata`'s build now also emits, from the same tzdata, the final rules of every zone and link whose last line runs on them (190), and asserts that they alone govern 2098–2099. After a zone's last expanded transition, UTC and local lookups follow those rules for any year (`src/final_rules.rs`); a zone without them (Casablanca after 2087) keeps its last offset, as ICU does. A unit test checks the rules reproduce the expanded table hourly and at every transition over 2095–2099. Against pristine wasm on Node 24.22.3, all 637 ICU zone IDs matched at every transition (±1 s) and six instants a year in 466 sampled years from 2031 to 9999 (every year to 2130, every 37th, each century year and the next, 9998, 9999): 2,165,276 cells, 0 mismatches; the same sweep on the round-2 artifact gives 397,000 mismatches. Size: tier3 `.br` +2,395 B, tier3+xlsx +1,772 B; lower tiers do not link zone data and are unchanged.
+
 ### Artifacts (gate-measured, `tests/m5/wasm/gate.py`)
 
 | Artifact | raw B | `.br` B | ceiling B | imports |
 | --- | --- | --- | --- | --- |
-| `tier0_calc` | 798,344 | 232,715 | 248,000 | none |
-| `tier1_table` | 958,546 | 271,543 | 291,000 | none |
-| `tier2_finance` | 1,049,080 | 288,675 | 327,000 | none |
-| `tier3_full` | 2,465,748 | 459,784 | 497,000 | none |
-| `tier3_full` + xlsx | 3,085,664 | 640,779 | 688,000 | none |
+| `tier0_calc` | 802,258 | 234,357 | 248,000 | none |
+| `tier1_table` | 962,452 | 273,044 | 291,000 | none |
+| `tier2_finance` | 1,052,986 | 289,958 | 327,000 | none |
+| `tier3_full` | 2,476,239 | 463,579 | 497,000 | none |
+| `tier3_full` + xlsx | 3,096,208 | 643,602 | 688,000 | none |
 
 Evaluator frames are the same in every tier (`evaluate_node_or_union` 432, `evaluate_node_in_context` 48, `evaluate_cell` 208 bytes) and equal the ungated control.
 
@@ -611,6 +615,7 @@ Node, Bun and workerd returned byte-identical snapshots for every artifact: 41 /
 | --- | --- |
 | `M5_SEED=8675309 M5_DEEP=1 M5_MULTI_HOST=1 scripts/verify.sh --m5-only` | exit 0: 50,000 refinement cases, 512 graphs × 4 tiers; `evaluator=0 wasm=0 tiers=0 cycles=0` |
 | same, fresh seed 205398758289919325 | exit 0 |
+| `scripts/verify.sh --m5-only` and `--m4-only` at `c89a35b` (verification round 3) | exit 0 both: `evaluator=0 wasm=0 tiers=0 cycles=0`; M4 round 3 0/4, round 4 0/3 failed |
 | `scripts/verify.sh --m5-only` at `0197936` (verification round 2) | exit 0: `evaluator=0 wasm=0 tiers=0 cycles=0`, depth sweep 0, acyclic 0, red team WASM round 1 0; tz offset parity 3,517 IDs × 14 instants |
 | `M5_DEEP=1 M5_MULTI_HOST=1 scripts/verify.sh --m5-only` at `0197936`, fresh seed 2112670952362829743 | exit 0 (1,649 s) |
 | `scripts/verify.sh` on the 89c8e5a tree (M5 seed 3527420241577937277) | exit 0: `M2 debug=0 release=0 evaluator=0`, `Semantic gates: M3=0 M4=0 M5=0` |
