@@ -165,9 +165,10 @@ def precedence(peer):
     formulas = ["=" + f for f in expressions]
     values = [["text", text] for text in results]
     read(peer, handle, "A1", [[values[0]]], [[formulas[0]]])
-    apply(peer, handle, outcome(data, 1, FIRST, edits(("B1", formulas[1]), ("C1", formulas[2])),
-          [change(1, 1, i+1, BLANK, values[i], formulas[i]) for i in (1, 2)]))
-    read(peer, handle, "A1:C1", [values], [formulas])
+    inputs = edits(*list(zip(xlsx.PRECEDENCE, formulas))[1:])
+    apply(peer, handle, outcome(data, 1, FIRST, inputs,
+          [change(1, 1, i+1, BLANK, values[i], formulas[i]) for i in range(1, len(formulas))]))
+    read(peer, handle, "A1:D1", [values], [formulas])
     xlsx.check("precedence.xlsx", BytesIO(peer.call("export", handle=handle)))
     close(peer, handle)
 

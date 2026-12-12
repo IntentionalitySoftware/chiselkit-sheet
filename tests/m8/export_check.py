@@ -19,6 +19,7 @@ PRECEDENCE = {
     "A1": ('"its "&(2<3)&" blue"', "its TRUE blue"),
     "B1": ('(2<3)&" blue"', "TRUE blue"),
     "C1": ('"its "&(2<3)', "its TRUE"),
+    "D1": ('"x"&(1<(2<3))', "xTRUE"),
 }
 
 
@@ -246,9 +247,10 @@ def positive(fixtures, name):
             (SECOND, f">{stale}</v>", f">{expected}</v>"),
         ])
     extra = ('<c r="B1" t="str"><f>(2&lt;3)&amp;" blue"</f><v>TRUE blue</v></c>'
-             '<c r="C1" t="str"><f>"its "&amp;(2&lt;3)</f><v>its TRUE</v></c>')
+             '<c r="C1" t="str"><f>"its "&amp;(2&lt;3)</f><v>its TRUE</v></c>'
+             '<c r="D1" t="str"><f>"x"&amp;(1&lt;(2&lt;3))</f><v>xTRUE</v></c>')
     return rewrite(fixtures / name, [
-        (FIRST, 'ref="A1:A1"', 'ref="A1:C1"'),
+        (FIRST, 'ref="A1:A1"', 'ref="A1:D1"'),
         (FIRST, "</row>", extra + "</row>"),
     ])
 
@@ -289,6 +291,7 @@ def controls(fixtures):
         (prec, FIRST, "&amp;(2&lt;3)&amp;", "&amp;2&lt;3&amp;", "A1: recalculation"),
         (prec, FIRST, "<f>(2&lt;3)&amp;", "<f>2&lt;3&amp;", "B1: recalculation"),
         (prec, FIRST, "&amp;(2&lt;3)</f>", "&amp;2&lt;3</f>", "C1: recalculation"),
+        (prec, FIRST, "1&lt;(2&lt;3)", "1&lt;2&lt;3", "D1: recalculation"),
     ]
     for name, path, before, after, reason in mutants:
         bad = rewrite(good[name], [(path, before, after)])
