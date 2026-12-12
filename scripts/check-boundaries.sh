@@ -42,6 +42,7 @@ for commit in $commits; do
 
     read -r parent second third <<< "$(git show -s --format=%P "$commit")"
     compare=$parent
+    declare -A upstream_resolved=()
     if [[ -n $second && -z $third ]] && {
         git merge-base --is-ancestor "$second" refs/remotes/origin/main ||
         { git show-ref --verify --quiet refs/remotes/origin/m4 &&
@@ -54,8 +55,14 @@ for commit in $commits; do
             IFS= read -r -d '' compare
             if (( rc == 1 )); then
                 IFS= read -r -d '' path || { echo "Unattributed conflict in $commit" >&2; exit 1; }
-                require_owner "$path"
-                while IFS= read -r -d '' path; do require_owner "$path"; done
+                while :; do
+                    if [[ $role == sync && $(git ls-tree "$commit" -- "$path") == "$(git ls-tree "$second" -- "$path")" ]]; then
+                        upstream_resolved[$path]=1
+                    else
+                        require_owner "$path"
+                    fi
+                    IFS= read -r -d '' path || break
+                done
             fi
         } < "$tmp/merge"
     elif [[ $role == sync ]]; then
@@ -63,6 +70,8 @@ for commit in $commits; do
         exit 1
     fi
     git diff --no-renames --ignore-submodules=none --name-only -z "$compare" "$commit" > "$tmp/paths"
-    while IFS= read -r -d '' path; do require_owner "$path"; done < "$tmp/paths"
+    while IFS= read -r -d '' path; do
+        [[ -n ${upstream_resolved[$path]:-} ]] || require_owner "$path"
+    done < "$tmp/paths"
 done
 echo "Boundaries OK ($base..HEAD)"
