@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "m8-formulas"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[test]]
+name = "roundtrip"
+path = "roundtrip.rs"
+
+[dev-dependencies]
+diff-harness = { path = "../../crates/diff-harness" }
+engine-base = { path = "../../crates/engine-base", features = ["tier3_full"] }
+proptest = "1.10"

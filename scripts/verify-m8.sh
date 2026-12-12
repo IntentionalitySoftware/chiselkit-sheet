@@ -13,4 +13,5 @@ for tool in node wasm-bindgen wasm-opt wasm-dis; do
         exit 1
     }
 done
+cargo test --release --locked --manifest-path tests/m8/Cargo.toml --test roundtrip
 exec python3 -Bu tests/m8/run.py
