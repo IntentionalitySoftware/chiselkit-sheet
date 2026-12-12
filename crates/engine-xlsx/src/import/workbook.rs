@@ -65,7 +65,10 @@ pub(super) fn load_workbook<R: Read + std::io::Seek>(
         let sheet_id = match node.attribute("localSheetId") {
             Some(s) => {
                 let index = s.parse::<usize>()?;
-                Some(sheets[index].sheet_id)
+                let scope = sheets.get(index).ok_or_else(|| {
+                    XlsxError::Xml("Defined name has an invalid localSheetId".to_string())
+                })?;
+                Some(scope.sheet_id)
             }
             None => None,
         };

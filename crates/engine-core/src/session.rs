@@ -1,0 +1,367 @@
+//! Trusted session support: keep the imported model and use the same transaction
+//! and evaluation path as a newly created workbook.
+
+use engine_base::expressions::lexer::{Lexer, LexerMode};
+use engine_base::expressions::token::TokenType;
+use engine_base::expressions::utils::number_to_column;
+use engine_base::language::get_language;
+use engine_base::locale::get_locale;
+use engine_base::types::{Cell, Workbook as ImportedWorkbook, Worksheet};
+use engine_base::Model;
+
+use crate::semantic::{name_area, Area};
+use crate::{
+    capability, import_model, recalculate_model, Edit, MutationDiff, Workbook, LANGUAGE, LOCALE,
+};
+
+const MAX_READ: u64 = 10_000;
+
+#[derive(Clone, Copy)]
+enum Extent {
+    Fixed,
+    WholeRows,
+    WholeColumns,
+}
+
+impl Extent {
+    fn of(expression: &str) -> Self {
+        let address = expression.rsplit('!').next().unwrap_or(expression);
+        let Some((first, _)) = address.split_once(':') else {
+            return Self::Fixed;
+        };
+        let first = first.trim_matches(['$', ' ', '(', '=']);
+        if first.bytes().all(|b| b.is_ascii_alphabetic()) {
+            Self::WholeColumns
+        } else if first.bytes().all(|b| b.is_ascii_digit()) {
+            Self::WholeRows
+        } else {
+            Self::Fixed
+        }
+    }
+}
+
+pub struct Reference<'a> {
+    area: Area,
+    extent: Extent,
+    worksheet: &'a Worksheet,
+}
+
+impl Reference<'_> {
+    pub fn sheet_id(&self) -> u32 {
+        self.worksheet.sheet_id
+    }
+
+    pub fn sheet(&self) -> u32 {
+        self.area.sheet
+    }
+
+    pub fn bounds(&self) -> (i32, i32, i32, i32) {
+        let a = self.area;
+        (a.top, a.left, a.bottom, a.right)
+    }
+
+    pub fn canonical(&self) -> String {
+        let a = self.area;
+        let name = &self.worksheet.name;
+        let corner = |row, col| format!("${}${row}", number_to_column(col).unwrap());
+        let mut result = format!("'{}'!{}", name.replace('\'', "''"), corner(a.top, a.left));
+        if !a.is_cell() {
+            result.push(':');
+            result.push_str(&corner(a.bottom, a.right));
+        }
+        result
+    }
+
+    pub fn edit(&self, input: &str) -> Result<Edit, &'static str> {
+        if !self.area.is_cell() {
+            return Err("NotSingleCell");
+        }
+        Ok(Edit::Set {
+            sheet_id: self.sheet_id(),
+            row: self.area.top,
+            col: self.area.left,
+            input: input.to_owned(),
+        })
+    }
+
+    pub fn read_size(&self, limit: u64) -> Result<(i32, i32), &'static str> {
+        if !(1..=MAX_READ).contains(&limit) {
+            return Err("InvalidRequest");
+        }
+        let a = self.area;
+        let mut rows = a.bottom - a.top + 1;
+        let mut cols = a.right - a.left + 1;
+        if !matches!(self.extent, Extent::Fixed) {
+            let last = self
+                .worksheet
+                .sheet_data
+                .cells()
+                .filter_map(|(r, c, cell)| {
+                    if !a.contains(r, c) || matches!(*cell, Cell::EmptyCell { .. }) {
+                        return None;
+                    }
+                    Some(if matches!(self.extent, Extent::WholeRows) {
+                        c
+                    } else {
+                        r
+                    })
+                })
+                .max()
+                .unwrap_or(0);
+            if matches!(self.extent, Extent::WholeRows) {
+                cols = last;
+            } else {
+                rows = last;
+            }
+        }
+        if rows as u64 > MAX_READ || rows as u64 * cols as u64 > limit {
+            return Err("ReadLimitExceeded");
+        }
+        Ok((rows, cols))
+    }
+}
+
+impl Workbook {
+    pub fn from_import(file: ImportedWorkbook, clock_ms: i64, seed: u64) -> Result<Self, String> {
+        let ids = file.get_worksheet_ids();
+        if ids.is_empty()
+            || ids
+                .iter()
+                .enumerate()
+                .any(|(i, id)| *id == 0 || ids[..i].contains(id))
+            || file
+                .defined_names
+                .iter()
+                .filter_map(|n| n.sheet_id)
+                .chain(file.named_functions.iter().filter_map(|n| n.sheet_id))
+                .any(|id| !ids.contains(&id))
+        {
+            return Err("invalid sheet catalog".into());
+        }
+        let invalid_style = |s: i32| s as usize >= file.styles.cell_xfs.len();
+        for sheet in &file.worksheets {
+            if sheet
+                .rows
+                .iter()
+                .any(|r| r.custom_format && invalid_style(r.s))
+                || sheet
+                    .cols
+                    .iter()
+                    .any(|c| c.style.is_some_and(invalid_style))
+                || sheet
+                    .sheet_data
+                    .cells()
+                    .any(|(_, _, c)| invalid_style(c.get_style()))
+            {
+                return Err("invalid style index".into());
+            }
+        }
+        let mut model = import_model(file)?;
+        recalculate_model(&mut model, clock_ms, seed);
+        let mut book = Self::from_model(model);
+        let file = &book.model.workbook;
+        book.names = file
+            .defined_names
+            .iter()
+            .filter(|n| n.sheet_id.is_none())
+            .map(|n| (n.name.clone(), n.formula.clone()))
+            .collect();
+        book.name_nesting = file
+            .defined_names
+            .iter()
+            .map(|n| &n.formula)
+            .chain(file.named_functions.iter().map(|n| &n.formula))
+            .map(|s| capability::nesting_of(s.trim_start_matches('=')))
+            .max()
+            .unwrap_or(0);
+        let mut formulas = Vec::new();
+        for (index, sheet) in file.worksheets.iter().enumerate() {
+            for (r, c, cell) in sheet.sheet_data.cells() {
+                if cell.has_formula() {
+                    let key = (index as u32, r, c);
+                    if let Some(input) = book.model.get_cell_formula(key.0, r, c)? {
+                        formulas.push((key, input));
+                    }
+                }
+            }
+        }
+        for (key, formula) in formulas {
+            book.record_input(key, &formula);
+        }
+        Ok(book)
+    }
+
+    pub fn model(&self) -> &Model<'static> {
+        &self.model
+    }
+
+    fn resolve_name(&self, name: &str, scope: Option<u32>) -> Result<(Area, Extent), &'static str> {
+        let file = &self.model.workbook;
+        let upper = name.to_uppercase();
+        let mut names = file
+            .defined_names
+            .iter()
+            .filter(|n| n.name.to_uppercase() == upper && (scope.is_none() || scope == n.sheet_id));
+        let Some(n) = names.next() else {
+            if file
+                .named_functions
+                .iter()
+                .any(|f| f.name.to_uppercase() == upper && (scope.is_none() || scope == f.sheet_id))
+            {
+                return Err("NonRangeName");
+            }
+            let letters = name.bytes().take_while(u8::is_ascii_alphabetic).count();
+            let digits = &name[letters..];
+            if (1..=3).contains(&letters)
+                && !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err("InvalidReference");
+            }
+            return Err("MissingName");
+        };
+        if names.next().is_some() {
+            return Err("AmbiguousName");
+        }
+        let area = name_area(&n.formula, &file.get_worksheet_names()).ok_or("NonRangeName")?;
+        Ok((area, Extent::of(&n.formula)))
+    }
+
+    pub fn resolve_reference(&self, reference: &str) -> Result<Reference<'_>, &'static str> {
+        let file = &self.model.workbook;
+        let tab = |name: Option<&str>| match name {
+            None => Ok(0),
+            Some(name) => {
+                let upper = name.to_uppercase();
+                file.worksheets
+                    .iter()
+                    .position(|s| s.name.to_uppercase() == upper)
+                    .map(|i| i as u32)
+                    .ok_or("MissingSheet")
+            }
+        };
+        let mut lexer = Lexer::new(
+            reference,
+            LexerMode::A1,
+            get_locale(LOCALE).map_err(|_| "InvalidReference")?,
+            get_language(LANGUAGE).map_err(|_| "InvalidReference")?,
+        );
+        let token = lexer.next_token();
+        if lexer.next_token() != TokenType::EOF {
+            return Err("InvalidReference");
+        }
+        let (area, extent) = match token {
+            TokenType::Reference {
+                sheet, row, column, ..
+            } => (
+                Area::new(tab(sheet.as_deref())?, (row, column), (row, column))
+                    .ok_or("InvalidReference")?,
+                Extent::Fixed,
+            ),
+            TokenType::Range { sheet, left, right } => (
+                Area::new(
+                    tab(sheet.as_deref())?,
+                    (left.row, left.column),
+                    (right.row, right.column),
+                )
+                .ok_or("InvalidReference")?,
+                Extent::of(reference),
+            ),
+            TokenType::Ident(name) => self.resolve_name(&name, None)?,
+            TokenType::QualifiedIdent { sheet, name } => {
+                self.resolve_name(&name, Some(self.ids[tab(Some(&sheet))? as usize]))?
+            }
+            _ => return Err("InvalidReference"),
+        };
+        Ok(Reference {
+            area,
+            extent,
+            worksheet: &file.worksheets[area.sheet as usize],
+        })
+    }
+
+    /// Publish only a completed M2 batch. IronCalc can still reject a write
+    /// after admission (for example, a covered cell in an imported merge).
+    pub fn apply_session_batch(
+        &mut self,
+        edits: Vec<Edit>,
+        clock_ms: i64,
+        seed: u64,
+    ) -> Result<MutationDiff, String> {
+        let mut model = Model::from_workbook(self.model.workbook.clone(), LANGUAGE)?;
+        for (parsed, original) in model
+            .parsed_formulas
+            .iter_mut()
+            .zip(&self.model.parsed_formulas)
+        {
+            for (formula, source) in parsed.iter_mut().zip(original) {
+                formula.0 = source.0.clone();
+            }
+        }
+        let mut staged = Self {
+            tx_id: self.tx_id,
+            inputs: self.inputs.clone(),
+            nesting: self.nesting.clone(),
+            nesting_counts: self.nesting_counts.clone(),
+            name_nesting: self.name_nesting,
+            names: self.names.clone(),
+            last_tx: self.last_tx.clone(),
+            overrides: self.overrides.clone(),
+            ..Self::from_model(model)
+        };
+        let (diff, _) = staged.apply_batch(edits, clock_ms, seed)?;
+        *self = staged;
+        Ok(diff)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CellValue;
+    use engine_base::types::MergedCell;
+
+    #[test]
+    fn a_late_covered_cell_does_not_publish_a_partial_batch() {
+        let mut original = Workbook::new().unwrap();
+        original.set_user_input(0, 1, 1, "=1+1").unwrap();
+        let mut file = original.model.workbook;
+        file.worksheets[0].merged_cells.push(MergedCell {
+            row: 1,
+            column: 2,
+            width: 2,
+            height: 1,
+        });
+        let mut book = Workbook::from_import(file, 0, 0).unwrap();
+        let write = book.resolve_reference("A1").unwrap().edit("5").unwrap();
+        let covered = book.resolve_reference("C1").unwrap().edit("7").unwrap();
+        assert!(book
+            .apply_session_batch(vec![write.clone(), covered], 0, 0)
+            .is_err());
+        assert_eq!(book.cell_input(1, 1, 1).unwrap().as_deref(), Some("=1+1"));
+        let diff = book.apply_session_batch(vec![write], 0, 0).unwrap();
+        assert_eq!(diff.tx_id, 1);
+        assert_eq!(diff.changed_inputs[0].before, CellValue::Number(2.0));
+    }
+
+    #[test]
+    fn clipping_counts_spills_not_styles_and_only_on_implicit_axes() {
+        let mut book = Workbook::new().unwrap();
+        let set = book
+            .resolve_reference("C2")
+            .unwrap()
+            .edit("=SEQUENCE(3)")
+            .unwrap();
+        book.apply_session_batch(vec![set], 0, 0).unwrap();
+        book.model.workbook.worksheets[0]
+            .sheet_data
+            .set_cell(99, 3, Cell::EmptyCell { s: 0 });
+        let size = |s| book.resolve_reference(s).unwrap().read_size(4);
+        assert_eq!(size("C:C"), Ok((4, 1)));
+        assert_eq!(size("4:4"), Ok((1, 3)));
+        assert_eq!(size("D:D"), Ok((0, 1)));
+        assert_eq!(size("5:5"), Ok((1, 0)));
+        assert_eq!(size("$C$1:$C$1048576"), Err("ReadLimitExceeded"));
+        assert_eq!(size("A1:XFD1048576"), Err("ReadLimitExceeded"));
+    }
+}

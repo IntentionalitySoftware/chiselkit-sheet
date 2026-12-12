@@ -17,6 +17,7 @@ tier0_calc = ["engine_base/tier0_calc"]
 tier1_table = ["tier0_calc", "engine_base/tier1_table"]
 tier2_finance = ["tier1_table", "engine_base/tier2_finance"]
 tier3_full = ["tier2_finance", "engine_base/tier3_full"]
+workbook_sessions = ["tier3_full"]
 # Exact o200k_base token counts (tiktoken-rs and its rank tables). Without
 # it `describe_model` admits a catalogue only when its byte length fits the
 # budget, which bounds its token count from above, and refuses a longer one

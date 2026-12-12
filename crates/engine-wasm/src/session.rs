@@ -1,0 +1,253 @@
+//! Session ABI 1 and its base-plus-journal format. The host owns persistence.
+
+use std::collections::BTreeMap;
+use std::io::Cursor;
+
+use engine_core::{MutationDiff, Workbook};
+use ironcalc::{export::save_xlsx_to_writer, import::load_from_xlsx_bytes};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+pub const SESSION_ABI: u32 = 1;
+const REPLAY_VERSION: u32 = 1;
+const INVALID: &str = "InvalidRequest";
+type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Default)]
+pub struct Sessions {
+    next: u64,
+    books: BTreeMap<String, Session>,
+}
+
+struct Session {
+    book: Workbook,
+    base_id: String,
+}
+
+fn text<'a>(object: &'a Value, key: &str) -> Result<&'a str> {
+    object[key].as_str().ok_or(INVALID)
+}
+
+fn host(request: &Value) -> Result<(i64, u64)> {
+    let clock = text(request, "clock_ms")?;
+    let seed = text(request, "seed")?;
+    let ms = clock.parse::<i64>().map_err(|_| "InvalidHost")?;
+    let bits = seed.parse::<u64>().map_err(|_| "InvalidHost")?;
+    if ms.to_string() != clock || bits.to_string() != seed || bits > i64::MAX as u64 {
+        return Err("InvalidHost");
+    }
+    Ok((ms, bits))
+}
+
+fn replay_header(record: &Value, tx: u64) -> Result<()> {
+    if record["version"].as_u64().ok_or(INVALID)? != REPLAY_VERSION as u64 {
+        return Err("ReplayVersion");
+    }
+    if text(record, "tx_id")? != tx.to_string() {
+        return Err("ReplaySequence");
+    }
+    Ok(())
+}
+
+fn engine_error(message: &str, fallback: &'static str) -> &'static str {
+    if message.starts_with("FormulaNestingExceeded") {
+        "FormulaNestingExceeded"
+    } else {
+        fallback
+    }
+}
+
+fn ok(payload: Value) -> Vec<u8> {
+    let mut response = Value::Object(Default::default());
+    response["ok"] = payload;
+    response.to_string().into_bytes()
+}
+
+impl Sessions {
+    /// Dispatch a single synchronous request, borrowing the original XLSX
+    /// bytes only for open or restore. Successful export returns raw ZIP data.
+    pub fn call(&mut self, request: &[u8], xlsx: &[u8]) -> Vec<u8> {
+        serde_json::from_slice(request)
+            .map_err(|_| INVALID)
+            .and_then(|request| self.dispatch(&request, xlsx))
+            .unwrap_or_else(|code| super::error(code).into_bytes())
+    }
+
+    fn dispatch(&mut self, request: &Value, xlsx: &[u8]) -> Result<Vec<u8>> {
+        let op = text(request, "op")?;
+        if !xlsx.is_empty() && !matches!(op, "open" | "restore") {
+            return Err(INVALID);
+        }
+        match op {
+            "open" | "create" | "restore" => return self.start(op, request, xlsx),
+            "inspect" | "resolve" | "read" | "apply" | "export" | "close" => (),
+            _ => return Err(INVALID),
+        }
+        let handle = text(request, "handle")?;
+        if op == "close" {
+            self.books.remove(handle).ok_or("StaleHandle")?;
+            return Ok(ok(Value::Null));
+        }
+        let session = self.books.get_mut(handle).ok_or("StaleHandle")?;
+        let book = &session.book;
+        let payload = match op {
+            "inspect" => {
+                let names: Vec<_> = book
+                    .model()
+                    .workbook
+                    .defined_names
+                    .iter()
+                    .map(|n| {
+                        json!({
+                            "name": n.name,
+                            "scope": n.sheet_id,
+                            "definition": n.formula,
+                            "hidden": n.hidden,
+                        })
+                    })
+                    .collect();
+                json!({"sheets":book.sheet_catalog(), "names":names})
+            }
+            "resolve" => {
+                let target = book.resolve_reference(text(request, "ref")?)?;
+                let (top, left, bottom, right) = target.bounds();
+                json!({"sheet_id":target.sheet_id(), "top":top, "left":left, "bottom":bottom,
+                    "right":right, "canonical":target.canonical()})
+            }
+            "read" => session.read(request)?,
+            "apply" => {
+                let diff = session.apply(request)?;
+                let tx = diff.tx_id.to_string();
+                json!({
+                    "diff":{"tx_id":tx, "changed_inputs":diff.changed_inputs,
+                        "recomputed_dependents":diff.recomputed_dependents},
+                    "delta":{"version":REPLAY_VERSION, "base_id":session.base_id,
+                        "tx_id":tx, "clock_ms":request["clock_ms"], "seed":request["seed"],
+                        "edits":request["edits"]}
+                })
+            }
+            "export" => {
+                return save_xlsx_to_writer(book.model(), Cursor::new(Vec::new()))
+                    .map(Cursor::into_inner)
+                    .map_err(|_| "ExportFailed")
+            }
+            _ => return Err(INVALID),
+        };
+        Ok(ok(payload))
+    }
+
+    fn start(&mut self, op: &str, request: &Value, xlsx: &[u8]) -> Result<Vec<u8>> {
+        let (kind, source) = match op {
+            "create" => ("empty", request),
+            "open" => ("xlsx", request),
+            _ => {
+                let base = &request["base"];
+                replay_header(base, 0)?;
+                (text(base, "kind")?, base)
+            }
+        };
+        if kind != "xlsx" && !xlsx.is_empty() {
+            return Err(INVALID);
+        }
+        let (clock, seed) = host(source)?;
+        let digest = Sha256::new()
+            .chain_update(format!("m8:{REPLAY_VERSION}:{kind}:{clock}:{seed}:"))
+            .chain_update(xlsx)
+            .finalize();
+        let base_id = format!("{digest:x}");
+        if op == "restore" && text(source, "id")? != base_id {
+            return Err("BaseMismatch");
+        }
+        let book = match kind {
+            "empty" => Workbook::new().map_err(|_| "InvalidEdit")?,
+            "xlsx" => {
+                let file = load_from_xlsx_bytes(xlsx, "workbook", "en", "UTC")
+                    .map_err(|e| engine_error(&e.to_string(), "InvalidXlsx"))?;
+                Workbook::from_import(file, clock, seed)
+                    .map_err(|e| engine_error(&e, "InvalidXlsx"))?
+            }
+            _ => return Err(INVALID),
+        };
+        let mut session = Session { book, base_id };
+        if op == "restore" {
+            for (i, delta) in request["deltas"]
+                .as_array()
+                .ok_or(INVALID)?
+                .iter()
+                .enumerate()
+            {
+                replay_header(delta, i as u64 + 1)?;
+                if text(delta, "base_id")? != session.base_id {
+                    return Err("BaseMismatch");
+                }
+                session.apply(delta)?;
+            }
+        }
+        self.next = self.next.checked_add(1).ok_or(INVALID)?;
+        let handle = self.next.to_string();
+        let result = ok(json!({"handle":handle, "base":{"version":REPLAY_VERSION,
+            "id":session.base_id, "kind":kind, "tx_id":"0", "clock_ms":source["clock_ms"],
+            "seed":source["seed"]}}));
+        self.books.insert(handle, session);
+        Ok(result)
+    }
+}
+
+impl Session {
+    fn apply(&mut self, request: &Value) -> Result<MutationDiff> {
+        let (clock, seed) = host(request)?;
+        let edits = request["edits"].as_array().ok_or(INVALID)?;
+        if edits.len() > 500 {
+            return Err("BatchLimitExceeded");
+        }
+        let ops = edits
+            .iter()
+            .map(|edit| {
+                let target = self.book.resolve_reference(text(edit, "ref")?)?;
+                target.edit(text(edit, "input")?)
+            })
+            .collect::<Result<_>>()?;
+        self.book
+            .apply_session_batch(ops, clock, seed)
+            .map_err(|e| engine_error(&e, "InvalidEdit"))
+    }
+
+    fn read(&self, request: &Value) -> Result<Value> {
+        let limit = request["limit"].as_u64().ok_or(INVALID)?;
+        let formulas = request["formulas"].as_bool().ok_or(INVALID)?;
+        let target = self.book.resolve_reference(text(request, "ref")?)?;
+        let (rows, cols) = target.read_size(limit)?;
+        let sheet = target.sheet();
+        let (top, left, ..) = target.bounds();
+        let mut values = Vec::new();
+        let mut expressions = Vec::new();
+        for row in top..top + rows {
+            let mut cells = Vec::new();
+            let mut inputs = Vec::new();
+            for col in left..left + cols {
+                cells.push(
+                    self.book
+                        .cell_value(sheet, row, col)
+                        .map_err(|_| "InvalidEdit")?,
+                );
+                if formulas {
+                    inputs.push(
+                        self.book
+                            .model()
+                            .get_cell_formula(sheet, row, col)
+                            .map_err(|_| "InvalidEdit")?,
+                    );
+                }
+            }
+            values.push(cells);
+            if formulas {
+                expressions.push(inputs);
+            }
+        }
+        let mut result = json!({"rows":rows, "cols":cols, "values":values});
+        if formulas {
+            result["formulas"] = json!(expressions);
+        }
+        Ok(result)
+    }
+}

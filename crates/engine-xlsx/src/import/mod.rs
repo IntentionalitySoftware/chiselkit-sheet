@@ -139,6 +139,9 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
         &theme,
         &mut styles.dxfs,
     )?;
+    if worksheets.is_empty() {
+        return Err(XlsxError::Xml("Workbook has no worksheets".to_string()));
+    }
     // reparse formulas in defined names, since they may refer to sheets and tables that have been loaded
     let worksheet_names = worksheets
         .iter()
