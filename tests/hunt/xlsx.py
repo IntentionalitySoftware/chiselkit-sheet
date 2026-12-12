@@ -106,6 +106,32 @@ class ExcelCases(unittest.TestCase):
                         result = peer.call("read", handle=h, ref="A1", limit=1, formulas=False)
                         self.assertEqual(result["values"], [[expected]])
 
+    def test_switch_gated_cycles(self):
+        cells = {
+            "A1": "No",
+            "A2": '=IF(A1="Yes",A3*0.1,0)',
+            "A3": "=(1000-A2)/10",
+            "A4": "=A3*2",
+            "B1": '=IF(A1="Yes",5,B2+1)',
+            "B2": '=IF(A1="Yes",B1*2,3)',
+            "C2": '=IF(A1="Yes",7,0)',
+            "C3": "=(1000-C2)/10",
+        }
+        cases = (
+            ("C3", "4059000000000000"),
+            ("A3", "4059000000000000"),
+            ("A4", "4069000000000000"),
+            ("B1", "4010000000000000"),
+            ("B2", "4008000000000000"),
+        )
+        for peer in self.hosts():
+            h = peer.call("create", **DEFAULTS)["handle"]
+            apply(peer, h, **cells)
+            for ref, bits in cases:
+                with self.subTest(host=peer.kind, ref=ref):
+                    result = peer.call("read", handle=h, ref=ref, limit=1, formulas=False)
+                    self.assertEqual(result["values"], [[["number", bits]]])
+
 
 if __name__ == "__main__":
     unittest.main()
