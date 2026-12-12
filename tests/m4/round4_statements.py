@@ -17,11 +17,10 @@ def catalogue(ask):
     return parse(answer["digest"])
 
 
-def inventory(exe, oracle, rng):
+def inventory(exe, oracle, rng, header="Cycle count", item="17"):
     row, col = rng.randint(1, 9), rng.randint(1, 7)
-    header = "Cycle count"
     book = {"sheets": [[1, "Sheet1"]], "names": [],
-            "cells": [[1, row, col, header], [1, row+1, col, "17"]]}
+            "cells": [[1, row, col, header], [1, row+1, col, item]]}
     initial, = snapshots(oracle, book, [])
     with session(exe) as ask:
         check(ask(book) == {"state": initial["state"]}, "inventory load parity")
@@ -63,6 +62,58 @@ def repeated(exe, oracle, rng, qualified):
                 check(reply.get("state") == after["state"], f"{key!r} did not edit just its cell")
                 check(parse(reply["diff"]) == compact_diff(2, after["moved"], digest),
                       f"wrong diff for {key!r}")
+
+
+def dispatch_status(exe, oracle, _rng):
+    book = {"sheets": [[1, "Sheet1"]], "names": [],
+            "cells": [[1, 1, 1, "Status"], [1, 1, 2, "HOLD"],
+                      [1, 2, 1, "Order ID"], [1, 2, 2, "Units"], [1, 2, 3, "To ship"],
+                      [1, 3, 1, "BK-017"], [1, 3, 2, "4"], [1, 3, 3, '=IF(B1="HOLD",0,B3)']]}
+    before, after = snapshots(oracle, book, [[[1, 1, 2, "OPEN"]]])
+    check(after["moved"] == [[1, 3, 3, ["number", "0000000000000000"],
+                              ["number", "4010000000000000"]]], "status must control shipment")
+    with session(exe) as ask:
+        check(ask(book) == {"state": before["state"]}, "dispatch load parity")
+        digest = catalogue(ask)
+        scalar = any(entry[1:] == [1, 1, 2] for kind in ("p", "k") for entry in digest[kind])
+        table = any(s == 1 and h == 1 and 0 <= 2-left < len(heads)
+                    and heads[2-left] == "HOLD" and heads.count("HOLD") == 1
+                    for s, h, left, _, heads in digest["t"])
+        check(scalar or table, f"dispatch status B1 drives C3 but has no read route: {digest}")
+
+
+def offset_criterion(exe, oracle, _rng):
+    book = {"sheets": [[1, "Sheet1"]], "names": [],
+            "cells": [[1, 2, 1, "7"], [1, 2, 4, "HOLD"],
+                      [1, 5, 7, '=SUMIFS(A1:A2,D1,"SHIP")']]}
+    before, after = snapshots(oracle, book, [[[1, 2, 4, "SHIP"]]])
+    check(after["moved"] == [[1, 5, 7, ["number", "0000000000000000"],
+                              ["number", "401c000000000000"]]], "upstream must read D2")
+    with session(exe) as ask:
+        check(ask(book) == {"state": before["state"]}, "criterion load parity")
+        digest = catalogue(ask)
+        scalar = any(entry[1:] == [1, 2, 4] for kind in ("p", "k") for entry in digest[kind])
+        table = any(s == 1 and top <= 2 <= bottom and 0 <= 4-left < len(heads)
+                    and heads.count(heads[4-left]) == 1
+                    for s, top, left, bottom, heads in digest["t"])
+        check(scalar or table, f"SUMIFS reads D2 but it has no read route: {digest}")
+
+
+def mapped_permit(exe, oracle, _rng):
+    book = {"sheets": [[1, "Sheet1"]],
+            "names": [["Permit", 'LAMBDA(addr,IF(INDIRECT(addr)="SH"&"IP",7,0))']],
+            "cells": [[1, 2, 4, "HOLD"], [1, 5, 7, '=MAP({"D2"},Permit)']]}
+    before, after = snapshots(oracle, book, [[[1, 2, 4, "SHIP"]]])
+    check(after["moved"] == [[1, 5, 7, ["number", "0000000000000000"],
+                              ["number", "401c000000000000"]]], "MAP callback must read D2")
+    with session(exe) as ask:
+        check(ask(book) == {"state": before["state"]}, "MAP load parity")
+        digest = catalogue(ask)
+        scalar = any(entry[1:] == [1, 2, 4] for kind in ("p", "k") for entry in digest[kind])
+        table = any(s == 1 and top <= 2 <= bottom and 0 <= 4-left < len(heads)
+                    and heads.count(heads[4-left]) == 1
+                    for s, top, left, bottom, heads in digest["t"])
+        check(scalar or table, f"MAP callback reads D2 but it has no read route: {digest}")
 
 
 def statement(exe, oracle, rng, copies, text):
@@ -109,9 +160,12 @@ def main():
     binary = built_executable if args.already_built else build
     oracle, exe = binary("oracle"), binary("candidate")
     failures = 0
-    cases = [("inventory", inventory, ()), ("repeated", repeated, (False,)),
+    cases = [("inventory", inventory, ()), ("text-sku", inventory, ("SKU", "BK-017")),
+             ("repeated", repeated, (False,)),
              ("authored-suffix", repeated, (True,)), ("cash", statement, (1, False)),
-             ("status", statement, (1, True)), ("ledger", statement, (9, False))]
+             ("status", statement, (1, True)), ("ledger", statement, (9, False)),
+             ("dispatch-status", dispatch_status, ()), ("offset-criterion", offset_criterion, ()),
+             ("mapped-permit", mapped_permit, ())]
     for family, test, params in cases:
         try:
             test(exe, oracle, random.Random(f"{family}/{args.seed}"), *params)

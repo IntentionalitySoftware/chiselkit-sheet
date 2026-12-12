@@ -183,7 +183,54 @@ enum Fun {
     /// Volatile, or depends on the formula's sheet or on formula identity:
     /// a probe on a frozen scratch sheet cannot reproduce it.
     Unfaithful,
+    /// Tests ranges against criteria, see [`Walk`].
+    Criteria(Walk),
     Other,
+}
+
+/// How a criteria function reads its ranges (upstream `if_ifs.rs`). It walks
+/// the cells of one range argument and reads every other range argument at
+/// the same offsets from that range's own top left corner, whatever size
+/// that range was authored with: `SUMIFS(A1:A2,D1,"x")` reads D1 and D2.
+#[derive(Clone, Copy, PartialEq)]
+enum Walk {
+    /// `SUMIFS`, `AVERAGEIFS`, `MINIFS`, `MAXIFS`: the first argument is
+    /// walked; the range of each `range, criterion` pair after it follows.
+    First,
+    /// `COUNTIFS`: the first range is walked; the range of each later pair
+    /// follows.
+    Pairs,
+    /// `SUMIF`, `AVERAGEIF`: a third argument is walked and the first
+    /// follows; with two arguments the one range is walked as authored.
+    Third,
+}
+
+impl Walk {
+    /// The walked argument and the arguments read in its shape, for a call
+    /// with `len` arguments that IronCalc accepts.
+    fn reshaped(self, len: usize) -> Option<(usize, Vec<usize>)> {
+        match self {
+            Walk::First if len >= 3 && len % 2 == 1 => Some((0, (1..len).step_by(2).collect())),
+            Walk::Pairs if len >= 2 && len.is_multiple_of(2) => {
+                Some((0, (2..len).step_by(2).collect()))
+            }
+            Walk::Third if len == 3 => Some((2, vec![0])),
+            _ => None,
+        }
+    }
+}
+
+/// The cells a criteria function reads from the range `onto` while it walks
+/// a range shaped like `walked`: the same shape from `onto`'s top left
+/// corner, as far as the sheet goes.
+fn reshape(walked: Rect, onto: Rect) -> Option<Rect> {
+    Rect::new(
+        onto.sheet,
+        onto.r1,
+        onto.c1,
+        (onto.r1 + (walked.r2 - walked.r1)).min(LAST_ROW),
+        (onto.c1 + (walked.c2 - walked.c1)).min(LAST_COLUMN),
+    )
 }
 
 /// The functions probes are built from.
@@ -236,6 +283,13 @@ impl Functions {
             ("LET(x,1,x)", Fun::Let),
             ("ISREF(A1)", Fun::IsRef),
             ("INDEX(A1,1)", Fun::Index),
+            ("SUMIFS(A1,A1,1)", Fun::Criteria(Walk::First)),
+            ("AVERAGEIFS(A1,A1,1)", Fun::Criteria(Walk::First)),
+            ("MINIFS(A1,A1,1)", Fun::Criteria(Walk::First)),
+            ("MAXIFS(A1,A1,1)", Fun::Criteria(Walk::First)),
+            ("COUNTIFS(A1,1)", Fun::Criteria(Walk::Pairs)),
+            ("SUMIF(A1,1)", Fun::Criteria(Walk::Third)),
+            ("AVERAGEIF(A1,1)", Fun::Criteria(Walk::Third)),
             ("ROW(A1)", Fun::Coordinates),
             ("COLUMN(A1)", Fun::Coordinates),
             ("ROWS(A1)", Fun::Coordinates),
@@ -1769,9 +1823,93 @@ impl<'m> Resolver<'m> {
                     out.merge(cells, false);
                 }
             }
+            Fun::Criteria(walk) => self.criteria(walk, args, ctx, out, possible),
             _ => {
                 for arg in args {
                     self.eval(arg, ctx, out, possible);
+                }
+            }
+        }
+    }
+
+    /// A criteria function reads its arguments as authored and, besides,
+    /// each following range in the shape of the walked one ([`Walk`]). A
+    /// walked whole column or row stops at the used area of its sheet, as
+    /// upstream `clip_to_used_area` does. A range argument that is computed
+    /// in a way this walk cannot place may be read anywhere.
+    fn criteria(&mut self, walk: Walk, args: &[Node], ctx: Ctx, out: &mut Sink, possible: bool) {
+        let Some((walked, followers)) = walk.reshaped(args.len()).filter(|(_, f)| !f.is_empty())
+        else {
+            for arg in args {
+                self.eval(arg, ctx, out, possible);
+            }
+            return;
+        };
+        // Where each range argument points: its rectangles, and whether
+        // they are only possible.
+        let mut areas: Vec<Option<(Vec<Rect>, bool)>> = vec![None; args.len()];
+        for (i, arg) in args.iter().enumerate() {
+            if i != walked && !followers.contains(&i) {
+                self.eval(arg, ctx, out, possible);
+                continue;
+            }
+            match self.area(arg, ctx, out, possible) {
+                Ref::Area { rect, possible: p } => {
+                    if let Some(r) = rect {
+                        out.take(r, possible || p);
+                    }
+                    areas[i] = Some((rect.into_iter().collect(), possible || p));
+                }
+                Ref::Candidates(rects) => {
+                    for r in &rects {
+                        out.take(*r, true);
+                    }
+                    out.approximate = true;
+                    areas[i] = Some((rects, true));
+                }
+                Ref::Unknown => out.unknown(),
+                Ref::No => {
+                    self.eval(arg, ctx, out, possible);
+                    // A call or a local name may return a range.
+                    if matches!(
+                        arg,
+                        Node::FunctionKind { .. }
+                            | Node::NamedFunctionKind { .. }
+                            | Node::LambdaCallKind { .. }
+                            | Node::NamedVariableKind { .. }
+                    ) {
+                        out.unknown();
+                    }
+                }
+            }
+        }
+        let Some((shapes, p)) = areas[walked].clone() else {
+            return;
+        };
+        for i in followers {
+            let Some((ontos, q)) = &areas[i] else {
+                continue;
+            };
+            for shape in &shapes {
+                let mut shape = *shape;
+                let whole_rows = shape.r1 == 1 && shape.r2 == LAST_ROW;
+                let whole_columns = shape.c1 == 1 && shape.c2 == LAST_COLUMN;
+                if whole_rows || whole_columns {
+                    let Ok(ws) = self.model.workbook.worksheet(shape.sheet) else {
+                        continue;
+                    };
+                    let used = ws.dimension();
+                    if whole_rows {
+                        shape.r2 = used.max_row.max(1);
+                    }
+                    if whole_columns {
+                        shape.c2 = used.max_column.max(1);
+                    }
+                }
+                for onto in ontos {
+                    if let Some(r) = reshape(shape, *onto) {
+                        out.take(r, p || *q);
+                    }
                 }
             }
         }
@@ -2368,12 +2506,34 @@ impl Graph {
 }
 
 /// What one stored formula mentions, for the static integrity audit: every
-/// rectangle its syntax names, on any branch, and the statically known
-/// rectangles among the direct arguments of its `SUM` calls.
+/// rectangle its syntax names, on any branch, with the implicit extent of a
+/// range that a criteria function reads in another range's shape ([`Walk`]),
+/// and the statically known rectangles among the direct arguments of its
+/// `SUM` calls.
 #[derive(Default)]
 pub(crate) struct Mentions {
     pub areas: Vec<Rect>,
     pub sums: Vec<Rect>,
+    /// Whether the formula, or a name it expands, can read a cell its syntax
+    /// does not name: it calls `INDIRECT` or `OFFSET`, spans a range between
+    /// endpoints that are not both plain references, or has a criteria
+    /// function reshape a range that is itself computed.
+    pub dynamic: bool,
+    /// Whether it does any of that inside the definition of a name it
+    /// mentions, however it uses the name (a call, a bare mention, a
+    /// callback handed to `MAP` or `REDUCE`, a `LET` binding, another name):
+    /// what it reads has no known bound.
+    pub unbounded: bool,
+}
+
+impl Mentions {
+    /// Takes in what the definition of a mentioned name mentions.
+    fn absorb(&mut self, definition: Mentions) {
+        self.unbounded |= definition.dynamic || definition.unbounded;
+        self.dynamic |= definition.dynamic;
+        self.areas.extend(definition.areas);
+        self.sums.extend(definition.sums);
+    }
 }
 
 /// The static mentions of every stored formula, by address. No probe, value
@@ -2444,7 +2604,10 @@ impl Resolver<'_> {
                         out.areas.extend(span);
                         span.into_iter().collect()
                     }
-                    _ => Vec::new(),
+                    _ => {
+                        out.dynamic = true;
+                        Vec::new()
+                    }
                 }
             }
             OpIntersectKind { left, right } => {
@@ -2495,19 +2658,30 @@ impl Resolver<'_> {
                     }
                     Some(NameDef::Expr(expr)) => {
                         expanding.push(key);
-                        let areas = self.mention(&expr, ctx, &mut Vec::new(), expanding, out);
+                        let mut body = Mentions::default();
+                        let areas = self.mention(&expr, ctx, &mut Vec::new(), expanding, &mut body);
                         expanding.pop();
+                        out.absorb(body);
                         areas
                     }
                     None => Vec::new(),
                 }
             }
-            NamedVariableKind { name, .. } => locals
-                .iter()
-                .rev()
-                .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                .map(|(_, areas)| areas.clone())
-                .unwrap_or_default(),
+            NamedVariableKind { name, .. } => {
+                match locals
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                {
+                    Some((_, areas)) => areas.clone(),
+                    // Not bound here: a named function used as a value
+                    // (`MAP(A1:A3, MyFn)`), whoever ends up calling it.
+                    None => {
+                        self.function_mentions(name, ctx, expanding, out);
+                        Vec::new()
+                    }
+                }
+            }
             FunctionKind { args, .. } => {
                 let fun = self.functions.of(node);
                 if fun == Fun::Let && args.len() % 2 == 1 {
@@ -2528,6 +2702,23 @@ impl Resolver<'_> {
                     .iter()
                     .map(|a| self.mention(a, ctx, locals, expanding, out))
                     .collect();
+                out.dynamic |= matches!(fun, Fun::Indirect | Fun::Offset);
+                // The implicit extent of each range a criteria function
+                // reads in the shape of the one it walks.
+                if let Fun::Criteria(walk) = fun {
+                    if let Some((walked, followers)) = walk.reshaped(args.len()) {
+                        for i in followers {
+                            // A computed range is placed by the active graph.
+                            out.dynamic |=
+                                alternatives[walked].is_empty() || alternatives[i].is_empty();
+                            for shape in &alternatives[walked] {
+                                for onto in &alternatives[i] {
+                                    out.areas.extend(reshape(*shape, *onto));
+                                }
+                            }
+                        }
+                    }
+                }
                 match fun {
                     Fun::Sum => {
                         out.sums.extend(alternatives.into_iter().flatten());
@@ -2573,23 +2764,7 @@ impl Resolver<'_> {
                 for arg in args {
                     self.mention(arg, ctx, locals, expanding, out);
                 }
-                let key = name.to_uppercase();
-                if !expanding.contains(&key) {
-                    if let Some((formula, scope, parameters)) = self.named_function(name, ctx.sheet)
-                    {
-                        let mut params: Locals =
-                            parameters.into_iter().map(|p| (p, Vec::new())).collect();
-                        match self.name(&formula, scope) {
-                            Some(NameDef::Area(rect)) => out.areas.extend(rect),
-                            Some(NameDef::Expr(expr)) => {
-                                expanding.push(key);
-                                self.mention(&expr, ctx, &mut params, expanding, out);
-                                expanding.pop();
-                            }
-                            None => {}
-                        }
-                    }
-                }
+                self.function_mentions(name, ctx, expanding, out);
                 Vec::new()
             }
             UnaryKind { right, .. }
@@ -2608,6 +2783,37 @@ impl Resolver<'_> {
                 Vec::new()
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// Records what the body of the named function `name` mentions, if
+    /// there is such a function: for a call of it and for any other use of
+    /// its name.
+    fn function_mentions(
+        &mut self,
+        name: &str,
+        ctx: Ctx,
+        expanding: &mut Vec<String>,
+        out: &mut Mentions,
+    ) {
+        let key = name.to_uppercase();
+        if expanding.contains(&key) {
+            return;
+        }
+        let Some((formula, scope, parameters)) = self.named_function(name, ctx.sheet) else {
+            return;
+        };
+        let mut params: Locals = parameters.into_iter().map(|p| (p, Vec::new())).collect();
+        match self.name(&formula, scope) {
+            Some(NameDef::Area(rect)) => out.areas.extend(rect),
+            Some(NameDef::Expr(expr)) => {
+                expanding.push(key);
+                let mut body = Mentions::default();
+                self.mention(&expr, ctx, &mut params, expanding, &mut body);
+                expanding.pop();
+                out.absorb(body);
+            }
+            None => {}
         }
     }
 
@@ -2630,6 +2836,8 @@ impl Resolver<'_> {
                 let mut inner = Mentions::default();
                 let areas = self.mention(node, ctx, locals, expanding, &mut inner);
                 out.sums.extend(inner.sums);
+                out.dynamic |= inner.dynamic;
+                out.unbounded |= inner.unbounded;
                 out.areas
                     .extend(inner.areas.into_iter().filter(|a| !areas.contains(a)));
                 areas
