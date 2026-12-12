@@ -119,6 +119,7 @@ impl<'a> Model<'a> {
             }
             result.push(row);
         }
+        crate::cast::finite_elements(&mut result);
 
         CalcResult::Array(result)
     }

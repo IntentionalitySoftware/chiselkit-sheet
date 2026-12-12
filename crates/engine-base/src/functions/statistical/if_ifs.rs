@@ -408,7 +408,7 @@ impl<'a> Model<'a> {
                     cell,
                     |v| total += v,
                 ) {
-                    Ok(()) => ArrayNode::Number(total),
+                    Ok(()) => crate::cast::finite_node(total),
                     Err(CalcResult::Error { error, .. }) => ArrayNode::Error(error),
                     Err(_) => ArrayNode::Error(Error::ERROR),
                 };

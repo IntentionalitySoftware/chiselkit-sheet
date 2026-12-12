@@ -1,3 +1,4 @@
+use crate::cast::finite_node;
 use crate::number_format::parse_finite_number;
 use crate::{
     calc_result::CalcResult,
@@ -168,7 +169,7 @@ impl<'a> Model<'a> {
                     for node in row {
                         match to_f64(&node) {
                             Ok(f2) => match op(f1, f2) {
-                                Ok(x) => data_row.push(ArrayNode::Number(x)),
+                                Ok(x) => data_row.push(finite_node(x)),
                                 Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
                                 Err(Error::VALUE) => data_row.push(ArrayNode::Error(Error::VALUE)),
                                 Err(e) => data_row.push(ArrayNode::Error(e)),
@@ -191,7 +192,7 @@ impl<'a> Model<'a> {
                     for node in row {
                         match to_f64(&node) {
                             Ok(f1) => match op(f1, f2) {
-                                Ok(x) => data_row.push(ArrayNode::Number(x)),
+                                Ok(x) => data_row.push(finite_node(x)),
                                 Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
                                 Err(Error::VALUE) => data_row.push(ArrayNode::Error(Error::VALUE)),
                                 Err(e) => data_row.push(ArrayNode::Error(e)),
@@ -231,7 +232,7 @@ impl<'a> Model<'a> {
 
                         match (to_f64(v1), to_f64(v2)) {
                             (Ok(f1), Ok(f2)) => match op(f1, f2) {
-                                Ok(x) => data_row.push(ArrayNode::Number(x)),
+                                Ok(x) => data_row.push(finite_node(x)),
                                 Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
                                 Err(Error::VALUE) => data_row.push(ArrayNode::Error(Error::VALUE)),
                                 Err(e) => data_row.push(ArrayNode::Error(e)),
