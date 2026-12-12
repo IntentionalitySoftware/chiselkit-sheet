@@ -49,8 +49,10 @@ fn main() {
                         (Some(1), unlimited),
                         (Some(2), unlimited),
                         (Some(5), unlimited),
+                        (Some(64), unlimited),
                         (unlimited, Some(1)),
                         (unlimited, Some(32768)),
+                        (unlimited, Some(256 << 10)),
                         (unlimited, unlimited),
                     ] {
                         let cells = snapshot(&writes, depth, stack);
