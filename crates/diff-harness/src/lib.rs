@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod cancellation;
+#[cfg(test)]
+mod nan_render;
 mod cases;
 mod oracle;
 #[path = "../register.rs"]

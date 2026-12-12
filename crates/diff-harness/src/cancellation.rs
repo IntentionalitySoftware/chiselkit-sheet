@@ -519,3 +519,33 @@ fn rule_snaps_a_chain_of_cancellations_and_keeps_other_formulas_as_typed() {
     cancellation.evaluate(&mut model);
     assert_eq!(cancellation.snapped().count(), 0);
 }
+
+#[test]
+fn rewrites_survive_a_second_evaluation_and_a_reload() {
+    let chain = [
+        (1, 1, "=0.5-0.4-0.1"),
+        (2, 1, "=A1*1E17+0.1+0.2-0.3"),
+        (3, 1, "=IMSECH(400)"),
+        (4, 1, "=IMLN(0)"),
+    ];
+    let mut model = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
+    let mut rule = Cancellation::default();
+    for (row, col, input) in chain {
+        rule.set_input_with(&mut model, 0, row, col, input, false)
+            .unwrap();
+    }
+    rule.evaluate(&mut model);
+    let first: Vec<_> = (1..=4).map(|r| value(&model, 0, r, 1)).collect();
+    assert_eq!(first[..2], [ZERO, ZERO]);
+    rule.set_input_with(&mut model, 0, 9, 9, "1", false).unwrap();
+    rule.evaluate(&mut model);
+    assert_eq!((1..=4).map(|r| value(&model, 0, r, 1)).collect::<Vec<_>>(), first);
+    assert_eq!(rule.snapped().count(), 4);
+    let mut reloaded = Model::from_workbook(model.workbook.clone(), "en").unwrap();
+    reloaded.evaluate();
+    assert_eq!(
+        (1..=4).map(|r| value(&reloaded, 0, r, 1)).collect::<Vec<_>>(),
+        first,
+        "a rewrite pristine stringifies differently would change on reload"
+    );
+}
