@@ -4,6 +4,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::prelude::*;
 
+#[path = "../../../../../crates/diff-harness/register.rs"]
+mod register;
+
 #[derive(Deserialize)]
 struct Request {
     batches: Vec<Batch>,
@@ -74,6 +77,7 @@ pub fn evaluate(request: &str) -> String {
                     } else {
                         authored.insert((sheet_id, row, col));
                     }
+                    let input = register::oracle_input(&input).map_or(input, str::to_owned);
                     model.set_user_input(index as u32, row, col, input).unwrap();
                 }
             }

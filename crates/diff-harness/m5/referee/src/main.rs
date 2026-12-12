@@ -8,6 +8,9 @@ use std::{
 
 include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
 
+#[path = "../../../register.rs"]
+mod register;
+
 fn oracle(q: Value) -> Value {
     let mut m = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
     if let Some(names) = q["names"].as_array() {
@@ -30,11 +33,12 @@ fn oracle(q: Value) -> Value {
                 ids.push(id);
             } else {
                 let i = ids.iter().position(|p| *p == id).unwrap() as u32;
+                let input = op["input"].as_str().unwrap();
                 m.set_user_input(
                     i,
                     op["row"].as_i64().unwrap() as i32,
                     op["col"].as_i64().unwrap() as i32,
-                    op["input"].as_str().unwrap().into(),
+                    register::oracle_input(input).unwrap_or(input).into(),
                 )
                 .unwrap();
             }

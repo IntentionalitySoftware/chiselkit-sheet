@@ -3,6 +3,15 @@ use ironcalc_base::{cell::CellValue, types::CellType, Model};
 
 pub struct Oracle(Model<'static>);
 
+#[cfg(test)]
+impl Oracle {
+    /// Pristine IronCalc without the register cut, for the controls that need the raw answer.
+    pub(crate) fn write_uncut(&mut self, p: Cell, input: &str) -> Result<(), String> {
+        self.0
+            .set_user_input(p.sheet, p.row, p.column, input.into())
+    }
+}
+
 impl Workbook for Oracle {
     fn empty() -> Result<Self, String> {
         Model::new_empty("Book1", "en", "UTC", "en").map(Self)
@@ -13,6 +22,7 @@ impl Workbook for Oracle {
     }
 
     fn write(&mut self, p: Cell, input: &str) -> Result<(), String> {
+        let input = crate::register::oracle_input(input).unwrap_or(input);
         self.0
             .set_user_input(p.sheet, p.row, p.column, input.into())
     }
