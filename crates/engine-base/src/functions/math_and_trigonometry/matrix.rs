@@ -185,7 +185,11 @@ impl<'a> Model<'a> {
         }
 
         let result: Vec<Vec<ArrayNode>> = (0..n)
-            .map(|i| (0..n).map(|j| crate::cast::finite_node(inv[i * n + j])).collect())
+            .map(|i| {
+                (0..n)
+                    .map(|j| crate::cast::finite_node(inv[i * n + j]))
+                    .collect()
+            })
             .collect();
         CalcResult::Array(result)
     }

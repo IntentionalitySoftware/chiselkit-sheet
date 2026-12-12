@@ -51,7 +51,11 @@ impl Numbers {
         let (_, columns) = self.shape();
         self.into_rows()
             .chunks(columns)
-            .map(|row| row.iter().map(|value| crate::cast::finite_node(*value)).collect())
+            .map(|row| {
+                row.iter()
+                    .map(|value| crate::cast::finite_node(*value))
+                    .collect()
+            })
             .collect()
     }
 }
@@ -141,7 +145,11 @@ fn multiply(a: Numbers, b: Numbers, cell: CellReferenceIndex) -> CalcResult {
     CalcResult::Array(
         product
             .chunks(n)
-            .map(|row| row.iter().map(|sum| crate::cast::finite_node(*sum)).collect())
+            .map(|row| {
+                row.iter()
+                    .map(|sum| crate::cast::finite_node(*sum))
+                    .collect()
+            })
             .collect(),
     )
 }

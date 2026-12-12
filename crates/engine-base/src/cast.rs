@@ -285,12 +285,7 @@ impl<'a> Model<'a> {
         cell: CellReferenceIndex,
         op: impl Fn(f64) -> Result<f64, Error>,
     ) -> CalcResult {
-        self.apply_number_unary_node(
-            value,
-            cell,
-            |f| op(f).map(finite_node),
-            CalcResult::Number,
-        )
+        self.apply_number_unary_node(value, cell, |f| op(f).map(finite_node), CalcResult::Number)
     }
 
     /// Like [`Self::apply_number_unary`] for transforms from a number to a text,
