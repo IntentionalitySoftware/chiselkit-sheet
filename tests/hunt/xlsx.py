@@ -24,6 +24,22 @@ class ExcelCases(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp, Peer(kind, Path(tmp) / kind, MODULE) as peer:
                 yield peer
 
+    def test_intersection_survives_export(self):
+        for peer in self.hosts():
+            for formula, bits in (
+                ("=SUM(ABS({1,2}))", "4008000000000000"),
+                ("=SUM(ABS(@{1,2}))", "3ff0000000000000"),
+            ):
+                with self.subTest(host=peer.kind, formula=formula):
+                    h = peer.call("create", **DEFAULTS)["handle"]
+                    apply(peer, h, A1=formula)
+                    before = peer.call("read", handle=h, ref="A1", limit=1, formulas=True)
+                    self.assertEqual(before["values"], [[["number", bits]]])
+                    data = peer.call("export", handle=h)
+                    new = peer.call("open", file=data, **DEFAULTS)["handle"]
+                    after = peer.call("read", handle=new, ref="A1", limit=1, formulas=True)
+                    self.assertEqual(after, before)
+
     def test_static_mentions(self):
         for peer in self.hosts():
             for ref in ("B1", "A1"):
