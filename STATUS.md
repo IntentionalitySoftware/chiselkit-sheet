@@ -784,26 +784,32 @@ Record the original bytes once (none for an empty workbook) with the returned ba
 
 Limits: one rectangle per read (positive host limit up to 10,000), at most 500 ordered writes per batch, M5 nesting limit 64. The handle space is local and not an authorization boundary. Inputs and storage must be trusted. The supported XLSX subset is IronCalc's, not arbitrary OOXML preservation. The engine stages a workbook copy for atomicity and evaluates the full book once per batch; recovery replays all batches. Size memory and time for the workbook and journal accordingly. Replay is same-build, same-target; the native and WASM power results may differ by one bit. No durable store, permissions, UI, structural edits or incremental recalculation are supplied by the session API.
 
+### Verification round 1 — name collisions
+
+XLSX import moves named LAMBDAs into IronCalc's `named_functions` store. Looking in `defined_names` first used to hide a second, local `GrowthRate` and authorize the workbook input incorrectly. Inspection and resolution now share one iterator over both stores, including hidden entries. Inspection preserves ABI 1: a function's `definition` contains the complete `LAMBDA(...)` expression. Table identifiers count as competing bindings, not defined-name records. Bare names must be unique across scopes. A qualified lookup considers the local scope first and falls back to workbook scope only if there is no local match. A function or computed name never authorizes a cell write.
+
+`cargo test --release -p engine-wasm -p engine-core --no-default-features --features engine-wasm/xlsx_io --lib session::` checks 2,736 generated cases spanning local and workbook names, mixed case, visibility, fixed/computed/function definitions and table collisions. Each successful write must hit the cell observed by an independent IronCalc model; refused batches must leave the target cells and a preceding write untouched. A separate regression covers names whose parser keys differ but whose evaluator keys coincide.
+
 ### Measurements and verification
 
-Tested clean revision `46c33b51fccf1bb08700774c9f3de731c58e1c31` (M7 included), Linux x86_64, 4 vCPU, Rust 1.99.0, Binaryen 132, Node 24.22.3 / Brotli 1.2.1, workerd 1.20261209.1. `scripts/verify.sh --m8-only` exited 0: the Rust public API, Node and the local SQLite Durable Object passed revenue, replacement, cold restore, failed append, refusal, read bounds, handle lifetime, precedence and lookup checks. The production `target/m5/wasm/tier3_xlsx.wasm` used by **both** WASM hosts had SHA-256 `810fad9237cc78bf1b710e45243ff3bd7707ab4dc57283a100fe92879511f404`. This identifies that build, not every rebuild: `INFO("release")` embeds `git describe` (`46c33b5` here), so even a documentation commit or dirty tree can change the bytes.
+Tested clean revision `adc000c86edaff689bffbabf85c8a93374a8d07c` (M7 included), Linux x86_64, 4 vCPU, Rust 1.99.0, Binaryen 132, Node 24.22.3 / Brotli 1.2.1, workerd 1.20261209.1. `M8_SEED=845720343 scripts/verify.sh --m8-only` exited 0: the Rust public API, Node and the local SQLite Durable Object passed revenue, replacement, cold restore, failed append, refusal including the scoped LAMBDA regression, read bounds, handle lifetime, precedence and lookup checks. The production `target/m5/wasm/tier3_xlsx.wasm` used by **both** WASM hosts had SHA-256 `8616e3428fc3736c438bd2ed64486eb6109145415ad9b21a29dd74a71fcccfec`. This identifies that build, not every rebuild: `INFO("release")` embeds `git describe` (`adc000c` here), so even a documentation commit or dirty tree can change the bytes.
 
 | Optimized artifact | Raw bytes | Brotli bytes | Ceiling | Imports |
 | --- | ---: | ---: | ---: | ---: |
 | `tier0_calc` | 802,243 | 234,498 | 248,000 | 0 |
 | `tier1_table` | 966,044 | 274,368 | 291,000 | 0 |
 | `tier2_finance` | 1,056,589 | 291,195 | 327,000 | 0 |
-| `tier3_full` | 2,479,794 | 465,067 | 497,000 | 0 |
-| `tier3_full,xlsx_io` | 3,199,581 | 671,671 | 688,000 | 0 |
+| `tier3_full` | 2,479,794 | 464,733 | 497,000 | 0 |
+| `tier3_full,xlsx_io` | 3,201,873 | 672,269 | 688,000 | 0 |
 
 The 300 exact VLOOKUPs all matched. Open plus recalculation, including transport, one warm-up then five alternating samples per fixture:
 
 | Host | Bounded median (ms) | Whole-column median (ms) |
 | --- | ---: | ---: |
-| Native release | 61.631 | 62.481 |
-| Node | 57.099 | 71.201 |
-| workerd | 62.442 | 71.376 |
+| Native release | 51.611 | 54.339 |
+| Node | 76.338 | 95.896 |
+| workerd | 69.335 | 113.211 |
 
 Native cumulative allocations across open, read and edit were 24,225,298 B bounded and 19,484,251 B whole-column, with no requests ≥1 MiB. Fresh WASM memory grew by 393,216 B for either file. The timing is descriptive; the gate bounds allocation and memory growth. The sparse search still scans stored cells and evaluates the populated key column in order, not a persistent lookup index.
 
-The standalone example also passed the direct Cargo build from a clean source export of `730bab5` (same engine and host example). On the synced revision `scripts/verify.sh --m6-only` passed and `scripts/verify.sh --m7-only` returned `model=0 controls=0 candidate=0`; the closed MCP surface and keyed receipt/retry behavior are separate from sessions.
+The standalone example also passed the direct Cargo build from a clean source export of `adc000c`. On that revision `scripts/verify.sh --m6-only` passed and `scripts/verify.sh --m7-only` returned `model=0 controls=0 candidate=0`; the closed MCP surface and keyed receipt/retry behavior are separate from sessions.
