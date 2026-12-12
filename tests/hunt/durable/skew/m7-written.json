@@ -1,0 +1,63 @@
+{
+ "bundle_sha256": "a5c2d8503b28f99891e8aa0d0b05e3de23ebdec7ec803f5b1619918324f7130d",
+ "written_by": "milestone-7-verified (a924965) facade/worker/dist, facade.wasm sha256 0f11abc33d5fa077fc7729a988fde7f218955aa47061baee104de7757fe4a7cc",
+ "journal": [
+  "{\"tx_id\":1,\"clock_ms\":1704067200000,\"seed\":73,\"ops\":[{\"op\":\"set\",\"sheet_id\":1,\"row\":1,\"col\":1,\"input\":\"Skew probe summary\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":3,\"col\":1,\"input\":\"Probe A\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":3,\"col\":2,\"input\":\"=Inputs!B2*2\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":4,\"col\":1,\"input\":\"Probe B\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":4,\"col\":2,\"input\":\"=INFO(\\\"release\\\")\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":5,\"col\":1,\"input\":\"Probe C\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":5,\"col\":2,\"input\":\"=\\\"x\\\"&(1<(2<3))\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":6,\"col\":1,\"input\":\"Probe D\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":6,\"col\":2,\"input\":\"=1+(2&3)\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":7,\"col\":1,\"input\":\"Probe E\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":7,\"col\":2,\"input\":\"=\\\"x\\\"&((1&2)*3)\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":8,\"col\":1,\"input\":\"Probe F\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":8,\"col\":2,\"input\":\"=1+(1e16-1e16)\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":9,\"col\":1,\"input\":\"Probe G\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":9,\"col\":2,\"input\":\"=-(1*2)^2\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":10,\"col\":1,\"input\":\"Probe H\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":10,\"col\":2,\"input\":\"=SUM(Inputs!B4:(Inputs!C5:Inputs!C5))\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":11,\"col\":1,\"input\":\"Probe I\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":11,\"col\":2,\"input\":\"=SUM((Inputs!C5):Inputs!B4)\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":12,\"col\":1,\"input\":\"Probe J\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":12,\"col\":2,\"input\":\"=1+2&3\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":13,\"col\":1,\"input\":\"Probe K\"},{\"op\":\"set\",\"sheet_id\":1,\"row\":13,\"col\":2,\"input\":\"=\\\"x\\\"&1<(2<3)\"},{\"op\":\"set\",\"sheet_id\":2,\"row\":1,\"col\":1,\"input\":\"Workbook name\"},{\"op\":\"set\",\"sheet_id\":2,\"row\":1,\"col\":2,\"input\":\"Current setting\"},{\"op\":\"set\",\"sheet_id\":2,\"row\":2,\"col\":1,\"input\":\"Units\"},{\"op\":\"set\",\"sheet_id\":2,\"row\":2,\"col\":2,\"input\":\"3\"},{\"op\":\"set\",\"sheet_id\":2,\"row\":4,\"col\":2,\"input\":\"1\"},{\"op\":\"set\",\"sheet_id\":2,\"row\":4,\"col\":3,\"input\":\"1\"},{\"op\":\"set\",\"sheet_id\":2,\"row\":5,\"col\":2,\"input\":\"1\"},{\"op\":\"set\",\"sheet_id\":2,\"row\":5,\"col\":3,\"input\":\"1\"}]}",
+  "{\"tx_id\":2,\"clock_ms\":1740787200000,\"seed\":227,\"ops\":[{\"op\":\"set\",\"sheet_id\":2,\"row\":2,\"col\":2,\"input\":\"9\"}]}"
+ ],
+ "commitment": "a3ebda412a175e64b113c749b3cedeaa665f715e42d00ad0303ef2963c66145d",
+ "acknowledged": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"probe_a\":[\"number\",\"4032000000000000\"],\"probe_b\":[\"text\",\"milestone-7-verified\"],\"probe_c\":[\"text\",\"xTRUE\"],\"probe_d\":[\"number\",\"4038000000000000\"],\"probe_e\":[\"text\",\"x36\"],\"probe_f\":[\"number\",\"3ff0000000000000\"],\"probe_g\":[\"number\",\"4010000000000000\"],\"probe_h\":[\"error\",\"#ERROR!\"],\"probe_i\":[\"number\",\"0000000000000000\"],\"probe_j\":[\"number\",\"4038000000000000\"],\"probe_k\":[\"text\",\"xTRUE\"]}"
+   }
+  ],
+  "structuredContent": {
+   "probe_a": [
+    "number",
+    "4032000000000000"
+   ],
+   "probe_b": [
+    "text",
+    "milestone-7-verified"
+   ],
+   "probe_c": [
+    "text",
+    "xTRUE"
+   ],
+   "probe_d": [
+    "number",
+    "4038000000000000"
+   ],
+   "probe_e": [
+    "text",
+    "x36"
+   ],
+   "probe_f": [
+    "number",
+    "3ff0000000000000"
+   ],
+   "probe_g": [
+    "number",
+    "4010000000000000"
+   ],
+   "probe_h": [
+    "error",
+    "#ERROR!"
+   ],
+   "probe_i": [
+    "number",
+    "0000000000000000"
+   ],
+   "probe_j": [
+    "number",
+    "4038000000000000"
+   ],
+   "probe_k": [
+    "text",
+    "xTRUE"
+   ]
+  }
+ }
+}
