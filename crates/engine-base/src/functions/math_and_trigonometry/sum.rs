@@ -140,7 +140,7 @@ impl<'a> Model<'a> {
                 let values_left = match self.values_from_array(left) {
                     Err(error) => {
                         return Err(CalcResult::new_error(
-                            Error::VALUE,
+                            error.clone(),
                             cell,
                             format!("Error in first array: {:?}", error),
                         ));
@@ -173,7 +173,7 @@ impl<'a> Model<'a> {
                 let values_right = match self.values_from_array(right) {
                     Err(error) => {
                         return Err(CalcResult::new_error(
-                            Error::VALUE,
+                            error.clone(),
                             cell,
                             format!("Error in second array: {:?}", error),
                         ));
@@ -198,7 +198,7 @@ impl<'a> Model<'a> {
                 let values_left = match self.values_from_array(left) {
                     Err(error) => {
                         return Err(CalcResult::new_error(
-                            Error::VALUE,
+                            error.clone(),
                             cell,
                             format!("Error in first array: {:?}", error),
                         ));
@@ -208,7 +208,7 @@ impl<'a> Model<'a> {
                 let values_right = match self.values_from_array(right) {
                     Err(error) => {
                         return Err(CalcResult::new_error(
-                            Error::VALUE,
+                            error.clone(),
                             cell,
                             format!("Error in second array: {:?}", error),
                         ));

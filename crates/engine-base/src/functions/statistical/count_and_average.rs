@@ -371,6 +371,15 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
+                // M9: like a range, an array counts its numbers (an element
+                // that is an error, such as a NaN made #NUM!, does not)
+                CalcResult::Array(array) => {
+                    result += array
+                        .iter()
+                        .flatten()
+                        .filter(|node| matches!(node, ArrayNode::Number(_)))
+                        .count() as f64;
+                }
                 _ => {
                     // Ignore everything else
                 }
@@ -872,7 +881,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(e) => {
                     return CalcResult::Error {
-                        error: Error::VALUE,
+                        error: e.clone(),
                         origin: cell,
                         message: format!("Unsupported array argument: {}", e),
                     }
@@ -983,7 +992,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(e) => {
                     return CalcResult::Error {
-                        error: Error::VALUE,
+                        error: e.clone(),
                         origin: cell,
                         message: format!("Unsupported array argument: {}", e),
                     }

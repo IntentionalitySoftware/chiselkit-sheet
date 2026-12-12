@@ -1208,6 +1208,16 @@ impl<'a> Model<'a> {
             CalcResult::Number(value) if !value.is_finite() => {
                 CalcResult::new_error(Error::NUM, cell, "Number out of range".to_string())
             }
+            // M9: and so is every element of an array, as the element is
+            // produced, so no NaN or infinity reaches another function
+            CalcResult::Array(mut array) => {
+                for node in array.iter_mut().flatten() {
+                    if matches!(node, ArrayNode::Number(n) if !n.is_finite()) {
+                        *node = ArrayNode::Error(Error::NUM);
+                    }
+                }
+                CalcResult::Array(array)
+            }
             result => result,
         }
     }

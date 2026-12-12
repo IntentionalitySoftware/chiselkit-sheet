@@ -24,7 +24,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(error) => {
                     return CalcResult::new_error(
-                        Error::VALUE,
+                        error.clone(),
                         cell,
                         format!("Error in array argument: {:?}", error),
                     );

@@ -68,7 +68,8 @@ fn array_node_is_truthy(node: &ArrayNode) -> bool {
 /// A hashable, equality-normalised representation of a single cell value.
 /// Strings are uppercased (matching case-insensitive array_nodes_equal).
 /// Numbers use bit-level identity (f64::to_bits), which is exact for all
-/// values that actually appear in spreadsheet cells.
+/// values that actually appear in spreadsheet cells, except that -0 is 0 and
+/// all NaNs are one (M9, see `number_key`).
 #[derive(Hash, Eq, PartialEq)]
 enum CellKey {
     Number(u64),
@@ -78,9 +79,21 @@ enum CellKey {
     Empty,
 }
 
+/// The key of a number for counting and keys: Excel has one zero, so -0 is 0, and
+/// every NaN is one value whatever its sign and payload bits.
+pub(crate) fn number_key(v: f64) -> u64 {
+    if v == 0.0 {
+        0
+    } else if v.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
 fn cell_key(node: &ArrayNode) -> CellKey {
     match node {
-        ArrayNode::Number(n) => CellKey::Number(n.to_bits()),
+        ArrayNode::Number(n) => CellKey::Number(number_key(*n)),
         ArrayNode::Boolean(b) => CellKey::Boolean(*b),
         ArrayNode::String(s) => CellKey::Str(s.to_uppercase()),
         ArrayNode::Error(e) => CellKey::Error(error_discriminant(e)),

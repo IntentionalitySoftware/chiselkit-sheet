@@ -15,7 +15,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(e) => {
                     return Err(CalcResult::Error {
-                        error: Error::VALUE,
+                        error: e.clone(),
                         origin: cell,
                         message: format!("Unsupported array argument: {}", e),
                     })
