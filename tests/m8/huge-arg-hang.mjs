@@ -1,7 +1,9 @@
-// node tests/m8/multinomial-hang.mjs target/m5/wasm/tier3_xlsx.wasm
+// node tests/m8/huge-arg-hang.mjs target/m5/wasm/tier3_xlsx.wasm
 // MULTINOMIAL truncates each argument to u64 (1E308 saturates to u64::MAX)
 // and then loops once per unit, so one cell keeps the engine busy forever.
-// Excel returns #NUM! at once for arguments this large.
+// FACT and FACTDOUBLE step an f64 counter by 1 or 2 up to x; past 2^53 the
+// step is lost and the loop never ends. Excel returns #NUM! at once for all
+// of these (FACT is #NUM! above 170).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -24,6 +26,9 @@ if (input) {
     }
   };
   assert.deepEqual(run("=MULTINOMIAL(2,3)"), ["number", "4024000000000000"]);
-  assert.deepEqual(run("=MULTINOMIAL(1E308,2)"), ["error", "#NUM!"]);
-  console.log("multinomial-hang OK");
+  const hangs = ["=MULTINOMIAL(1E308,2)", "=FACT(1E308)", "=FACTDOUBLE(1E308)"]
+    .map(input => [input, run(input)])
+    .filter(([, got]) => JSON.stringify(got) !== JSON.stringify(["error", "#NUM!"]));
+  assert.deepEqual(hangs, []);
+  console.log("huge-arg-hang OK");
 }
