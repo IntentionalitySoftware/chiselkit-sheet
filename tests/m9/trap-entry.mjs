@@ -10,16 +10,20 @@
 //   call (not a __wbindgen_* allocator shim) first calls the real
 //   __wbindgen_malloc with an invalid alignment inside the real instance,
 //   which aborts (an `unreachable` trap), then the request fails.
-// * GET /__m9/stats answers the counters for this isolate.
+// * GET /__m9/stats answers the counters for this isolate, plus the linear
+//   memory of the newest instance (WASM memory only grows, so this is its
+//   high-water mark).
 import * as production from "./worker.mjs";
 
 const Real = WebAssembly.Instance;
 const stats = { instances: 0, traps: 0, injected: 0, poisoned_calls: 0 };
 let armed = false;
+let newest;
 
 function Instance(module, imports) {
   const real = new Real(module, imports);
   stats.instances += 1;
+  newest = real;
   let poisoned = false;
   const exports = {};
   for (const [name, value] of Object.entries(real.exports)) {
@@ -71,7 +75,10 @@ export class FacadeObject extends production.FacadeObject {
 
 export default {
   async fetch(request, env, ctx) {
-    if (new URL(request.url).pathname === "/__m9/stats") return Response.json(stats);
+    if (new URL(request.url).pathname === "/__m9/stats") {
+      const memory = newest?.exports.memory?.buffer.byteLength ?? 0;
+      return Response.json({ ...stats, memory_bytes: memory });
+    }
     return production.default.fetch(request, env, ctx);
   },
 };

@@ -97,7 +97,7 @@ def regression(directory, kind):
     exact(retried, first, "retried reply")
 
 
-NATIVE = {"LoadApply", "LoadAppend", "Apply", "JournalAppend", "Ack", "Reuse", "Restart"}
+NATIVE = {"LoadApply", "LoadAppend", "Apply", "JournalAppend", "Ack", "Reuse", "Restart", "Snapshot"}
 
 
 def event(action, rid, tx=0):
