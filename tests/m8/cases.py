@@ -171,6 +171,22 @@ def precedence(peer):
     read(peer, handle, "A1:D1", [values], [formulas])
     xlsx.check("precedence.xlsx", BytesIO(peer.call("export", handle=handle)))
     close(peer, handle)
+    formula_text_roundtrip(peer)
+
+
+def formula_text_roundtrip(peer):
+    text = "SKU_x0041_"
+    formulas = [[None, f'="{text}"', "=A1=B1"]]
+    values = [[["text", text], ["text", text], ["boolean", True]]]
+    book = start(peer)
+    inputs = edits(("A1", text), ("B1", formulas[0][1]), ("C1", formulas[0][2]))
+    peer.call("apply", handle=book, edits=inputs, **FIRST)
+    read(peer, book, "A1:C1", values, formulas)
+    exported = peer.call("export", handle=book)
+    close(peer, book)
+    reopened = start(peer, exported)
+    read(peer, reopened, "A1:C1", values, formulas)
+    close(peer, reopened)
 
 
 def volatile(tx, host, a):
