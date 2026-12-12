@@ -27,6 +27,8 @@ const cases = [
   ["spill_functions.rs SORTBY", nan("ROWS(SORTBY(a,a))"), null],
   // statrs beta_reg unwraps Err(XOutOfRange) for a NaN statistic.
   ["fisher.rs F.TEST via statrs beta.rs:131", "=F.TEST(ACOS({2,1,3}),{1,2,3})", NUM],
+  // A leading NaN makes partition_point return 0, then sorted[k - 1] underflows.
+  ["percentile.rs:287 PERCENTRANK.INC", "=PERCENTRANK.INC(ACOS({2,0.5}),1)", NUM],
 ];
 
 const failures = [];
