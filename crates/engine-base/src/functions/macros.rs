@@ -96,6 +96,7 @@ macro_rules! single_number_fn {
                         }
                         array.push(data_row);
                     }
+                    crate::cast::finite_elements(&mut array);
                     CalcResult::Array(array)
                 }
 

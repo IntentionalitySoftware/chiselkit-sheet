@@ -1,4 +1,5 @@
 use crate::cast::calc_result_to_array_node;
+use crate::cast::{finite_elements, finite_node};
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
 use crate::{
@@ -529,7 +530,7 @@ fn linear_regression(
 fn build_output_array(reg: RegResult, stats: bool) -> CalcResult {
     let ncols = reg.coeffs.len();
 
-    let row0: Vec<ArrayNode> = reg.coeffs.iter().map(|&v| ArrayNode::Number(v)).collect();
+    let row0: Vec<ArrayNode> = reg.coeffs.iter().map(|&v| finite_node(v)).collect();
 
     if !stats {
         return CalcResult::Array(vec![row0]);
@@ -588,7 +589,9 @@ fn build_output_array(reg: RegResult, stats: bool) -> CalcResult {
         };
     }
 
-    CalcResult::Array(vec![row0, row1, row2, row3, row4])
+    let mut array = vec![row0, row1, row2, row3, row4];
+    finite_elements(&mut array);
+    CalcResult::Array(array)
 }
 
 // ─── Public function implementations ─────────────────────────────────────────
@@ -974,7 +977,7 @@ fn prediction_array(points: &PredictionPoints, predict_one: impl Fn(&[f64]) -> f
     let values: Vec<ArrayNode> = points
         .observations
         .iter()
-        .map(|x_row| ArrayNode::Number(predict_one(x_row)))
+        .map(|x_row| finite_node(predict_one(x_row)))
         .collect();
     let rows = values
         .chunks(points.columns.max(1))

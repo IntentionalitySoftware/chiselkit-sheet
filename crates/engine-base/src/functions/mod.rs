@@ -2310,34 +2310,8 @@ impl Function {
     }
 }
 
-/// M9: a number that is not finite is `#NUM!` in every element of an array
-/// result too, as the element is produced (the evaluator already does this
-/// for a scalar), so no NaN or infinity reaches another function.
-pub(crate) fn finite_array_elements(mut result: CalcResult) -> CalcResult {
-    if let CalcResult::Array(array) = &mut result {
-        for node in array.iter_mut().flatten() {
-            if matches!(node, crate::expressions::parser::ArrayNode::Number(n) if !n.is_finite()) {
-                *node = crate::expressions::parser::ArrayNode::Error(Error::NUM);
-            }
-        }
-    }
-    result
-}
-
 impl<'a> Model<'a> {
-    /// Every function call, with the M9 guard on its array result. Out of
-    /// line, so the evaluator's recursive frame stays as it was.
-    #[inline(never)]
     pub(crate) fn evaluate_function(
-        &mut self,
-        kind: &Function,
-        args: &[Node],
-        cell: CellReferenceIndex,
-    ) -> CalcResult {
-        finite_array_elements(self.evaluate_function_unguarded(kind, args, cell))
-    }
-
-    fn evaluate_function_unguarded(
         &mut self,
         kind: &Function,
         args: &[Node],

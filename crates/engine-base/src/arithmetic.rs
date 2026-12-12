@@ -1,3 +1,4 @@
+use crate::cast::finite_node;
 use crate::number_format::parse_finite_number;
 use crate::{
     calc_result::CalcResult,
@@ -28,16 +29,6 @@ pub(crate) fn bcast_idx(len: usize, i: usize) -> Option<usize> {
 /// `#N/A`, as in Excel. It is an error like any other, so if the element on
 /// the other side is an error too, the one on the left comes first.
 static MISSING: ArrayNode = ArrayNode::Error(Error::NA);
-
-/// M9: an element that overflows (`{1E308}*10`) is #NUM! as it is produced,
-/// like the result of a single cell.
-fn finite_node(x: f64) -> ArrayNode {
-    if x.is_finite() {
-        ArrayNode::Number(x)
-    } else {
-        ArrayNode::Error(Error::NUM)
-    }
-}
 
 /// Unify how we map booleans/strings to f64
 fn to_f64(value: &ArrayNode) -> Result<f64, Error> {

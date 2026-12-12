@@ -1053,9 +1053,9 @@ impl<'a> Model<'a> {
         let rows = match self.get_number(&args[1], cell) {
             Ok(c) => {
                 if c < 0.0 {
-                    c.ceil() as i32
+                    c.ceil().max(-1E7) as i32
                 } else {
-                    c.floor() as i32
+                    c.floor().min(1E7) as i32
                 }
             }
             Err(s) => return s,
@@ -1063,24 +1063,24 @@ impl<'a> Model<'a> {
         let cols = match self.get_number(&args[2], cell) {
             Ok(c) => {
                 if c < 0.0 {
-                    c.ceil() as i32
+                    c.ceil().max(-1E7) as i32
                 } else {
-                    c.floor() as i32
+                    c.floor().min(1E7) as i32
                 }
             }
             Err(s) => return s,
         };
-        let row_start = reference.left.row as i64 + rows as i64;
-        let column_start = reference.left.column as i64 + cols as i64;
-        let width;
-        let height;
+        let mut row_start = reference.left.row + rows;
+        let mut column_start = reference.left.column + cols;
+        let mut width;
+        let mut height;
         if l == 4 {
             height = match self.get_number(&args[3], cell) {
                 Ok(c) => {
                     if c < 1.0 {
-                        (c.ceil() as i32).saturating_sub(1)
+                        c.ceil().max(-1E7) as i32 - 1
                     } else {
-                        (c.floor() as i32).saturating_sub(1)
+                        c.floor().min(1E7) as i32 - 1
                     }
                 }
                 Err(s) => return s,
@@ -1090,9 +1090,9 @@ impl<'a> Model<'a> {
             height = match self.get_number(&args[3], cell) {
                 Ok(c) => {
                     if c < 1.0 {
-                        (c.ceil() as i32).saturating_sub(1)
+                        (c.ceil() - 1.0).max(-1E7) as i32
                     } else {
-                        (c.floor() as i32).saturating_sub(1)
+                        (c.floor() - 1.0).min(1E7) as i32
                     }
                 }
                 Err(s) => return s,
@@ -1100,9 +1100,9 @@ impl<'a> Model<'a> {
             width = match self.get_number(&args[4], cell) {
                 Ok(c) => {
                     if c < 1.0 {
-                        (c.ceil() as i32).saturating_sub(1)
+                        (c.ceil() - 1.0).max(-1E7) as i32
                     } else {
-                        (c.floor() as i32).saturating_sub(1)
+                        (c.floor() - 1.0).min(1E7) as i32
                     }
                 }
                 Err(s) => return s,
@@ -1122,21 +1122,19 @@ impl<'a> Model<'a> {
         // NB: Excel documentation says that negative values of width and height are not valid
         // but in practice they are valid. M9: like Excel, a negative height or width
         // extends up or left from the shifted anchor (`height` is the count minus one).
-        let (row_start, row_end) = if height < -1 {
-            (row_start + height as i64 + 2, row_start)
-        } else {
-            (row_start, row_start + height as i64)
-        };
-        let (column_start, column_end) = if width < -1 {
-            (column_start + width as i64 + 2, column_start)
-        } else {
-            (column_start, column_start + width as i64)
-        };
-        if row_start < 1
-            || row_end > LAST_ROW as i64
-            || column_start < 1
-            || column_end > LAST_COLUMN as i64
-        {
+        // Offsets and sizes are clamped to 1E7, far off the sheet either way.
+        if height < -1 {
+            row_start += height + 2;
+            height = -height - 2;
+        }
+        if width < -1 {
+            column_start += width + 2;
+            width = -width - 2;
+        }
+
+        let column_end = column_start + width;
+        let row_end = row_start + height;
+        if row_start < 1 || row_end > LAST_ROW || column_start < 1 || column_end > LAST_COLUMN {
             return CalcResult::Error {
                 error: Error::REF,
                 origin: cell,
@@ -1145,13 +1143,13 @@ impl<'a> Model<'a> {
         }
         let left = CellReferenceIndex {
             sheet: reference.left.sheet,
-            row: row_start as i32,
-            column: column_start as i32,
+            row: row_start,
+            column: column_start,
         };
         let right = CellReferenceIndex {
             sheet: reference.right.sheet,
-            row: row_end as i32,
-            column: column_end as i32,
+            row: row_end,
+            column: column_end,
         };
         CalcResult::Range { left, right }
     }

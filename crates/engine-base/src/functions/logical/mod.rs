@@ -57,7 +57,7 @@ fn if_arg_at(arg: &IfArg, row: usize, col: usize) -> ArrayNode {
 
 fn calc_result_to_array_node(result: CalcResult) -> ArrayNode {
     match result {
-        CalcResult::Number(n) => ArrayNode::Number(n),
+        CalcResult::Number(n) => crate::cast::finite_node(n),
         CalcResult::Boolean(b) => ArrayNode::Boolean(b),
         CalcResult::String(s) => ArrayNode::String(s),
         CalcResult::Error { error, .. } => ArrayNode::Error(error),
