@@ -20,6 +20,7 @@ require_owner() {
             if [[ $parent == "$bootstrap" && $subject == 'test(m1): lock milestone 1 verification gate' ]]; then
                 owner=gate
             fi ;;
+        README.md|LICENSE|NOTICE) owner=release ;;
         tiers.toml|crates/engine-*|facade/worker/*|STATUS.md) owner=builder ;;
         scripts/*|oracle/*|crates/diff-harness/*|tests/*|.github/*|docs/*|spec/*) owner=gate ;;
         *) owner=unassigned ;;
@@ -36,6 +37,7 @@ for commit in $commits; do
     case "$subject" in
         'test('*|'chore(gate)'*) role=gate ;;
         'feat('*|'fix('*) role=builder ;;
+        'docs(release):'*) role=release ;;
         'chore(sync): '*) role=sync ;;
         *) echo "Unclassified commit: $commit $subject" >&2; exit 1 ;;
     esac
