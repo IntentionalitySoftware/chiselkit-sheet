@@ -110,13 +110,13 @@ Crash ==
 \* The reopen may meet any such snapshot. It counts only if replaying it
 \* reproduces its stored value digest (Usable); otherwise the object falls back
 \* to the full replay of M6.
-Tail(k) == [i \in 1..(Len(rows)-k) |-> Frame(rows[k+i].key,rows[k+i].input)]
+Suffix(k) == [i \in 1..(Len(rows)-k) |-> Frame(rows[k+i].key,rows[k+i].input)]
 Damaged(img) == [i \in 1..Len(img) |-> Frame(img[i].key,1-img[i].input)]
 Restored(k,ok) == IF ok THEN Image(SubSeq(rows,1,k)) ELSE Damaged(Image(SubSeq(rows,1,k)))
 Usable(k,ok) == Restored(k,ok) = Image(SubSeq(rows,1,k))
 Replay ==
   /\ \E k \in 0..Len(rows), ok \in BOOLEAN:
-       \/ Usable(k,ok) /\ live' = Restored(k,ok) \o Tail(k)
+       \/ Usable(k,ok) /\ live' = Restored(k,ok) \o Suffix(k)
        \/ ~Usable(k,ok) /\ live' = Image(rows)
   /\ phase' = "idle" /\ Event(0,Len(rows))
 
