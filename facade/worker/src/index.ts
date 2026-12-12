@@ -304,13 +304,15 @@ export class FacadeObject extends DurableObject<Env> {
       }
     }
     this.persisted = rows.length;
+    let snapshot: boolean;
     try {
-      await this.commit(facade, true, undefined, undefined, migration);
+      snapshot = await this.commit(facade, true, undefined, undefined, migration);
     } catch (error) {
       facade.free();
       throw error;
     }
     this.trace(rows.length ? "Restart" : "LoadAppend", 0, this.persisted);
+    if (snapshot) this.trace("Snapshot", 0, this.persisted);
     this.engine = engine;
     this.facade = facade;
     return facade;
@@ -324,7 +326,7 @@ export class FacadeObject extends DurableObject<Env> {
     const fresh = facade.journalSince(this.persisted);
     const tx = this.persisted + fresh.length;
     if (receipt && fresh.length !== 1) throw new Error("receipt without one new journal row");
-    if (fresh.length === 0 && !always) return;
+    if (fresh.length === 0 && !always) return false;
     if (key !== undefined && !receipt) throw new Error("keyed journal row without receipt");
     if (receipt) this.trace("Apply", receipt.rid, tx);
     const digest = facade.stateDigest();
@@ -365,8 +367,9 @@ export class FacadeObject extends DurableObject<Env> {
     if (receipt) this.trace("JournalAppend", receipt.rid, tx);
     if (parts) {
       this.snapshotTx = tx;
-      this.trace("Snapshot", 0, tx);
+      if (!always) this.trace("Snapshot", 0, tx);
     }
+    return parts !== undefined;
   }
 
   async fetch(request: Request): Promise<Response> {
