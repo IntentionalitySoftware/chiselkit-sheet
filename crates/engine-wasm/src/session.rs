@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use engine_core::{session::Definition, MutationDiff, Workbook};
-use ironcalc::{export::save_xlsx_to_writer, import::load_from_xlsx_bytes};
+use ironcalc::{
+    export::save_xlsx_to_writer_with_calc,
+    import::{load_calc_properties_from_xlsx_bytes, load_from_xlsx_bytes, CalcProperties},
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -25,6 +28,8 @@ pub struct Sessions {
 struct Session {
     book: Workbook,
     base_id: String,
+    /// The calculation settings of the opened file, written back on export.
+    calc: CalcProperties,
 }
 
 fn text<'a>(object: &'a Value, key: &str) -> Result<&'a str> {
@@ -131,9 +136,13 @@ impl Sessions {
                 })
             }
             "export" => {
-                return save_xlsx_to_writer(book.model(), Cursor::new(Vec::new()))
-                    .map(Cursor::into_inner)
-                    .map_err(|_| "ExportFailed")
+                return save_xlsx_to_writer_with_calc(
+                    book.model(),
+                    &session.calc,
+                    Cursor::new(Vec::new()),
+                )
+                .map(Cursor::into_inner)
+                .map_err(|_| "ExportFailed")
             }
             _ => return Err(INVALID),
         };
@@ -162,17 +171,26 @@ impl Sessions {
         if op == "restore" && text(source, "id")? != base_id {
             return Err("BaseMismatch");
         }
-        let book = match kind {
-            "empty" => Workbook::new().map_err(|_| "InvalidEdit")?,
+        let (book, calc) = match kind {
+            "empty" => (
+                Workbook::new().map_err(|_| "InvalidEdit")?,
+                CalcProperties::default(),
+            ),
             "xlsx" => {
                 let file = load_from_xlsx_bytes(xlsx, "workbook", "en", "UTC")
                     .map_err(|e| engine_error(&e.to_string(), "InvalidXlsx"))?;
-                Workbook::from_import(file, clock, seed)
-                    .map_err(|e| engine_error(&e, "InvalidXlsx"))?
+                let calc = load_calc_properties_from_xlsx_bytes(xlsx).map_err(|_| "InvalidXlsx")?;
+                let book = Workbook::from_import(file, clock, seed)
+                    .map_err(|e| engine_error(&e, "InvalidXlsx"))?;
+                (book, calc)
             }
             _ => return Err(INVALID),
         };
-        let mut session = Session { book, base_id };
+        let mut session = Session {
+            book,
+            base_id,
+            calc,
+        };
         if op == "restore" {
             for (i, delta) in request["deltas"]
                 .as_array()

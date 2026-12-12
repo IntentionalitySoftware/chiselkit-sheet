@@ -85,6 +85,7 @@ fn check(source: &Model, names: &[&DefinedName], table: bool, sheet: Option<(u32
         Session {
             book,
             base_id: "id".into(),
+            calc: Default::default(),
         },
     );
     let mut call = |q: Value| -> Value {

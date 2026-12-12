@@ -34,7 +34,7 @@ use ironcalc_base::{
         types::CellReferenceRC,
         utils::number_to_column,
     },
-    types::{ArrayKind, Cell, FormulaValue, Link, SpillValue, Worksheet},
+    types::{ArrayKind, Cell, FormulaValue, Link, SpillValue, Table, Worksheet},
 };
 
 use crate::export::conditional_formatting::get_conditional_formatting_xml;
@@ -155,6 +155,25 @@ fn get_hyperlinks_section(worksheet: &Worksheet) -> String {
     format!("<hyperlinks>{}</hyperlinks>", hyperlinks_str.join(""))
 }
 
+/// The `<tableParts>` of the worksheet. The table relationships follow those of the
+/// external links in the sheet rels part, see [`get_worksheet_xml_rels`].
+fn get_table_parts(worksheet: &Worksheet, tables: &[(u32, &Table)]) -> String {
+    if tables.is_empty() {
+        return "".to_string();
+    }
+    let external_links = get_sorted_links(worksheet)
+        .iter()
+        .filter(|(_, link)| matches!(link, Link::External { .. }))
+        .count();
+    let parts: String = (1..=tables.len())
+        .map(|i| format!("<tablePart r:id=\"rId{}\"/>", external_links + i))
+        .collect();
+    format!(
+        "<tableParts count=\"{}\">{parts}</tableParts>",
+        tables.len()
+    )
+}
+
 fn get_tooltip_attribute(tooltip: &Option<String>) -> String {
     match tooltip {
         Some(tooltip) => format!(" tooltip=\"{}\"", escape_xml(tooltip)),
@@ -163,8 +182,12 @@ fn get_tooltip_attribute(tooltip: &Option<String>) -> String {
 }
 
 /// The rels part of the worksheet (`xl/worksheets/_rels/sheetN.xml.rels`) holding one
-/// relationship per external link, or `None` if the worksheet has no external links.
-pub(crate) fn get_worksheet_xml_rels(worksheet: &Worksheet) -> Option<String> {
+/// relationship per external link and then one per table, or `None` if the worksheet
+/// has neither.
+pub(crate) fn get_worksheet_xml_rels(
+    worksheet: &Worksheet,
+    tables: &[(u32, &Table)],
+) -> Option<String> {
     let mut relationships_str: Vec<String> = vec![];
     let mut rel_id = 0;
     for (_, link) in get_sorted_links(worksheet) {
@@ -175,6 +198,12 @@ pub(crate) fn get_worksheet_xml_rels(worksheet: &Worksheet) -> Option<String> {
                 "<Relationship Id=\"rId{rel_id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{target}\" TargetMode=\"External\"/>"
             ));
         }
+    }
+    for (id, _) in tables {
+        rel_id += 1;
+        relationships_str.push(format!(
+            "<Relationship Id=\"rId{rel_id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/table\" Target=\"../tables/table{id}.xml\"/>"
+        ));
     }
     if relationships_str.is_empty() {
         return None;
@@ -229,6 +258,7 @@ pub(crate) fn get_worksheet_xml(
     dimension: &str,
     is_sheet_selected: bool,
     selected_cell: (i32, i32),
+    tables: &[(u32, &Table)],
 ) -> String {
     let mut sheet_data_str: Vec<String> = vec![];
     let mut cols_str: Vec<String> = vec![];
@@ -791,6 +821,7 @@ pub(crate) fn get_worksheet_xml(
         get_conditional_formatting_xml(&worksheet.conditional_formatting);
 
     let hyperlinks_section = get_hyperlinks_section(worksheet);
+    let table_parts = get_table_parts(worksheet, tables);
 
     // The tab colour is read on import (`load_sheet_color`); without this it
     // was lost on every save. `<sheetPr>` comes first in a worksheet.
@@ -816,6 +847,7 @@ pub(crate) fn get_worksheet_xml(
   {merge_cells_section}\
   {cf_sections}\
   {hyperlinks_section}\
+  {table_parts}\
   {cf_ext_lst}\
 </worksheet>"
     )

@@ -592,3 +592,100 @@ fn theme_tints_keep_every_digit() {
     assert_eq!(a2.font.color, Color::Theme(1, -0.0499893185216834));
     fs::remove_file(temp_file_name).unwrap();
 }
+
+#[test]
+fn tables_keep_their_filter_on_round_trip() {
+    use crate::export::save_xlsx_to_writer;
+    use crate::import::load_from_xlsx_bytes;
+    use ironcalc_base::types::{Row, Table, TableColumn, TableStyleInfo};
+
+    // A table whose autofilter hides row 2: SUBTOTAL(9) and SUBTOTAL(109) skip it
+    let mut model = new_empty_model();
+    for (row, input) in [
+        "Amount",
+        "5",
+        "2",
+        "=SUBTOTAL(9,A2:A3)",
+        "=SUBTOTAL(109,A2:A3)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        model
+            .set_user_input(0, row as i32 + 1, 1, input.to_string())
+            .unwrap();
+    }
+    model.workbook.worksheets[0].rows.push(Row {
+        r: 2,
+        height: 15.0,
+        custom_format: false,
+        custom_height: false,
+        s: 0,
+        hidden: true,
+    });
+    let table = Table {
+        name: "Sales".to_string(),
+        display_name: "Sales".to_string(),
+        sheet_name: "Sheet1".to_string(),
+        reference: "A1:A3".to_string(),
+        totals_row_count: 0,
+        header_row_count: 1,
+        header_row_dxf_id: None,
+        data_dxf_id: None,
+        totals_row_dxf_id: None,
+        columns: vec![TableColumn {
+            id: 1,
+            name: "Amount".to_string(),
+            ..Default::default()
+        }],
+        style_info: TableStyleInfo {
+            name: None,
+            show_first_column: false,
+            show_last_column: false,
+            show_row_stripes: true,
+            show_column_stripes: false,
+        },
+        has_filters: true,
+    };
+    model
+        .workbook
+        .tables
+        .insert("Sales".to_string(), table.clone());
+    model.evaluate();
+    assert_eq!(model.get_formatted_cell_value(0, 4, 1).unwrap(), "2");
+
+    let bytes = save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    let workbook = load_from_xlsx_bytes(&bytes, "model", "en", "UTC").unwrap();
+    assert_eq!(workbook.tables.get("Sales"), Some(&table));
+    let mut model = Model::from_workbook(workbook, "en").unwrap();
+    model.evaluate();
+    assert_eq!(model.get_formatted_cell_value(0, 4, 1).unwrap(), "2");
+    assert_eq!(model.get_formatted_cell_value(0, 5, 1).unwrap(), "2");
+}
+
+#[test]
+fn calc_properties_are_written_back() {
+    use crate::export::{save_xlsx_to_writer, save_xlsx_to_writer_with_calc};
+    use crate::import::{load_calc_properties_from_xlsx_bytes, CalcProperties};
+
+    let model = new_empty_model();
+    let calc = CalcProperties {
+        iterate: Some(true),
+        iterate_count: Some(50),
+        iterate_delta: Some(0.0001),
+    };
+    let bytes = save_xlsx_to_writer_with_calc(&model, &calc, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    assert_eq!(load_calc_properties_from_xlsx_bytes(&bytes).unwrap(), calc);
+
+    let bytes = save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        load_calc_properties_from_xlsx_bytes(&bytes).unwrap(),
+        CalcProperties::default()
+    );
+}

@@ -110,7 +110,7 @@ pub(super) fn get_color_indexed(
     } else if node.has_attribute("auto") {
         Ok(Color::None)
     } else {
-        println!("Unexpected color node {node:?}");
+        eprintln!("Unexpected color node {node:?}");
         Ok(Color::None)
     }
 }
