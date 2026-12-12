@@ -150,6 +150,15 @@ class ExcelCases(unittest.TestCase):
                     result = peer.call("read", handle=h, ref=ref, limit=1, formulas=False)
                     self.assertEqual(result["values"], [[["number", bits]]])
 
+    def test_offset_negative_width(self):
+        for peer in self.hosts():
+            h = peer.call("create", **DEFAULTS)["handle"]
+            apply(peer, h, A1="2", B1="=SUM(OFFSET(A1,0,0,1,1))", C1="=SUM(OFFSET(A1,0,0,1,-1))")
+            for ref in ("B1", "C1"):
+                with self.subTest(host=peer.kind, ref=ref):
+                    result = peer.call("read", handle=h, ref=ref, limit=1, formulas=False)
+                    self.assertEqual(result["values"], [[["number", "4000000000000000"]]])
+
 
 if __name__ == "__main__":
     unittest.main()
