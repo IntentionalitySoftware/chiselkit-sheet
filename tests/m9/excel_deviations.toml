@@ -631,3 +631,47 @@ class = "nan-bits"
 reason = "MODE keys the NaN by its bits, which differ between x86 and ARM, so replay on another CPU changes the value. Excel: the #NUM! argument propagates."
 ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
 source = "hunt-x86-nan fcf6d03"
+
+[[deviation]]
+id = "offset-negative-width-1"
+formula = "=SUM(OFFSET(B1,0,0,1,-1))"
+cells = { B1 = "2" }
+pristine = "TBD"
+excel = ["number", "4000000000000000"]
+class = "excel-function"
+reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
+ruling = "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented"
+source = "hunt-xlsx 451241b (CHIS-85 F5)"
+
+[[deviation]]
+id = "offset-negative-width-2"
+formula = "=SUM(OFFSET(C1,0,0,1,-2))"
+cells = { B1 = "2", C1 = "3" }
+pristine = "TBD"
+excel = ["number", "4014000000000000"]
+class = "excel-function"
+reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
+ruling = "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented"
+source = "hunt-xlsx 451241b (CHIS-85 F5)"
+
+[[deviation]]
+id = "offset-negative-height-2"
+formula = "=SUM(OFFSET(B2,0,0,-2,1))"
+cells = { B1 = "2", B2 = "3" }
+pristine = "TBD"
+excel = ["number", "4014000000000000"]
+class = "excel-function"
+reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
+ruling = "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented"
+source = "hunt-xlsx 451241b (CHIS-85 F5)"
+
+[[deviation]]
+id = "offset-negative-both"
+formula = "=SUM(OFFSET(C2,0,0,-2,-2))"
+cells = { B1 = "1", C1 = "2", B2 = "3", C2 = "4" }
+pristine = "TBD"
+excel = ["number", "4024000000000000"]
+class = "excel-function"
+reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
+ruling = "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented"
+source = "hunt-xlsx 451241b (CHIS-85 F5)"
