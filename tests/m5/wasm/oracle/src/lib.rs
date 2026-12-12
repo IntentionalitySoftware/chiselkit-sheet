@@ -55,6 +55,7 @@ pub fn evaluate(request: &str) -> String {
     let mut model = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
     let mut sheets = vec![(1u32, "Sheet1".to_owned())];
     let mut authored = BTreeSet::new();
+    let mut rule = register::Cancellation::default();
     for batch in req.batches {
         mock_time::set_mock_time(batch.clock_ms);
         for op in batch.ops {
@@ -77,11 +78,12 @@ pub fn evaluate(request: &str) -> String {
                     } else {
                         authored.insert((sheet_id, row, col));
                     }
-                    register::set_oracle_input(&mut model, index as u32, row, col, &input).unwrap();
+                    rule.set_input(&mut model, index as u32, row, col, &input)
+                        .unwrap();
                 }
             }
         }
-        model.evaluate();
+        rule.evaluate(&mut model);
     }
     let mut cells = BTreeMap::new();
     for c in model.get_all_cells() {

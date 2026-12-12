@@ -1,6 +1,6 @@
 //! M9 register driver: one blank pristine IronCalc book, Sheet1 inputs, every populated cell back.
 //! `"cut": false` measures pristine; `"cut": true` applies the register's oracle-side cut and the
-//! cancellation rule (register::set_oracle_input). An optional `"rule"` overrides the rule alone.
+//! cancellation rule (register::Cancellation). An optional `"rule"` overrides the rule alone.
 
 use ironcalc_base::{cell::CellValue, mock_time, types::CellType, Model};
 use serde_json::{json, Map, Value};
@@ -33,7 +33,9 @@ fn value(model: &Model, row: i32, col: i32) -> Value {
         model.get_cell_value_by_index(0, row, col).unwrap(),
     ) {
         (CellType::Number, CellValue::None) => json!(["blank"]),
-        (CellType::Number, CellValue::Number(n)) => json!(["number", format!("{:016x}", n.to_bits())]),
+        (CellType::Number, CellValue::Number(n)) => {
+            json!(["number", format!("{:016x}", n.to_bits())])
+        }
         (CellType::Text, CellValue::String(s)) => json!(["text", s]),
         (CellType::LogicalValue, CellValue::Boolean(b)) => json!(["boolean", b]),
         (CellType::ErrorValue, CellValue::String(s)) => json!(["error", s]),
@@ -48,13 +50,16 @@ pub fn evaluate(request: &str) -> String {
     mock_time::set_mock_time(0);
     let mut model = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
     let mut authored = BTreeSet::new();
+    let mut cancellation = register::Cancellation::new(rule);
     for edit in req["cells"].as_array().unwrap() {
         let (row, col) = address(edit[0].as_str().unwrap());
         let input = edit[1].as_str().unwrap();
         authored.insert((row, col));
-        register::set_oracle_input_with(&mut model, 0, row, col, input, cut, rule).unwrap();
+        cancellation
+            .set_input_with(&mut model, 0, row, col, input, cut)
+            .unwrap();
     }
-    model.evaluate();
+    cancellation.evaluate(&mut model);
     let mut cells = Map::new();
     for c in model.get_all_cells() {
         if c.index != 0 {

@@ -9,6 +9,11 @@ pub fn reset(seed: u64) {
     STREAM.set(seed);
 }
 
+/// Where the stream is: `reset(state())` rewinds to it.
+pub fn state() -> u64 {
+    STREAM.get()
+}
+
 pub fn random() -> f64 {
     let mut x = STREAM.get().wrapping_add(0x9e3779b97f4a7c15);
     STREAM.set(x);

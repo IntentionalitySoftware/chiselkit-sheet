@@ -91,46 +91,163 @@ pub fn oracle_input(input: &str) -> Option<&'static str> {
         .map(|d| d.oracle_input.as_str())
 }
 
-/// Writes a user input into a cell of a pristine oracle: the register's Excel literal for a listed
-/// formula, else the cancellation rewrite (docs/contracts/m9.md §8), else the input itself.
-pub fn set_oracle_input(
-    model: &mut ironcalc_base::Model,
-    sheet: u32,
-    row: i32,
-    column: i32,
-    input: &str,
-) -> Result<(), String> {
-    set_oracle_input_with(model, sheet, row, column, input, true, true)
+/// The register cut and the cancellation rule (docs/contracts/m9.md §8) for one pristine oracle book.
+///
+/// Every input goes through `set_input`: a listed formula is written as its Excel literal, anything
+/// else as typed. `evaluate` then models the rule without disturbing pristine where it does not
+/// fire. Pristine's recursion depth, stack-bounded unwinding, cycle (#CIRC!) membership, dynamic
+/// anchors and sequential RAND stream all depend on the exact formulas, so the oracle book keeps
+/// the typed formula in every cell except the ones where the rule fires: a probe copy with *every*
+/// final `+`/`-` rewritten is evaluated first, the cells it makes exactly +0 (and pristine does not)
+/// are rewritten in the oracle book, and the oracle book is evaluated again. The rewrite computes
+/// the rule from the operands in place, so a cell rewritten needlessly keeps its value.
+pub struct Cancellation {
+    rule: bool,
+    /// Cells (sheet id, row, column) whose typed input has a final binary `+` or `-`.
+    sums: std::collections::BTreeMap<(u32, i32, i32), String>,
+    /// The ones the oracle book holds rewritten.
+    snapped: std::collections::BTreeSet<(u32, i32, i32)>,
 }
 
-/// `set_oracle_input` with the register cut (`cut`) and the cancellation rule (`rule`) selectable.
-///
-/// The rewrite keeps the cell's dynamic-array class, which decides pristine's evaluation order
-/// (dynamic anchors first, restarts) and so the sequential RAND stream: the input is written first,
-/// and a formula pristine stores as a scalar formula is rewritten as `=@LET(..)` (statically
-/// scalar), a dynamic-array one as `=LET(..)` (statically unknown).
-pub fn set_oracle_input_with(
-    model: &mut ironcalc_base::Model,
-    sheet: u32,
-    row: i32,
-    column: i32,
-    input: &str,
-    cut: bool,
-    rule: bool,
-) -> Result<(), String> {
-    use ironcalc_base::types::{ArrayKind, Cell};
-    if let Some(literal) = oracle_input(input).filter(|_| cut) {
-        return model.set_user_input(sheet, row, column, literal.to_owned());
+impl Default for Cancellation {
+    fn default() -> Self {
+        Self::new(true)
     }
-    model.set_user_input(sheet, row, column, input.to_owned())?;
-    let Some(rewrite) = cancellation_rewrite(input).filter(|_| rule) else {
-        return Ok(());
-    };
+}
+
+impl Cancellation {
+    /// `rule: false` keeps the register cut and drops the cancellation rule (raw controls).
+    pub fn new(rule: bool) -> Self {
+        Self {
+            rule,
+            sums: Default::default(),
+            snapped: Default::default(),
+        }
+    }
+
+    pub fn set_input(
+        &mut self,
+        model: &mut ironcalc_base::Model,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        input: &str,
+    ) -> Result<(), String> {
+        self.set_input_with(model, sheet, row, column, input, true)
+    }
+
+    /// `set_input`, with the register cut selectable.
+    pub fn set_input_with(
+        &mut self,
+        model: &mut ironcalc_base::Model,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        input: &str,
+        cut: bool,
+    ) -> Result<(), String> {
+        let literal = oracle_input(input).filter(|_| cut);
+        model.set_user_input(sheet, row, column, literal.unwrap_or(input).to_owned())?;
+        let key = (model.workbook.worksheet(sheet)?.sheet_id, row, column);
+        self.snapped.remove(&key);
+        if self.rule && literal.is_none() && cancellation_rewrite(input).is_some() {
+            self.sums.insert(key, input.to_owned());
+        } else {
+            self.sums.remove(&key);
+        }
+        Ok(())
+    }
+
+    pub fn evaluate(&mut self, model: &mut ironcalc_base::Model) {
+        self.evaluate_with(model, || 0, |_| {});
+    }
+
+    /// `evaluate` for a book with a sequential RAND stream (the M2 seeded oracle): `state` reads
+    /// where the stream is and `rewind` puts it back, so the probe and a second evaluation of the
+    /// book draw what the book's single evaluation would have drawn.
+    pub fn evaluate_with(
+        &mut self,
+        model: &mut ironcalc_base::Model,
+        state: impl Fn() -> u64,
+        rewind: impl Fn(u64),
+    ) {
+        let start = state();
+        model.evaluate();
+        if self.sums.is_empty() {
+            return;
+        }
+        let mut probe = ironcalc_base::Model::from_workbook(model.workbook.clone(), "en")
+            .expect("cancellation probe: the oracle book does not reload");
+        for (key, input) in &self.sums {
+            if !self.snapped.contains(key) {
+                rewrite_cell(&mut probe, *key, input);
+            }
+        }
+        rewind(start);
+        probe.evaluate();
+        let zero = |m: &ironcalc_base::Model, (id, row, column): (u32, i32, i32)| {
+            let sheet = index(m, id);
+            matches!(
+                m.get_cell_value_by_index(sheet, row, column),
+                Ok(ironcalc_base::cell::CellValue::Number(x)) if x.to_bits() == 0
+            )
+        };
+        let want: std::collections::BTreeSet<_> = self
+            .sums
+            .keys()
+            .copied()
+            .filter(|&k| zero(&probe, k) && (self.snapped.contains(&k) || !zero(model, k)))
+            .collect();
+        if want == self.snapped {
+            return;
+        }
+        for key in self.snapped.difference(&want) {
+            let (id, row, column) = *key;
+            let sheet = index(model, id);
+            model
+                .set_user_input(sheet, row, column, self.sums[key].clone())
+                .expect("cancellation: restore a typed input");
+        }
+        for key in want.difference(&self.snapped) {
+            rewrite_cell(model, *key, &self.sums[key]);
+        }
+        self.snapped = want;
+        rewind(start);
+        model.evaluate();
+    }
+
+    /// Cells the oracle book holds rewritten after the last `evaluate` (sheet id, row, column).
+    pub fn snapped(&self) -> impl Iterator<Item = (u32, i32, i32)> + '_ {
+        self.snapped.iter().copied()
+    }
+}
+
+fn index(model: &ironcalc_base::Model, sheet_id: u32) -> u32 {
+    model
+        .workbook
+        .worksheets
+        .iter()
+        .position(|w| w.sheet_id == sheet_id)
+        .expect("cancellation: unknown sheet") as u32
+}
+
+/// Replaces the typed formula in a cell with its cancellation rewrite, keeping the cell's
+/// dynamic-array class: `=@LET(..)` (statically scalar) where pristine stores the typed formula
+/// as a scalar formula, `=LET(..)` (statically unknown) where it stores a dynamic-array formula.
+pub fn rewrite_cell(
+    model: &mut ironcalc_base::Model,
+    (id, row, column): (u32, i32, i32),
+    input: &str,
+) {
+    use ironcalc_base::types::{ArrayKind, Cell};
+    let sheet = index(model, id);
+    let rewrite = cancellation_rewrite(input).expect("cancellation: not a final sum");
     let dynamic = matches!(
         model
             .workbook
-            .worksheet(sheet)?
-            .cell(row, column)
+            .worksheet(sheet)
+            .ok()
+            .and_then(|w| w.cell(row, column))
             .as_deref(),
         Some(Cell::ArrayFormula {
             kind: ArrayKind::Dynamic,
@@ -142,7 +259,9 @@ pub fn set_oracle_input_with(
     } else {
         format!("=@{}", &rewrite[1..])
     };
-    model.set_user_input(sheet, row, column, rewrite)
+    model
+        .set_user_input(sheet, row, column, rewrite)
+        .expect("cancellation: write the rewrite");
 }
 
 /// Names the rewrite binds; a formula that mentions the prefix is left alone.

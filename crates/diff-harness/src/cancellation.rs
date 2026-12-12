@@ -1,6 +1,6 @@
 //! Unit tests of the oracle-side cancellation rule (register::final_sum, register::cancellation_rewrite).
 
-use crate::register::{cancellation_rewrite, final_sum, set_oracle_input_with};
+use crate::register::{cancellation_rewrite, final_sum, rewrite_cell, Cancellation};
 use ironcalc_base::types::{ArrayKind, Cell};
 use ironcalc_base::{cell::CellValue, types::CellType, Model};
 use std::collections::BTreeMap;
@@ -44,6 +44,15 @@ fn value(model: &Model, sheet: u32, row: i32, col: i32) -> String {
 
 /// Pristine IronCalc on the context plus `edits` (Sheet1, row, col, input): every populated cell.
 fn book(edits: &[(i32, i32, String)], rewrite: bool) -> Values {
+    evaluated(edits, rewrite, false)
+}
+
+/// Every final sum rewritten, whether or not the rule fires (what the probe copy evaluates).
+fn forced(edits: &[(i32, i32, String)]) -> Values {
+    evaluated(edits, false, true)
+}
+
+fn evaluated(edits: &[(i32, i32, String)], rewrite: bool, force: bool) -> Values {
     let mut model = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
     model.add_sheet(SHEET2).unwrap();
     let mut inputs: Vec<(u32, i32, i32, String)> = CONTEXT
@@ -51,10 +60,20 @@ fn book(edits: &[(i32, i32, String)], rewrite: bool) -> Values {
         .map(|&(s, r, c, t)| (s, r, c, t.to_owned()))
         .collect();
     inputs.extend(edits.iter().map(|(r, c, t)| (0, *r, *c, t.clone())));
-    for (sheet, row, col, input) in inputs {
-        set_oracle_input_with(&mut model, sheet, row, col, &input, false, rewrite).unwrap();
+    let mut rule = Cancellation::new(rewrite);
+    for (sheet, row, col, input) in &inputs {
+        rule.set_input_with(&mut model, *sheet, *row, *col, input, false)
+            .unwrap();
     }
-    model.evaluate();
+    if force {
+        for (sheet, row, col, input) in &inputs {
+            if cancellation_rewrite(input).is_some() {
+                let id = model.workbook.worksheets[*sheet as usize].sheet_id;
+                rewrite_cell(&mut model, (id, *row, *col), input);
+            }
+        }
+    }
+    rule.evaluate(&mut model);
     model
         .get_all_cells()
         .iter()
@@ -376,8 +395,10 @@ fn rewrite_is_pristine_wherever_the_rule_cannot_fire() {
         };
         let raw = book(&[(1, 1, formula.clone())], false);
         let rewritten = book(&[(1, 1, formula.clone())], true);
+        let all = forced(&[(1, 1, formula.clone())]);
         let Some((l, op, r)) = final_sum(&formula[1..]) else {
             assert_eq!(rewritten, raw, "{formula} is not rewritten");
+            assert_eq!(all, raw, "{formula} is not rewritten");
             untouched += 1;
             continue;
         };
@@ -405,6 +426,7 @@ fn rewrite_is_pristine_wherever_the_rule_cannot_fire() {
         if fire {
             fired += usize::from(raw[&(0, 1, 1)] != ZERO);
             assert_eq!(rewritten[&(0, 1, 1)], ZERO, "{formula} fires");
+            assert_eq!(all, rewritten, "{formula} fires");
             let classes = |v: &Values| {
                 v.keys()
                     .filter(|k| k.0 == DYNAMIC)
@@ -419,6 +441,7 @@ fn rewrite_is_pristine_wherever_the_rule_cannot_fire() {
         } else {
             identity += 1;
             assert_eq!(rewritten, raw, "{formula} does not fire");
+            assert_eq!(all, raw, "{formula}: the forced rewrite changes pristine");
         }
     }
     println!("cancellation corpus: {identity} rewritten and pristine, {fired} cancelled, {untouched} not rewritten");
@@ -440,6 +463,7 @@ fn rewrite_keeps_pristine_stack_behaviour_on_chains_and_the_m2_stack_controls() 
         .chain([(141, 1, "3.125".to_owned())])
         .collect();
     assert_eq!(book(&chain, true), book(&chain, false));
+    assert_eq!(forced(&chain), book(&chain, false));
     let three = [
         (1, 1, format!("={}A2+A3", "-".repeat(142))),
         (2, 1, "=A1".to_owned()),
@@ -455,4 +479,43 @@ fn rewrite_keeps_pristine_stack_behaviour_on_chains_and_the_m2_stack_controls() 
         (57, 1, "=ISERROR(A55)".into()),
     ]);
     assert_eq!(book(&abs, true), book(&abs, false));
+}
+
+#[test]
+fn rule_snaps_a_chain_of_cancellations_and_keeps_other_formulas_as_typed() {
+    let chain = [
+        (1, 1, "=0.5-0.4-0.1".to_owned()),
+        (2, 1, "=A1*1E17+0.1+0.2-0.3".to_owned()),
+        (3, 1, "=A2*1E17+1".to_owned()),
+        (4, 1, "=A1+B3".to_owned()),
+    ];
+    let raw = book(&chain, false);
+    let rule = book(&chain, true);
+    assert_ne!(raw[&(0, 2, 1)], ZERO);
+    assert_eq!(rule[&(0, 1, 1)], ZERO);
+    assert_eq!(rule[&(0, 2, 1)], ZERO);
+    assert_eq!(rule[&(0, 3, 1)], "number 3ff0000000000000");
+    assert_eq!(rule[&(0, 4, 1)], raw[&(0, 3, 2)]);
+    let mut model = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
+    let mut cancellation = Cancellation::default();
+    for (row, col, input) in &chain {
+        cancellation
+            .set_input_with(&mut model, 0, *row, *col, input, false)
+            .unwrap();
+    }
+    cancellation.evaluate(&mut model);
+    assert_eq!(
+        cancellation.snapped().collect::<Vec<_>>(),
+        [(1, 1, 1), (1, 2, 1), (1, 4, 1)],
+        "A4 (=A1+B3 with B3 blank) is +0 only once A1 is snapped"
+    );
+    assert_eq!(
+        model.get_cell_formula(0, 3, 1).unwrap().as_deref(),
+        Some("=A2*1e17+1")
+    );
+    cancellation
+        .set_input_with(&mut model, 0, 1, 1, "=0.5-0.4", false)
+        .unwrap();
+    cancellation.evaluate(&mut model);
+    assert_eq!(cancellation.snapped().count(), 0);
 }

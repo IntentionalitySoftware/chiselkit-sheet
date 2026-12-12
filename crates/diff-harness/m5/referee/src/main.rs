@@ -23,6 +23,7 @@ fn oracle(q: Value) -> Value {
         }
     }
     let mut ids = vec![1_u32];
+    let mut rule = register::Cancellation::default();
     for b in q["batches"].as_array().unwrap() {
         mock_time::set_mock_time(b["clock_ms"].as_i64().unwrap());
         for op in b["ops"].as_array().unwrap() {
@@ -34,7 +35,7 @@ fn oracle(q: Value) -> Value {
             } else {
                 let i = ids.iter().position(|p| *p == id).unwrap() as u32;
                 let input = op["input"].as_str().unwrap();
-                register::set_oracle_input(
+                rule.set_input(
                     &mut m,
                     i,
                     op["row"].as_i64().unwrap() as i32,
@@ -44,7 +45,7 @@ fn oracle(q: Value) -> Value {
                 .unwrap();
             }
         }
-        m.evaluate();
+        rule.evaluate(&mut m);
     }
     let mut addrs = m
         .get_all_cells()

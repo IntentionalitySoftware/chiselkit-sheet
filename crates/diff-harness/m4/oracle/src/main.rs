@@ -77,6 +77,7 @@ fn run(scenario: Scenario, mut out: impl Write) {
     }
 
     let mut raw = BTreeMap::new();
+    let mut rule = register::Cancellation::default();
     let mut previous = BTreeMap::<Addr, Typed>::new();
     let mut line = Vec::new();
     for (step, edits) in std::iter::once(scenario.cells)
@@ -89,14 +90,15 @@ fn run(scenario: Scenario, mut out: impl Write) {
             if step != 0 {
                 direct.insert(addr);
             }
-            register::set_oracle_input(&mut book, indexes[&id], row, col, &input).unwrap();
+            rule.set_input(&mut book, indexes[&id], row, col, &input)
+                .unwrap();
             if input.is_empty() {
                 raw.remove(&addr);
             } else {
                 raw.insert(addr, input);
             }
         }
-        book.evaluate();
+        rule.evaluate(&mut book);
         let mut addresses = book
             .get_all_cells()
             .into_iter()

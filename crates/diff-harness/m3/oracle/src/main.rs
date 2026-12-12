@@ -42,6 +42,7 @@ fn main() {
             .unwrap();
     }
     let mut raw = BTreeMap::new();
+    let mut rule = register::Cancellation::default();
     for step in scenario.steps {
         if !step.rejected_after.is_empty() {
             assert!(
@@ -54,14 +55,15 @@ fn main() {
             );
         }
         for (id, row, col, input) in step.cells {
-            register::set_oracle_input(&mut book, indexes[&id], row, col, &input).unwrap();
+            rule.set_input(&mut book, indexes[&id], row, col, &input)
+                .unwrap();
             if input.is_empty() {
                 raw.remove(&(id, row, col));
             } else {
                 raw.insert((id, row, col), input);
             }
         }
-        book.evaluate();
+        rule.evaluate(&mut book);
         let mut addrs: BTreeSet<_> = raw.keys().copied().collect();
         addrs.extend(
             book.get_all_cells()
