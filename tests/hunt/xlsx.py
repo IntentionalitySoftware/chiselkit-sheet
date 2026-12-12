@@ -4,7 +4,9 @@ import os
 import sys
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/m8"))
@@ -18,11 +20,61 @@ def apply(peer, handle, **inputs):
     return peer.call("apply", handle=handle, edits=edits, **DEFAULTS)
 
 
+def filtered_table(peer):
+    h = peer.call("create", **DEFAULTS)["handle"]
+    apply(peer, h, A1="Amount", A2="5", A3="2", A4="=SUBTOTAL(9,A2:A3)", A5="=SUBTOTAL(109,A2:A3)")
+    data = peer.call("export", handle=h)
+    out = BytesIO()
+    with ZipFile(BytesIO(data)) as source, ZipFile(out, "w") as target:
+        for part in source.namelist():
+            entry = source.read(part)
+            if part == "xl/worksheets/sheet1.xml":
+                entry = entry.replace(b'<row r="2"', b'<row r="2" hidden="1"').replace(
+                    b"</worksheet>",
+                    b'<tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>',
+                )
+            if part == "[Content_Types].xml":
+                entry = entry.replace(
+                    b"</Types>",
+                    b'<Override PartName="/xl/tables/table1.xml" ContentType="application/'
+                    b'vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>',
+                )
+            target.writestr(part, entry)
+        target.writestr(
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Target="../tables/table1.xml" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"/>'
+            "</Relationships>",
+        )
+        target.writestr(
+            "xl/tables/table1.xml",
+            '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'id="1" name="Sales" displayName="Sales" ref="A1:A3" totalsRowShown="0">'
+            '<autoFilter ref="A1:A3"><filterColumn colId="0"><filters><filter val="2"/>'
+            '</filters></filterColumn></autoFilter><tableColumns count="1">'
+            '<tableColumn id="1" name="Amount"/></tableColumns></table>',
+        )
+    return out.getvalue()
+
+
 class ExcelCases(unittest.TestCase):
     def hosts(self):
         for kind in ("native", "node"):
             with tempfile.TemporaryDirectory() as tmp, Peer(kind, Path(tmp) / kind, MODULE) as peer:
                 yield peer
+
+    def test_filtered_subtotal(self):
+        for peer in self.hosts():
+            h = peer.call("open", file=filtered_table(peer), **DEFAULTS)["handle"]
+            data = peer.call("export", handle=h)
+            new = peer.call("open", file=data, **DEFAULTS)["handle"]
+            for ref in ("A5", "A4"):
+                with self.subTest(host=peer.kind, ref=ref):
+                    before = peer.call("read", handle=h, ref=ref, limit=1, formulas=True)
+                    self.assertEqual(before["values"], [[["number", "4000000000000000"]]])
+                    after = peer.call("read", handle=new, ref=ref, limit=1, formulas=True)
+                    self.assertEqual(after, before)
 
     def test_intersection_survives_export(self):
         for peer in self.hosts():
