@@ -9,6 +9,7 @@ It is generated from the TOML and nothing else, so the two cannot drift silently
 
 import json
 import math
+import platform
 import re
 import struct
 import sys
@@ -28,6 +29,15 @@ REQUIRED = {"id", "formula", "pristine", "excel", "class", "reason", "ruling", "
 OPTIONAL = {"cells", "excel_also", "pristine_native", "pristine_wasm"}
 ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 REF = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
+# A pristine value that depends on the CPU (NaN bits) is recorded per host architecture.
+ARCHS = ("x86_64", "aarch64")
+
+
+def host_arch():
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    require(arch in ARCHS, f"no recorded pristine for host architecture {machine!r}")
+    return arch
 
 
 class RegisterError(ValueError):
@@ -138,8 +148,16 @@ def validate(doc, allow_tbd=False):
         require(len(split) in (0, 2), f"{where}: pristine_native and pristine_wasm go together")
         if split:
             require(e["pristine"] == "split", f"{where}: with per-target values pristine must be \"split\"")
-            observed = [e["pristine_native"], e["pristine_wasm"]]
-            require(observed[0] != observed[1], f"{where}: split pristine values are equal")
+            per_arch = {}
+            for key in split:
+                v = e[key]
+                if isinstance(v, dict):
+                    require(set(v) == set(ARCHS), f"{where}: {key} per architecture needs exactly {ARCHS}")
+                    require(v[ARCHS[0]] != v[ARCHS[1]], f"{where}: {key} is equal on every architecture")
+                per_arch[key] = v if isinstance(v, dict) else dict.fromkeys(ARCHS, v)
+            require(any(per_arch["pristine_native"][a] != per_arch["pristine_wasm"][a] for a in ARCHS),
+                    f"{where}: split pristine values are equal")
+            observed = [per_arch[k][a] for a in ARCHS for k in ("pristine_native", "pristine_wasm")]
         else:
             observed = [e["pristine"]]
         if observed == ["TBD"] and allow_tbd:
@@ -151,9 +169,10 @@ def validate(doc, allow_tbd=False):
     return entries
 
 
-def pristine_for(e, target):
-    """Recorded pristine outcome on 'native' or 'wasm'."""
-    return e.get(f"pristine_{target}", e["pristine"])
+def pristine_for(e, target, arch=None):
+    """Recorded pristine outcome on 'native' or 'wasm', on this host's architecture by default."""
+    v = e.get(f"pristine_{target}", e["pristine"])
+    return v[arch or host_arch()] if isinstance(v, dict) else v
 
 
 def load(path=TOML, allow_tbd=False):
@@ -209,6 +228,15 @@ def selftest(doc):
         "TBD pristine": first(pristine="TBD"), "pristine meets Excel": first(pristine=e0["excel"]),
         "untrimmed formula": first(formula=" " + e0["formula"]), "unknown top-level key": extra,
         "context in A1": first(cells={"A1": "1"}),
+        "per-architecture pristine missing aarch64": first(
+            pristine="split", pristine_native=["error", "#NUM!"],
+            pristine_wasm={"x86_64": ["number", "4008000000000000"]}),
+        "per-architecture pristine equal on both": first(
+            pristine="split", pristine_native=["error", "#NUM!"],
+            pristine_wasm={"x86_64": ["number", "4008000000000000"], "aarch64": ["number", "4008000000000000"]}),
+        "per-architecture pristine meets Excel everywhere": first(
+            pristine="split", pristine_native=e0["excel"], excel_also=[["text", "M9"]],
+            pristine_wasm={"x86_64": e0["excel"], "aarch64": ["text", "M9"]}),
     }
     for name, bad in cases.items():
         try:

@@ -192,8 +192,10 @@ def controls(entries, table):
             failures.append(message)
 
     # (a) listed but not implemented: pristine itself as the candidate fails every entry (on
-    # each target where its recorded pristine differs from Excel, which is at least one).
-    flagged = set()
+    # each target where its recorded pristine differs from Excel). Every entry deviates on at
+    # least one target of at least one architecture (register.validate); an entry whose
+    # pristine is CPU-dependent may already meet Excel on every target of this host.
+    flagged, deviating = set(), set()
     for t in TARGETS:
         for e in entries:
             deviates = register.pristine_for(e, t) not in [e["excel"], *e.get("excel_also", [])]
@@ -201,8 +203,13 @@ def controls(entries, table):
             expect(caught == deviates, f"(a) pristine {t} as candidate: {e['id']} flagged={caught}")
             if caught:
                 flagged.add(e["id"])
-    expect(flagged == {e["id"] for e in entries},
-           f"(a) never reported as not implemented: {sorted({e['id'] for e in entries} - flagged)}")
+            if deviates:
+                deviating.add(e["id"])
+    per_arch = {e["id"] for e in entries
+                if any(isinstance(e.get(f"pristine_{t}"), dict) for t in TARGETS)}
+    expect(flagged == deviating and {e["id"] for e in entries} - deviating <= per_arch,
+           f"(a) never reported as not implemented: {sorted(deviating - flagged)}; "
+           f"meets Excel on this host: {sorted({e['id'] for e in entries} - deviating)}")
     # (c) a candidate meeting Excel passes; one value outside excel/excel_also fails.
     for e in entries:
         ref = reference(table, e)

@@ -1061,11 +1061,17 @@
     "error",
     "#NUM!"
    ],
-   "pristine_wasm": [
-    "number",
-    "4008000000000000"
-   ],
-   "reason": "MODE keys the NaN by its bits, which differ between x86 and ARM, so replay on another CPU changes the value. Excel: the #NUM! argument propagates.",
+   "pristine_wasm": {
+    "aarch64": [
+     "error",
+     "#NUM!"
+    ],
+    "x86_64": [
+     "number",
+     "4008000000000000"
+    ]
+   },
+   "reason": "MODE keys the NaN by its bits, which differ between x86 and ARM, so replay on another CPU changes the value: on x86_64 the NaN that ACOS makes in WASM has its sign bit set and ABS clears it, so MODE sees two values and answers 3; on aarch64 every NaN is the positive default NaN and pristine already answers #NUM! (measured on CI run 49019468529). Excel: the #NUM! argument propagates.",
    "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
    "source": "hunt-x86-nan fcf6d03"
   },
