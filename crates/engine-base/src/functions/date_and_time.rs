@@ -1829,6 +1829,29 @@ impl<'a> Model<'a> {
     ) -> Result<i64, CalcResult> {
         let system = self.date_system();
         let mut serial = start;
+        // M9: whole weeks at a time while more than a week of workdays is
+        // left, so a count like -1E9 takes no longer than a short one. Each
+        // week holds `workdays` working days, less the holidays on them.
+        let workdays = weekend.iter().filter(|&&off| !off).count() as i64;
+        let sign = days.signum() as i64;
+        while workdays > 0 && (days as i64).abs() > workdays {
+            let weeks = ((days as i64).abs() - 1) / workdays;
+            let target = serial + sign * 7 * weeks;
+            self.validate_serial(target, cell)?;
+            let (low, high) = if sign > 0 {
+                (serial + 1, target)
+            } else {
+                (target, serial - 1)
+            };
+            let skipped = holidays
+                .iter()
+                .filter(|&&h| {
+                    (low..=high).contains(&h) && !Self::is_weekend(weekday_of(h, system), weekend)
+                })
+                .count() as i64;
+            serial = target;
+            days -= (sign * (weeks * workdays - skipped)) as i32;
+        }
         while days != 0 {
             serial += days.signum() as i64;
             self.validate_serial(serial, cell)?;
