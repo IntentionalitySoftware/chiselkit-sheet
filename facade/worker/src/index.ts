@@ -23,10 +23,18 @@
 // live only inside the Rust-encoded RowDelta TEXT of each journal row, which
 // JavaScript stores and reads back without parsing; seq is only the row's
 // ordinal.
+//
+// Instances: every object in the isolate shares one WebAssembly instance. An
+// exception out of any call into it (a trap, or a stack overflow) leaves the
+// Rust state undefined, so the instance is lost: no later call reaches it, a
+// freed handle of it is just dropped, and the next object to open makes one
+// new instance. Every object holding a handle of the lost instance replays its
+// own journal on its next request; the failed request commits nothing.
 
 import { DurableObject } from "cloudflare:workers";
 import wasmModule from "./facade.wasm";
-import { Facade, initSync } from "../build/pkg/engine_facade_wasm.js";
+import { bindings } from "../build/pkg/bindings.js";
+import type { Facade, InitOutput } from "../build/pkg/engine_facade_wasm.js";
 
 type Receipt = { rid: number; result: string };
 
@@ -42,12 +50,52 @@ const PROTOCOL = "2025-06-18";
 /** engine_facade_mcp::MAX_MESSAGE: one more byte is enough for WASM to refuse the message. */
 const MAX_MESSAGE = 1 << 20;
 
-let wasmReady = false;
-function ensureWasm() {
-  if (!wasmReady) {
-    initSync({ module: wasmModule });
-    wasmReady = true;
+/** One WebAssembly instance with its own wasm-bindgen glue. */
+class Engine {
+  /** What was thrown out of the instance, once it is lost. */
+  private cause?: { error: unknown };
+  readonly Facade: typeof Facade;
+
+  constructor() {
+    const glue = bindings((exports) => this.guard(exports));
+    glue.initSync({ module: wasmModule });
+    this.Facade = glue.Facade;
   }
+
+  /** The exports, cut off from the instance once any call has thrown out of it. */
+  private guard(exports: InitOutput): InitOutput {
+    const guarded: Record<string, unknown> = {};
+    for (const [name, value] of Object.entries(exports)) {
+      if (typeof value !== "function") {
+        guarded[name] = value;
+        continue;
+      }
+      guarded[name] = (...args: unknown[]) => {
+        if (this.cause) {
+          // A handle of a lost instance (an explicit free or its finalizer) has nothing left to free.
+          if (name === "__wbg_facade_free") return;
+          throw this.cause.error;
+        }
+        try {
+          return value(...args);
+        } catch (error) {
+          this.cause = { error };
+          throw error;
+        }
+      };
+    }
+    return guarded as unknown as InitOutput;
+  }
+
+  get lost(): boolean {
+    return this.cause !== undefined;
+  }
+}
+
+let engine: Engine | undefined;
+function liveEngine(): Engine {
+  if (!engine || engine.lost) engine = new Engine();
+  return engine;
 }
 
 /** HOST's raw text for Rust to parse; anything but a `text` binding fails closed. */
@@ -91,6 +139,7 @@ async function body(request: Request): Promise<Uint8Array> {
 
 export class FacadeObject extends DurableObject<Env> {
   private facade?: Facade;
+  private engine?: Engine;
   private persisted = 0;
   private readonly sql: SqlStorage;
   private readonly tracing = { enabled: false };
@@ -107,8 +156,9 @@ export class FacadeObject extends DurableObject<Env> {
   }
 
   private async open(): Promise<Facade> {
-    if (this.facade) return this.facade;
-    ensureWasm();
+    if (this.facade && !this.engine?.lost) return this.facade;
+    this.facade = undefined;
+    const engine = liveEngine();
     const rows = this.sql.exec<{ seq: number; delta: string }>("SELECT seq, delta FROM journal ORDER BY seq").toArray();
     rows.forEach((row, i) => {
       if (row.seq !== i + 1) throw new Error("journal sequence is not contiguous from 1");
@@ -116,10 +166,10 @@ export class FacadeObject extends DurableObject<Env> {
     const host = hostText(this.env.HOST);
     let facade: Facade;
     if (rows.length === 0) {
-      facade = new Facade(this.env.BUNDLE, host, Date.now(), entropy(), this.tracing);
+      facade = new engine.Facade(this.env.BUNDLE, host, Date.now(), entropy(), this.tracing);
       this.trace("LoadApply", 0, 1);
     } else {
-      facade = Facade.restore(this.env.BUNDLE, "[" + rows.map((row) => row.delta).join(",") + "]", host, this.tracing);
+      facade = engine.Facade.restore(this.env.BUNDLE, "[" + rows.map((row) => row.delta).join(",") + "]", host, this.tracing);
     }
     this.persisted = rows.length;
     try {
@@ -129,6 +179,7 @@ export class FacadeObject extends DurableObject<Env> {
       throw error;
     }
     this.trace(rows.length ? "Restart" : "LoadAppend", 0, this.persisted);
+    this.engine = engine;
     this.facade = facade;
     return facade;
   }

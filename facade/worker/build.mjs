@@ -1,10 +1,16 @@
 // npm run build: the Rust facade core to dist/facade.wasm and the bundled
 // Worker to dist/worker.mjs, which imports "./facade.wasm".
 //
+// wasm-bindgen's glue keeps one instance in module state for the life of the
+// isolate. The Worker must replace an instance after a trap, so the glue is
+// also written as build/pkg/bindings.js: a function returning fresh glue state
+// (Facade and initSync) around one new instance, whose exports pass through a
+// guard the Worker supplies.
+//
 // wasm-bindgen-cli is built at the exact version engine-facade-wasm pins, into
 // $CARGO_TARGET_DIR/m6-tools, unless that binary already exists.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -29,6 +35,23 @@ const pkg = join(here, "build", "pkg");
 rmSync(pkg, { recursive: true, force: true });
 run(bindgen, ["--target", "web", "--out-dir", pkg,
   join(target, "wasm32-unknown-unknown", "release", "engine_facade_wasm.wasm")]);
+
+let glue = readFileSync(join(pkg, "engine_facade_wasm.js"), "utf8");
+for (const [from, to] of [
+  ["export class Facade {", "class Facade {"],
+  ["    wasm = instance.exports;", "    wasm = guard(instance.exports);"],
+  ["export { initSync, __wbg_init as default };", "return { Facade, initSync };"],
+]) {
+  if (glue.split(from).length !== 2) throw new Error("unexpected wasm-bindgen glue: " + JSON.stringify(from));
+  glue = glue.replace(from, to);
+}
+writeFileSync(join(pkg, "bindings.js"), "export function bindings(guard) {\n" + glue + "\n}\n");
+writeFileSync(join(pkg, "bindings.d.ts"), `import type { Facade, InitOutput, SyncInitInput } from "./engine_facade_wasm.js";
+export function bindings(guard: (exports: InitOutput) => InitOutput): {
+  Facade: typeof Facade;
+  initSync(module: { module: SyncInitInput }): InitOutput;
+};
+`);
 
 const dist = join(here, "dist");
 rmSync(dist, { recursive: true, force: true });
