@@ -306,6 +306,116 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// MATCH over a whole column, `None` for any other lookup array: the same
+    /// answer as over the materialized column, reading only its stored cells
+    /// (every other cell is empty).
+    #[inline(never)]
+    fn match_whole_column(
+        &mut self,
+        target: &CalcResult,
+        match_type: i32,
+        range: &CalcResult,
+        cell: CellReferenceIndex,
+    ) -> Option<CalcResult> {
+        let CalcResult::Range { left, right } = range else {
+            return None;
+        };
+        if left.row != 1 || right.row != LAST_ROW || left.column != right.column {
+            return None;
+        }
+        let mut rows: Vec<i32> = self
+            .workbook
+            .worksheet(left.sheet)
+            .ok()?
+            .sheet_data
+            .cells()
+            .filter_map(|(row, col, _)| (col == left.column).then_some(row - 1))
+            .collect();
+        rows.sort_unstable();
+        let mut next = 0;
+        for row in rows.iter().copied().chain(std::iter::once(LAST_ROW)) {
+            if next < row {
+                self.record_seen_empty_range(left.sheet, next + 1, left.column, row, left.column);
+            }
+            next = row + 1;
+        }
+        let values: Vec<CalcResult> = rows
+            .iter()
+            .map(|&row| {
+                self.evaluate_cell(CellReferenceIndex {
+                    sheet: left.sheet,
+                    row: row + 1,
+                    column: left.column,
+                })
+            })
+            .collect();
+        let empty = CalcResult::EmptyCell;
+        let at = |i: usize| match rows.binary_search(&(i as i32)) {
+            Ok(k) => &values[k],
+            Err(_) => &empty,
+        };
+        let not_found = || CalcResult::Error {
+            error: Error::NA,
+            origin: cell,
+            message: "Not found".to_string(),
+        };
+        let len = LAST_ROW as usize;
+        Some(match match_type {
+            -1 => {
+                let mut l = 0;
+                let mut r = len;
+                while l < r {
+                    let m = (l + r) / 2;
+                    if compare_values(at(m), target) >= 0 {
+                        l = m + 1;
+                    } else {
+                        r = m;
+                    }
+                }
+                if l == 0 {
+                    not_found()
+                } else {
+                    CalcResult::Number(l as f64)
+                }
+            }
+            0 => {
+                let matches: Box<dyn Fn(&CalcResult) -> bool> = match target {
+                    CalcResult::String(s) => {
+                        match from_wildcard_to_regex(&s.to_lowercase(), true) {
+                            Ok(reg) => Box::new(move |x| result_matches_regex(x, &reg)),
+                            Err(_) => Box::new(|_| false),
+                        }
+                    }
+                    _ => Box::new(|x| values_are_equal(x, target)),
+                };
+                if matches(&empty) {
+                    return None;
+                }
+                match rows.iter().zip(&values).find(|(_, value)| matches(value)) {
+                    Some((row, _)) => CalcResult::Number(*row as f64 + 1.0),
+                    None => not_found(),
+                }
+            }
+            _ => {
+                let mut l = 0;
+                let mut r = len;
+                while l < r {
+                    let m = (l + r) / 2;
+                    match compare_values(at(m), target) {
+                        -1 => l = m + 1,
+                        1 => r = m,
+                        _ => return Some(CalcResult::Number(m as f64 + 1.0)),
+                    }
+                }
+                if l == 0 {
+                    not_found()
+                } else {
+                    CalcResult::Number(l as f64)
+                }
+            }
+        })
+    }
+
     // INDEX(array, row_num, [column_num])
     // INDEX(range, row_num, [column_num], [area_num])
     // At the moment IronCalc does not support references with multiple areas,
@@ -483,6 +593,9 @@ impl<'a> Model<'a> {
             1
         };
         let match_range = self.evaluate_node_in_context(&args[1], cell);
+        if let Some(found) = self.match_whole_column(&target, match_type, &match_range, cell) {
+            return found;
+        }
 
         // MATCH operates on a vector (a single row or single column). We
         // materialize the second argument, be it a range reference or an array

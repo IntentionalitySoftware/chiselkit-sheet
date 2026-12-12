@@ -1,29 +1,30 @@
-// At build time, we grab the release version from the git tag.
-// This is used by INFO("release")
+// At build time, we set the release id INFO("release") answers: the engine
+// release id `chiselkit-sheet-<version>`, `<version>` being the package
+// version of engine-core, which is bumped whenever a committed value can
+// change. Never `git describe`: a docs- or test-only commit changes no value.
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
-fn run_git(args: &[&str]) -> Option<String> {
-    let out = Command::new("git").args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+fn release() -> String {
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let manifest = root.join("../engine-core/Cargo.toml");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let doc: toml::Table = fs::read_to_string(&manifest)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", manifest.display()))
+        .parse()
+        .unwrap_or_else(|e| panic!("invalid {}: {e}", manifest.display()));
+    let version = doc
+        .get("package")
+        .and_then(|p| p.get("version"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("{}: no package.version", manifest.display()));
+    format!("chiselkit-sheet-{version}")
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=.git/HEAD");
-    println!("cargo:rerun-if-changed=.git/refs");
-
-    // Prefer exact tag
-    let version = run_git(&["describe", "--tags", "--exact-match"])
-        .or_else(|| run_git(&["describe", "--tags", "--dirty", "--always"]))
-        .unwrap_or_else(|| "unknown".into());
-
-    println!("cargo:rustc-env=GIT_VERSION={}", version);
+    println!("cargo:rustc-env=GIT_VERSION={}", release());
 
     tier_tables();
 }
@@ -31,7 +32,6 @@ fn main() {
 // Generates the tier dispatch tables in `src/tiers.rs` from the workspace
 // manifest `tiers.toml`: for each function a lower tier installs, the arm
 // of the upstream dispatch `match` that runs it, under that tier's feature.
-
 
 const TIERS: [&str; 4] = ["tier0_calc", "tier1_table", "tier2_finance", "tier3_full"];
 
@@ -129,9 +129,5 @@ fn tier_tables() {
         format!("match kind {{\n{code}            _ => capability_not_installed(kind, cell),\n        }}\n"),
     )
     .unwrap();
-    fs::write(
-        out.join("tier_table.rs"),
-        format!("&[\n{table}]\n"),
-    )
-    .unwrap();
+    fs::write(out.join("tier_table.rs"), format!("&[\n{table}]\n")).unwrap();
 }

@@ -25,9 +25,17 @@ use spec::{Binding, Refusal, Spec, ToolDef, TRACE};
 /// The bundle format this crate writes and runs.
 pub const FORMAT: &str = "chiselkit-facade/1";
 
+/// The largest load row (journal row 1) a bundle may have: 7 MiB, under
+/// Durable Object SQLite's 8 MB value limit.
+pub const MAX_LOAD_ROW: usize = 7 * 1024 * 1024;
+
+/// Excel's cell text limit, in UTF-16 code units.
+pub const MAX_CELL_TEXT: usize = 32_767;
+
 /// A typed refusal: `code` is one of `InvalidBook`, `InvalidFacade`,
-/// `UndeclaredExtent`, `BudgetExceeded`, `BudgetUnverified`, `LoadRejected`, `InvalidBundle` or
-/// `InvalidJournal`.
+/// `UndeclaredExtent`, `BudgetExceeded`, `BudgetUnverified`, `LoadRejected`,
+/// `LoadRowTooLarge`, `InvalidBundle`, `InvalidJournal`, `BundleMismatch`,
+/// `MigrationFailed` or `SnapshotMismatch`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FacadeError {
     pub code: &'static str,
@@ -114,6 +122,11 @@ impl Bundle {
         }
         Ok(bundle)
     }
+}
+
+/// The SHA-256 of a bundle's text, lowercase hex: its identity.
+pub fn bundle_digest(bundle: &str) -> String {
+    format!("{:x}", Sha256::digest(bundle.as_bytes()))
 }
 
 /// Key-sorted compact JSON, independent of serde_json's map ordering.
@@ -322,6 +335,23 @@ fn parse_book(text: &str) -> Result<Book, FacadeError> {
 /// declared output.
 pub fn generate(book_json: &str, facade_json: &str, budget: usize) -> Result<String, FacadeError> {
     let book = parse_book(book_json)?;
+    let widest = RowDelta {
+        tx_id: 1,
+        clock_ms: i64::MIN,
+        seed: u64::MAX,
+        ops: book.load_ops(),
+    };
+    let row = serde_json::to_string(&widest)
+        .map_err(|e| FacadeError::new("InvalidBook", e.to_string()))?;
+    if row.len() > MAX_LOAD_ROW {
+        return Err(FacadeError::new(
+            "LoadRowTooLarge",
+            format!(
+                "the load row would be {} bytes, over the {MAX_LOAD_ROW}-byte limit",
+                row.len()
+            ),
+        ));
+    }
     let document: Value = serde_json::from_str(facade_json)
         .map_err(|e| FacadeError::new("InvalidFacade", format!("app.facade.json: {e}")))?;
     let mut tools = spec::tools_of(&document)?.to_vec();
@@ -433,7 +463,11 @@ fn failure(message: impl Into<String>) -> Outcome {
 pub struct Facade {
     spec: Spec,
     bound: Bound,
+    /// The committed transactions after the first `base`.
     journal: Vec<RowDelta>,
+    base: u64,
+    /// The clock and seed of the head transaction.
+    head: (i64, u64),
     tools: Value,
 }
 
@@ -445,7 +479,13 @@ impl Facade {
         Ok((bundle, spec))
     }
 
-    fn assemble(spec: Spec, bound: Bound, journal: Vec<RowDelta>) -> Facade {
+    fn assemble(
+        spec: Spec,
+        bound: Bound,
+        journal: Vec<RowDelta>,
+        base: u64,
+        head: (i64, u64),
+    ) -> Facade {
         let aliases: Vec<&String> = spec.kpis.keys().collect();
         let mut tools: Vec<Value> = spec.tools.iter().map(tool_entry).collect();
         tools.push(json!({
@@ -464,6 +504,8 @@ impl Facade {
             spec,
             bound,
             journal,
+            base,
+            head,
             tools: Value::Array(tools),
         }
     }
@@ -474,38 +516,136 @@ impl Facade {
         let (bundle, spec) = Self::open(bundle)?;
         let (book, delta) = load(&bundle.book, clock_ms, seed)?;
         let bound = bind(book, &spec, None)?;
-        Ok(Self::assemble(spec, bound, vec![delta]))
+        Ok(Self::assemble(
+            spec,
+            bound,
+            vec![delta],
+            0,
+            (clock_ms, seed),
+        ))
     }
 
     /// Rebuilds a running application from its complete ordered journal,
     /// each transaction with its recorded clock and seed. The first entry
     /// must be the bundle's own load.
     pub fn restore(bundle: &str, journal: &[RowDelta]) -> Result<Facade, FacadeError> {
+        Self::replay_journal(bundle, journal, false)
+    }
+
+    /// [`Facade::restore`] onto this bundle's load: the journal's load may be
+    /// another bundle's, and every committed edit after it is re-applied in
+    /// order. An edit that cannot be re-applied is `MigrationFailed`.
+    pub fn restore_rebased(bundle: &str, journal: &[RowDelta]) -> Result<Facade, FacadeError> {
+        Self::replay_journal(bundle, journal, true)
+    }
+
+    fn replay_journal(
+        bundle: &str,
+        journal: &[RowDelta],
+        rebase: bool,
+    ) -> Result<Facade, FacadeError> {
         let (bundle, spec) = Self::open(bundle)?;
-        let bad = |message: String| FacadeError::new("InvalidJournal", message);
         let first = journal
             .first()
-            .ok_or_else(|| bad("the journal has no load".into()))?;
-        if first.tx_id != 1 || first.ops != bundle.book.load_ops() {
-            return Err(bad(
-                "the first journal entry is not this bundle's load".into()
+            .ok_or_else(|| FacadeError::new("InvalidJournal", "the journal has no load"))?;
+        let mut bound = Self::loaded(&bundle, &spec, first, rebase)?;
+        let mut head = (first.clock_ms, first.seed);
+        Self::replay(&mut bound, &journal[1..], 1, rebase, &mut head)?;
+        Ok(Self::assemble(spec, bound, journal.to_vec(), 0, head))
+    }
+
+    /// Resumes a running application from a checkpoint of transaction `n`
+    /// (see [`Facade::checkpoint`]) on the journal's `load`, then replays
+    /// `rest`, the journal entries after `n`. The resumed head must have the
+    /// value digest `digest`, or this is `SnapshotMismatch` and the host
+    /// replays the whole journal instead.
+    pub fn resume(
+        bundle: &str,
+        load: &RowDelta,
+        checkpoint: &str,
+        digest: &str,
+        rest: &[RowDelta],
+        rebase: bool,
+    ) -> Result<Facade, FacadeError> {
+        let (bundle, spec) = Self::open(bundle)?;
+        let mut bound = Self::loaded(&bundle, &spec, load, rebase)?;
+        let (base, clock_ms, seed) = bound
+            .book
+            .resume(checkpoint)
+            .map_err(|e| FacadeError::new("SnapshotMismatch", e))?;
+        let mut head = (clock_ms, seed);
+        let facade = Self::assemble(spec, bound, Vec::new(), base, head);
+        if facade.state_digest() != digest {
+            return Err(FacadeError::new(
+                "SnapshotMismatch",
+                "the checkpoint does not reproduce its value digest",
+            ));
+        }
+        let Facade {
+            spec, mut bound, ..
+        } = facade;
+        Self::replay(&mut bound, rest, base, rebase, &mut head)?;
+        Ok(Self::assemble(spec, bound, rest.to_vec(), base, head))
+    }
+
+    /// The bundle's load, bound, for a journal whose load is `first`.
+    fn loaded(
+        bundle: &Bundle,
+        spec: &Spec,
+        first: &RowDelta,
+        rebase: bool,
+    ) -> Result<Bound, FacadeError> {
+        if first.tx_id != 1 {
+            return Err(FacadeError::new(
+                "InvalidJournal",
+                "the journal has no load",
+            ));
+        }
+        if !rebase && first.ops != bundle.book.load_ops() {
+            return Err(FacadeError::new(
+                "BundleMismatch",
+                "the first journal entry is not this bundle's load",
             ));
         }
         let (book, delta) = load(&bundle.book, first.clock_ms, first.seed)?;
-        if delta != *first {
-            return Err(bad("the load replays differently".into()));
+        if !rebase && delta != *first {
+            return Err(FacadeError::new(
+                "InvalidJournal",
+                "the load replays differently",
+            ));
         }
-        let mut bound = bind(book, &spec, None)?;
-        for (i, recorded) in journal.iter().enumerate().skip(1) {
-            if recorded.tx_id != i as u64 + 1
+        bind(book, spec, None)
+    }
+
+    /// Re-applies the committed value writes `rows`, transactions `after + 1`
+    /// on, each with its recorded clock and seed.
+    fn replay(
+        bound: &mut Bound,
+        rows: &[RowDelta],
+        after: u64,
+        rebase: bool,
+        head: &mut (i64, u64),
+    ) -> Result<(), FacadeError> {
+        let bad = |message: String| {
+            FacadeError::new(
+                if rebase {
+                    "MigrationFailed"
+                } else {
+                    "InvalidJournal"
+                },
+                message,
+            )
+        };
+        for (i, recorded) in rows.iter().enumerate() {
+            let tx = after + i as u64 + 1;
+            if recorded.tx_id != tx
                 || recorded
                     .ops
                     .iter()
                     .any(|op| !matches!(op, Edit::Set { .. }))
             {
                 return Err(bad(format!(
-                    "entry {} is out of order or not a value write",
-                    i + 1
+                    "entry {tx} is out of order or not a value write"
                 )));
             }
             let (_, delta) = bound
@@ -515,8 +655,9 @@ impl Facade {
             if delta != *recorded {
                 return Err(bad(format!("tx {} replays differently", recorded.tx_id)));
             }
+            *head = (recorded.clock_ms, recorded.seed);
         }
-        Ok(Self::assemble(spec, bound, journal.to_vec()))
+        Ok(())
     }
 
     /// [`Facade::restore`] from a JSON array of RowDeltas.
@@ -538,14 +679,31 @@ impl Facade {
             .any(|t| t.name == name && !t.is_read())
     }
 
-    /// Every committed transaction, the load first.
+    /// The committed transactions this facade holds: every one, the load
+    /// first, unless it was resumed from a checkpoint (see [`Facade::base`]).
     pub fn journal(&self) -> &[RowDelta] {
         &self.journal
     }
 
+    /// How many committed transactions precede [`Facade::journal`].
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
+    /// The committed transactions after transaction `tx`.
+    pub fn journal_since(&self, tx: u64) -> &[RowDelta] {
+        let skip = tx.saturating_sub(self.base) as usize;
+        &self.journal[skip.min(self.journal.len())..]
+    }
+
     /// The last committed transaction ID.
     pub fn tx(&self) -> u64 {
-        self.journal.len() as u64
+        self.base + self.journal.len() as u64
+    }
+
+    /// The checkpoint of the committed head (see [`Facade::resume`]).
+    pub fn checkpoint(&self) -> String {
+        self.bound.book.checkpoint(self.head.0, self.head.1)
     }
 
     /// Calls a tool. Updates commit one transaction with the host's edit
@@ -595,6 +753,14 @@ impl Facade {
             if inputs.is_empty() {
                 return failure("invalid arguments: nothing to write");
             }
+            if let Some((arg, _)) = inputs.iter().find(|(_, input)| {
+                let text = input.strip_prefix('\'').unwrap_or(input);
+                text.encode_utf16().count() > MAX_CELL_TEXT
+            }) {
+                return failure(format!(
+                    "CellTooLong: '{arg}' is longer than {MAX_CELL_TEXT} characters, Excel's cell limit"
+                ));
+            }
             let ops: Vec<Value> = inputs
                 .into_iter()
                 .map(|(arg, input)| self.bound.ops[index][arg].with_input(input))
@@ -604,7 +770,10 @@ impl Facade {
                 clock_ms,
                 seed,
             ) {
-                Ok((_, delta)) => self.journal.push(delta),
+                Ok((_, delta)) => {
+                    self.head = (clock_ms, seed);
+                    self.journal.push(delta);
+                }
                 Err(e) => return failure(e),
             }
         }

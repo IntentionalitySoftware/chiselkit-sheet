@@ -17,6 +17,35 @@ pub struct HostConfig {
     pub audit: bool,
     #[serde(default)]
     pub m7_trace: bool,
+    /// The kinds of migration the host accepts (`"migrate": ["engine",
+    /// "bundle"]`): opening a workbook this engine or bundle cannot reproduce.
+    #[serde(default)]
+    pub migrate: Migrate,
+}
+
+/// The migrations a host accepts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Migrate {
+    pub engine: bool,
+    pub bundle: bool,
+}
+
+impl<'de> Deserialize<'de> for Migrate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut migrate = Migrate::default();
+        for kind in Vec::<String>::deserialize(deserializer)? {
+            match kind.as_str() {
+                "engine" => migrate.engine = true,
+                "bundle" => migrate.bundle = true,
+                other => {
+                    return Err(serde::de::Error::custom(format!(
+                        "unknown migration kind '{other}'"
+                    )))
+                }
+            }
+        }
+        Ok(migrate)
+    }
 }
 
 /// One transaction's clock and seed.

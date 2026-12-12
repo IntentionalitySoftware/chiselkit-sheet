@@ -217,7 +217,7 @@ fn replay_rebuilds_the_identical_workbook_under_new_host_inputs() {
     forged[0].ops.pop();
     assert_eq!(
         Facade::restore(&bundle, &forged).err().unwrap().code,
-        "InvalidJournal"
+        "BundleMismatch"
     );
     assert_eq!(
         Facade::restore(&bundle, &live.journal()[1..])

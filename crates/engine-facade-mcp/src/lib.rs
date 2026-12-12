@@ -322,7 +322,7 @@ fn unrepresentable(message: &[u8], detail: String) -> Route {
 mod host;
 mod scan;
 
-pub use host::{HostConfig, HostInputs};
+pub use host::{HostConfig, HostInputs, Migrate};
 
 pub trait CallHost {
     type Error;

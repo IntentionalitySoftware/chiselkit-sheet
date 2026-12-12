@@ -12,6 +12,12 @@ use crate::{
     model::Model,
 };
 
+/// Whether `a & b` is past Excel's 32,767-character text limit (UTF-16).
+#[inline(never)]
+fn too_long(a: &str, b: &str) -> bool {
+    a.len() + b.len() > 32767 && a.encode_utf16().count() + b.encode_utf16().count() > 32767
+}
+
 /// Maps an output index `i` back to the source array index, applying Excel's
 /// size-1 broadcasting rule: a length-1 dimension repeats its only element, an
 /// equal-length dimension maps one-to-one, and any other mismatch is out of range.
@@ -275,14 +281,28 @@ impl<'a> Model<'a> {
         // Concatenates two array elements, propagating errors as error nodes.
         let concat_nodes = |a: &ArrayNode, b: &ArrayNode| -> ArrayNode {
             match (array_node_to_string(a), array_node_to_string(b)) {
-                (Ok(sa), Ok(sb)) => ArrayNode::String(format!("{sa}{sb}")),
+                (Ok(sa), Ok(sb)) => {
+                    if too_long(&sa, &sb) {
+                        ArrayNode::Error(Error::VALUE)
+                    } else {
+                        ArrayNode::String(format!("{sa}{sb}"))
+                    }
+                }
                 (Err(e), _) | (_, Err(e)) => ArrayNode::Error(e),
             }
         };
 
         match (l, r) {
             (StringOrArray::String(s1), StringOrArray::String(s2)) => {
-                CalcResult::String(format!("{s1}{s2}"))
+                if too_long(&s1, &s2) {
+                    CalcResult::new_error(
+                        Error::VALUE,
+                        cell,
+                        "Text is longer than 32,767 characters".to_string(),
+                    )
+                } else {
+                    CalcResult::String(format!("{s1}{s2}"))
+                }
             }
             (StringOrArray::String(s1), StringOrArray::Array(a2)) => CalcResult::Array(
                 a2.iter()

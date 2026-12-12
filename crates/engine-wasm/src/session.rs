@@ -17,6 +17,10 @@ mod binding_property;
 pub const SESSION_ABI: u32 = 1;
 const REPLAY_VERSION: u32 = 1;
 const INVALID: &str = "InvalidRequest";
+/// Excel's cell text limit, in UTF-16 code units.
+const MAX_CELL_TEXT: usize = 32_767;
+/// The largest delta JSON one apply may commit (4 MiB).
+const MAX_DELTA: usize = 4 * 1024 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Default)]
@@ -221,6 +225,20 @@ impl Session {
         let edits = request["edits"].as_array().ok_or(INVALID)?;
         if edits.len() > 500 {
             return Err("BatchLimitExceeded");
+        }
+        if edits.iter().any(|edit| {
+            edit["input"].as_str().is_some_and(|input| {
+                let text = input.strip_prefix('\'').unwrap_or(input);
+                text.len() > MAX_CELL_TEXT && text.encode_utf16().count() > MAX_CELL_TEXT
+            })
+        }) {
+            return Err("CellTooLong");
+        }
+        let delta = json!({"version":REPLAY_VERSION, "base_id":self.base_id,
+            "tx_id":u64::MAX.to_string(), "clock_ms":request["clock_ms"], "seed":request["seed"],
+            "edits":edits});
+        if serde_json::to_string(&delta).map_err(|_| INVALID)?.len() > MAX_DELTA {
+            return Err("DeltaTooLarge");
         }
         let ops = edits
             .iter()
