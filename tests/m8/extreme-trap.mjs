@@ -17,6 +17,8 @@ const cases = [
   // format! width beyond u16: "Formatting argument out of range". Excel's
   // FIXED and DOLLAR refuse more than 127 decimals.
   ["string_format.rs:47 DOLLAR", "=DOLLAR(2,1E5)", VALUE],
+  // statrs beta_reg unwrap, reached by a finite scalar.
+  ["statrs function/beta.rs:131 F.DIST.RT", "=F.DIST.RT(1E308,2,2)", ["number", "0000000000000000"]],
 ];
 
 const failures = [];
