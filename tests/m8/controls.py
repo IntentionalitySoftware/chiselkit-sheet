@@ -88,6 +88,16 @@ def mutations(answers):
         rejects("wrong target cache", lambda filename=filename, source=source:
                 xlsx.check(filename, source, 0.0))
 
+    _, stages, steps = c.replay_steps(c.fixture("replay.xlsx"))
+    first, second = steps[:2]
+    peer.call.return_value = copy.deepcopy(first)
+    peer.call.return_value["diff"]["recomputed_dependents"].insert(
+        0, c.change(1, 1, 2, stages[0][1], stages[1][1], "=RAND()"))
+    rejects("unchanged RAND in diff", lambda: c.apply(peer, "a", first))
+    peer.call.return_value = copy.deepcopy(second)
+    assert peer.call.return_value["diff"]["recomputed_dependents"].pop(0)["col"] == 2
+    rejects("changed RAND absent from diff", lambda: c.apply(peer, "a", second))
+
     before = c.volatile(2, c.SECOND, 3)
     formulas = [[None, "=RAND()", "=NOW()", "=A1+B1"]]
     peer.call.return_value = {"values": [before], "formulas": formulas, "rows": 1, "cols": 4}

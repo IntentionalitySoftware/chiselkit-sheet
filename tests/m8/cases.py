@@ -179,15 +179,23 @@ def volatile(tx, host, a):
     return [num(a), num(random), num(25569 + seconds//86400 + seconds%86400 / 86400), num(a+random)]
 
 
-def replay(peer):
-    data = fixture("replay.xlsx")
-    base = base_for(data)
+def replay_steps(data):
     formulas = [None, "=RAND()", "=NOW()", "=A1+B1"]
     stages = [volatile(i, host, i+1) for i, host in enumerate([LOAD, FIRST, SECOND, DEFAULTS])]
+    assert stages[0][1] == stages[1][1] == ["number", "3fb693fd383e1e10"]
+    assert stages[2][1] != stages[1][1]
     steps = []
     for tx, host in enumerate([FIRST, SECOND, DEFAULTS], 1):
         changes = [change(1, 1, i+1, stages[tx-1][i], stages[tx][i], formulas[i]) for i in range(4)]
-        steps.append(outcome(data, tx, host, edits(("A1", str(tx+1))), changes[:1], changes[1:]))
+        moved = [c for c in changes[1:] if c["before"] != c["after"]]
+        steps.append(outcome(data, tx, host, edits(("A1", str(tx+1))), changes[:1], moved))
+    return formulas, stages, steps
+
+
+def replay(peer):
+    data = fixture("replay.xlsx")
+    base = base_for(data)
+    formulas, stages, steps = replay_steps(data)
 
     def snapshot(handle, tx):
         return (inspect(peer, handle), read(peer, handle, "A1:D1", [stages[tx]], [formulas]))
@@ -201,6 +209,8 @@ def replay(peer):
     deltas = []
     for tx, expected in enumerate(steps[:2], 1):
         applied = apply(peer, live, expected)
+        assert [c["col"] for c in applied["diff"]["recomputed_dependents"]] == (
+            [3, 4] if tx == 1 else [2, 3, 4])
         assert apply(peer, journaled, expected, "commit") == applied
         deltas.append(applied["delta"])
         assert snapshot(live, tx) == snapshot(journaled, tx)
@@ -210,6 +220,12 @@ def replay(peer):
     assert snapshot(journaled, 2) == before
     for fail in (True, False):
         peer.restart((base, data, deltas))
+        if fail:
+            prefix = restore(peer, data, deltas[:1])
+            assert snapshot(prefix, 1)[1]["values"][0][1] == stages[0][1]
+            apply(peer, prefix, steps[1])
+            assert snapshot(prefix, 2) == before
+            close(peer, prefix)
         recovered = opened(peer.call("restore", save="restore"), base)
         assert snapshot(recovered, 2) == before
         exact(peer.call("apply", handle=recovered, edits=edits(("A1", "4")), save="defaults"), next_result)
