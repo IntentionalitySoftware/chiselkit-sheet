@@ -190,6 +190,22 @@ def typed_number_literals(directory):
         {"op": "set", "sheet_id": 1, "row": 9, "col": 5, "input": str(wide)}]
 
 
+def vancouver_midnight(directory):
+    book = {"sheets": [[1, "Sheet1"]], "names": [], "cells": [
+        [1, 1, 1, "UTC date"], [1, 1, 2, "=TODAY()"],
+        [1, 2, 1, "Vancouver date"], [1, 2, 2, '=TODAY("America/Vancouver")']]}
+    outputs = {"utc": ["k", 1, "UTC date"], "local": ["k", 1, "Vancouver date"]}
+    generate(directory, book, {"tools": [tool(name, {}, {}, outputs)
+                                         for name in ("get_dates", "review_dates", "quote_dates")]})
+    host = {**volatile.HOST, "load": {**volatile.HOST["load"], "clock_ms": 1796110200000}}
+    with stdio(directory, host) as cli, server(directory, directory / "vancouver", host) as url:
+        dates = []
+        for client in (cli, isolated(url, "A")):
+            client.initialize()
+            dates.append(client.success("get_dates", {}))
+        assert dates[0] == dates[1] == dict.fromkeys(outputs, volatile.num(46357)), dates
+
+
 def volatility(directory, seed):
     book, spec = volatile.BOOK, volatile.spec(8)
     read = f"quote_{seed:016x}"
@@ -262,6 +278,7 @@ def main():
         signed_zero(directory)
         integer_limit(directory)
         typed_number_literals(directory)
+        vancouver_midnight(directory)
         volatility(directory, seed)
         for case in cases:
             business(directory, case)
