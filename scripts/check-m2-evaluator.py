@@ -2,44 +2,82 @@
 """Compare the fork's evaluator sources directly with the SHA-locked oracle."""
 
 from pathlib import Path
+import difflib
+import hashlib
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = ROOT / "oracle/ironcalc-upstream/base/src"
 FORK = ROOT / "crates/engine-base/src"
 RANDOM = Path("functions/math_and_trigonometry/random.rs")
+EVALUATION = Path("evaluation.rs")
+M5_EVAL_1 = ROOT / "scripts/m5-eval-1.patch"
+M5_EVAL_1_SHA256 = "444b8b16f1554b7bf7cac64851de2376e2a912e3b347efa6616ad42e46c3d18c"
+PATCHED_EVALUATION_SHA256 = "af5a0b7933efbacc2b34933a4ae133de983df7d88e891dbbb8fdab622ed165ed"
+TIER_DISPATCH = b"        crate::tiers::tier_dispatch!(self, kind, args, cell);\n"
+DISPATCH_POINT = b"        match kind {\n            Function::And => self.fn_and(args, cell),"
+TZ_SELECTOR = b"""#[cfg(feature = "tz_db")]
+mod os_tz;
+#[cfg(feature = "tz_db")]
+pub(crate) use os_tz::*;
+#[cfg(not(feature = "tz_db"))]
+mod utc_tz;
+#[cfg(not(feature = "tz_db"))]
+pub(crate) use utc_tz::*;
+"""
 
 
 def allowed(path, upstream, candidate):
     if candidate == upstream:
         return True
+    if path == EVALUATION:
+        name = b"crates/engine-base/src/evaluation.rs"
+        diff = difflib.diff_bytes(
+            difflib.unified_diff, upstream.splitlines(True), candidate.splitlines(True),
+            b"a/" + name, b"b/" + name, n=1)
+        fixture = M5_EVAL_1.read_bytes()
+        return (hashlib.sha256(fixture).hexdigest() == M5_EVAL_1_SHA256
+                and hashlib.sha256(candidate).hexdigest() == PATCHED_EVALUATION_SHA256
+                and b"".join(diff) == fixture)
     if path == Path("lib.rs"):
-        return candidate.rstrip() == upstream.rstrip() + b"\n\npub mod host_entropy;"
+        base = upstream.rstrip() + b"\n\npub mod host_entropy;"
+        return candidate.rstrip() in (base, base.replace(b"mod tz;", b"mod tiers;\nmod tz;"))
+    if path == Path("functions/mod.rs"):
+        return upstream.count(DISPATCH_POINT) == 1 and candidate == upstream.replace(
+            DISPATCH_POINT, TIER_DISPATCH + DISPATCH_POINT)
+    if path == Path("tz/mod.rs"):
+        return candidate == TZ_SELECTOR or candidate == b"mod os_tz;\npub(crate) use os_tz::*;\n"
     if path == RANDOM:
         imports, _, _ = upstream.partition(b"#[cfg(")
         _, start, methods = upstream.partition(b"impl<'a> Model<'a> {")
         leaf = b"fn random() -> f64 {\n    crate::host_entropy::draw()\n}\n\n"
-        return candidate in (imports + leaf + start + methods,
-                             imports + b"#[inline(never)]\n" + leaf + start + methods)
+        keyed = (b"fn random(cell: CellReferenceIndex) -> f64 {\n"
+                 b"    crate::host_entropy::draw_for(cell)\n}\n\n")
+        return any(candidate == imports + attr + body + start + calls
+                   for attr in (b"", b"#[inline(never)]\n")
+                   for body, calls in ((leaf, methods), (keyed, methods.replace(b"random()", b"random(cell)"))))
     return False
 
 
 def sources(root):
-    return {p.relative_to(root) for p in root.rglob("*.rs")
-            if "test" not in p.relative_to(root).parts}
+    return {p.relative_to(root) for p in root.rglob("*") if p.is_file()}
 
 
 def main():
     upstream, fork = sources(UPSTREAM), sources(FORK)
-    bad = sorted((fork - upstream - {Path("host_entropy.rs")}) | (upstream - fork)
+    extra = {Path("host_entropy.rs"), Path("tiers.rs"), Path("tz/utc_tz.rs")}
+    bad = sorted((fork - upstream - extra) | (upstream - fork)
                  | {p for p in upstream & fork
                     if not allowed(p, (UPSTREAM / p).read_bytes(), (FORK / p).read_bytes())})
+    tz = FORK / "tz/utc_tz.rs"
+    if tz.exists() and hashlib.sha256(tz.read_bytes()).hexdigest() != "25c2a7f72c3fa879fc3c672fa2556958b4eb5075796d44703bbf023dcb5dc478":
+        bad.append(Path("tz/utc_tz.rs"))
     if bad:
         print("M2 FAIL evaluator sources: restore these upstream files or remove extra hooks:")
         for path in bad:
             print(f"  crates/engine-base/src/{path}")
         return 1
-    print("M2 evaluator sources OK (only the entropy provider may differ)")
+    print("Evaluator sources OK (entropy leaf, mechanical tier dispatch, timezone selector, M5-EVAL-1 only)")
     return 0
 
 

@@ -6,8 +6,8 @@ use crate::{
 };
 
 #[inline(never)]
-fn random() -> f64 {
-    crate::host_entropy::draw()
+fn random(cell: CellReferenceIndex) -> f64 {
+    crate::host_entropy::draw_for(cell)
 }
 
 impl<'a> Model<'a> {
@@ -15,7 +15,7 @@ impl<'a> Model<'a> {
         if !args.is_empty() {
             return CalcResult::new_args_number_error(cell);
         }
-        CalcResult::Number(random())
+        CalcResult::Number(random(cell))
     }
 
     // TODO: Add tests for RANDBETWEEN
@@ -38,7 +38,7 @@ impl<'a> Model<'a> {
                 message: format!("{x}>{y}"),
             };
         }
-        CalcResult::Number((x + random() * (y - x)).floor())
+        CalcResult::Number((x + random(cell) * (y - x)).floor())
     }
 
     /// `=RANDARRAY([rows], [cols], [min], [max], [whole_number])`
@@ -170,9 +170,9 @@ impl<'a> Model<'a> {
                     let min_int = min.floor();
                     let max_int = max.floor();
                     let span = max_int - min_int + 1.0;
-                    min_int + (random() * span).floor()
+                    min_int + (random(cell) * span).floor()
                 } else {
-                    min + random() * (max - min)
+                    min + random(cell) * (max - min)
                 };
                 row.push(ArrayNode::Number(val));
             }

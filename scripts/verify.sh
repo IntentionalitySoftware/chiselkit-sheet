@@ -5,11 +5,11 @@ export LC_ALL=C
 profiles=(debug release)
 scope=all
 case ${1:-} in
-    --m4-only|--through-m3) scope=${1#--}; shift ;;
+    --m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3) scope=${1#--}; shift ;;
 esac
 if (( $# )); then
     if [[ $# != 2 || $1 != --profile || ! $2 =~ ^(debug|release)$ ]]; then
-        echo 'Usage: scripts/verify.sh [--m4-only|--through-m3] [--profile debug|release]' >&2
+        echo 'Usage: scripts/verify.sh [--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3] [--profile debug|release]' >&2
         exit 2
     fi
     profiles=("$2")
@@ -26,9 +26,19 @@ diff -u scripts/oracle.sha256 "$actual"
 echo "Oracle OK ($(wc -l < "$actual") files)"
 
 echo '==> Checking commit boundaries'
+bash tests/boundaries.sh
 scripts/check-boundaries.sh
 
 export CARGO_TARGET_DIR="$PWD/target"
+if [[ $scope == m2-frames-only ]]; then
+    python3 scripts/check-m2-evaluator.py
+    for profile in "${profiles[@]}"; do
+        python3 scripts/check-m2-native-frames.py --profile "$profile"
+    done
+    exit 0
+fi
+if [[ $scope == m5-only ]]; then exec scripts/verify-m5.sh; fi
+if [[ $scope == m5-oracle-only ]]; then exec scripts/verify-m5.sh --oracle-only; fi
 run_m4() {
     echo '==> Checking M4 labels, semantic addressability, oracle parity and token budgets'
     export M4_SEED="${M4_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
@@ -148,7 +158,8 @@ for profile in "${profiles[@]}"; do
     if (( context || metadata || isolation )); then failed=1; fi
 done
 if [[ $scope == through-m3 ]]; then exit "$failed"; fi
-m4=0
+m4=0; m5=0
 run_m4 || m4=$?
-echo "Semantic gates: M3=$failed M4=$m4"
-((failed == 0 && m4 == 0))
+scripts/verify-m5.sh || m5=$?
+echo "Semantic gates: M3=$failed M4=$m4 M5=$m5"
+((failed == 0 && m4 == 0 && m5 == 0))

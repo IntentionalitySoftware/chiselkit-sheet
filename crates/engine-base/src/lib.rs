@@ -62,6 +62,7 @@ mod merged_cells;
 mod model;
 mod names;
 mod styles;
+mod tiers;
 mod tz;
 mod units;
 mod user_model;

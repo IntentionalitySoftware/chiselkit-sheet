@@ -6,12 +6,15 @@
 //! recalculates the whole workbook, and the diff is derived by comparing
 //! every cell's typed value before and after the batch.
 
+pub mod capability;
 #[cfg(test)]
 mod coverage;
 mod integrity;
 mod journal;
 mod lineage;
+mod nesting;
 mod probe;
+mod recalc;
 mod semantic;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +27,7 @@ use serde::ser::{SerializeStruct, Serializer};
 use serde::Serialize;
 
 pub use journal::{formula_hash, CellChange, Edit, MutationDiff, RowDelta};
+#[cfg(feature = "exact_tokens")]
 pub use semantic::count_tokens;
 
 use lineage::{FxMap, Graph, Values};
@@ -34,6 +38,10 @@ const LANGUAGE: &str = "en";
 const TIMEZONE: &str = "UTC";
 const LAST_ROW: i32 = 1_048_576;
 const LAST_COLUMN: i32 = 16_384;
+
+/// Whether this build installs a capability tier, and with it the M5
+/// semantics. The build with no tier replays the M1-M3 contracts.
+const M5: bool = cfg!(feature = "tier0_calc");
 
 /// A cell by `(sheet index, row, column)`.
 type Key = (u32, i32, i32);
@@ -236,6 +244,12 @@ pub struct Workbook {
     lineage: OnceLock<Arc<Graph>>,
     /// The workbook-scoped names of the schema, verbatim and immutable.
     names: Vec<(String, String)>,
+    /// The syntactic nesting of every stored formula input (M5), and how
+    /// many inputs have each nesting, so the deepest is known.
+    nesting: FxMap<Key, u32>,
+    nesting_counts: BTreeMap<u32, usize>,
+    /// The deepest nesting among the schema's name definitions (M5).
+    name_nesting: u32,
     /// The handles of the last successful `describe_model`.
     handles: Mutex<Option<Arc<semantic::Catalogue>>>,
 }
@@ -267,6 +281,52 @@ impl Drop for HostScope {
     }
 }
 
+/// Builds an IronCalc model from a workbook that did not come through the
+/// write path, such as an imported .xlsx file. In a tier build every formula
+/// it holds is admitted first, before IronCalc parses any of them: a
+/// formula nested deeper than the limit, or calling a function this build
+/// does not install, rejects the whole workbook.
+pub fn import_model(workbook: engine_base::types::Workbook) -> Result<Model<'static>, String> {
+    if M5 {
+        capability::admit_workbook(&workbook)?;
+    }
+    Model::from_workbook(workbook, LANGUAGE)
+}
+
+/// Recalculates a whole IronCalc model, such as one from [`import_model`],
+/// with this build's semantics: the M5 cycle and draw rules in a tier build.
+pub fn recalculate_model(model: &mut Model<'static>, clock_ms: i64, seed: u64) {
+    if M5 {
+        let ids = model
+            .workbook
+            .worksheets
+            .iter()
+            .map(|w| w.sheet_id)
+            .collect();
+        let nesting =
+            capability::admit_workbook(&model.workbook).unwrap_or(capability::MAX_NESTING * 2);
+        let host = recalc::Host {
+            clock_ms,
+            seed,
+            tx: 0,
+            ids,
+            nesting,
+        };
+        recalc::recalculate(model, &host);
+    } else {
+        let _host = HostScope::install(clock_ms, seed);
+        model.evaluate();
+    }
+}
+
+/// Write-time admission of one cell input (M5): nesting and installed tier.
+fn admit(input: &str, at: impl Fn() -> String) -> Result<(), String> {
+    match capability::formula_text(input) {
+        Some(formula) => capability::admit(formula, at),
+        None => Ok(()),
+    }
+}
+
 fn valid_sheet_name(name: &str) -> bool {
     let invalid = ['\\', '/', '*', '?', ':', '[', ']'];
     !name.is_empty() && name.chars().count() <= 31 && !name.contains(&invalid[..])
@@ -293,6 +353,9 @@ impl Workbook {
             lineage: OnceLock::new(),
             names: Vec::new(),
             handles: Mutex::new(None),
+            nesting: FxMap::default(),
+            nesting_counts: BTreeMap::new(),
+            name_nesting: 0,
         })
     }
 
@@ -319,6 +382,13 @@ impl Workbook {
         for (i, (sheet_id, name)) in sheets.iter().enumerate().skip(1) {
             book.model.insert_sheet(name, i as u32, Some(*sheet_id))?;
             book.ids.push(*sheet_id);
+        }
+        if M5 {
+            for (name, expression) in names {
+                let body = expression.strip_prefix('=').unwrap_or(expression);
+                capability::admit(body, || format!("the definition of {name}"))?;
+                book.name_nesting = book.name_nesting.max(capability::nesting_of(body));
+            }
         }
         for (name, expression) in names {
             book.model
@@ -476,6 +546,10 @@ impl Workbook {
         column: i32,
         input: &str,
     ) -> Result<(), String> {
+        if M5 {
+            let id = self.ids.get(sheet as usize).copied().unwrap_or(sheet);
+            admit(input, || format!("({id}, {row}, {column})"))?;
+        }
         self.model
             .set_user_input(sheet, row, column, input.to_string())?;
         self.record_input((sheet, row, column), input);
@@ -485,7 +559,16 @@ impl Workbook {
 
     /// Recalculates every formula in the workbook.
     pub fn evaluate(&mut self) -> Result<(), String> {
-        self.model.evaluate();
+        if M5 {
+            let host = self.host(
+                mock_time::get_milliseconds_since_epoch(),
+                host_entropy::state(),
+                self.tx_id,
+            );
+            recalc::recalculate(&mut self.model, &host);
+        } else {
+            self.model.evaluate();
+        }
         self.lineage = OnceLock::new();
         Ok(())
     }
@@ -583,7 +666,12 @@ impl Workbook {
                 }
             }
         }
-        self.model.evaluate();
+        if M5 {
+            let host = self.host(clock_ms, seed, self.tx_id + 1);
+            recalc::recalculate(&mut self.model, &host);
+        } else {
+            self.model.evaluate();
+        }
         let after = self.values()?;
         self.tx_id += 1;
         for key in &written {
@@ -630,6 +718,33 @@ impl Workbook {
         } else {
             self.inputs.insert(key, Arc::from(input));
         }
+        if M5 {
+            if let Some(old) = self.nesting.remove(&key) {
+                if let Some(n) = self.nesting_counts.get_mut(&old) {
+                    *n -= 1;
+                    if *n == 0 {
+                        self.nesting_counts.remove(&old);
+                    }
+                }
+            }
+            if let Some(formula) = capability::formula_text(input) {
+                let depth = capability::nesting_of(formula);
+                self.nesting.insert(key, depth);
+                *self.nesting_counts.entry(depth).or_default() += 1;
+            }
+        }
+    }
+
+    /// The host inputs of an M5 recalculation for transaction `tx`.
+    fn host(&self, clock_ms: i64, seed: u64, tx: u64) -> recalc::Host {
+        let deepest = self.nesting_counts.keys().next_back().copied().unwrap_or(0);
+        recalc::Host {
+            clock_ms,
+            seed,
+            tx,
+            ids: self.ids.clone(),
+            nesting: deepest + self.name_nesting,
+        }
     }
 
     /// Rejects a batch that IronCalc would refuse part of.
@@ -658,13 +773,19 @@ impl Workbook {
                     names.push(name.to_uppercase());
                 }
                 Edit::Set {
-                    sheet_id, row, col, ..
+                    sheet_id,
+                    row,
+                    col,
+                    input,
                 } => {
                     if !ids.contains(sheet_id) {
                         return Err(format!("unknown sheet ID {sheet_id}"));
                     }
                     if !(1..=LAST_ROW).contains(row) || !(1..=LAST_COLUMN).contains(col) {
                         return Err(format!("cell ({row}, {col}) is outside the sheet"));
+                    }
+                    if M5 {
+                        admit(input, || format!("({sheet_id}, {row}, {col})"))?;
                     }
                 }
             }
@@ -915,6 +1036,7 @@ mod batch_tests {
         assert_eq!(wb.cell_input(1, 1, 2).unwrap(), None);
     }
 
+    #[cfg(not(feature = "tier0_calc"))]
     #[test]
     fn rand_draws_from_the_batch_seed_in_order() {
         let mut wb = Workbook::new().unwrap();
@@ -927,6 +1049,57 @@ mod batch_tests {
         assert!(diff.recomputed_dependents.is_empty());
         let (diff, _) = wb.apply_batch(vec![], 0, 1).unwrap();
         assert_eq!(cells(&diff.recomputed_dependents), vec![(1, 1, 1)]);
+    }
+
+    #[cfg(feature = "tier3_full")]
+    #[test]
+    fn draws_are_keyed_by_transaction_sheet_and_cell() {
+        use engine_base::host_entropy::keyed_draw;
+        let mut wb = Workbook::new().unwrap();
+        wb.apply_batch(vec![add_sheet(3_700_400_123, "East")], 0, 0)
+            .unwrap();
+        let seed = 0x6FED_CBA9_8765_4321;
+        wb.apply_batch(
+            vec![
+                set(1, 1, 1, "=RAND()+RAND()"),
+                set(3_700_400_123, 1, 2, "=RAND()"),
+                set(1, 2, 1, "=IF(FALSE,RAND(),0)+RAND()"),
+            ],
+            0,
+            seed,
+        )
+        .unwrap();
+        let draw = |cell, k| keyed_draw(seed, 2, cell, k);
+        assert_eq!(
+            wb.cell_value(1, 1, 2).unwrap(),
+            CellValue::Number(f64::from_bits(0x3fd6_2dca_5115_433e))
+        );
+        assert_eq!(
+            wb.cell_value(0, 1, 1).unwrap(),
+            CellValue::Number(draw((1, 1, 1), 1) + draw((1, 1, 1), 2))
+        );
+        assert_eq!(
+            wb.cell_value(0, 2, 1).unwrap(),
+            CellValue::Number(0.0 + draw((1, 2, 1), 1))
+        );
+    }
+
+    #[cfg(feature = "tier3_full")]
+    #[test]
+    fn long_rand_chains_draw_once_per_cell() {
+        use engine_base::host_entropy::keyed_draw;
+        let mut wb = Workbook::new().unwrap();
+        let n = 120;
+        let mut ops: Vec<Edit> = (1..n)
+            .map(|r| set(1, r, 1, &format!("=RAND()+A{}", r + 1)))
+            .collect();
+        ops.push(set(1, n, 1, "=RAND()"));
+        wb.apply_batch(ops, 0, 5).unwrap();
+        let mut sum = keyed_draw(5, 1, (1, n, 1), 1);
+        for r in (1..n).rev() {
+            sum = keyed_draw(5, 1, (1, r, 1), 1) + sum;
+        }
+        assert_eq!(wb.cell_value(0, 1, 1).unwrap(), CellValue::Number(sum));
     }
 
     #[test]

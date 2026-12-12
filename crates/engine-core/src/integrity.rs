@@ -75,7 +75,7 @@ impl State<'_> {
         for group in self.orphans(&graph) {
             flag(IntegrityKind::OrphanNumericRow, group, Certainty::Exact);
         }
-        for component in self.cycles(&graph) {
+        for component in graph.cycles() {
             flag(
                 IntegrityKind::CircularReference,
                 component,
@@ -149,19 +149,6 @@ impl State<'_> {
             .filter(|numbers| !numbers.iter().any(|k| mentioned.contains(k)))
             .collect()
     }
-
-    /// Strongly connected components of the static graph with more than
-    /// one member or a self-edge.
-    fn cycles(&self, graph: &StaticGraph) -> Vec<Vec<Key>> {
-        lineage::cycles(graph.keys.len(), |v| &graph.edges[v], |_| true)
-            .into_iter()
-            .map(|members| {
-                let mut keys: Vec<Key> = members.into_iter().map(|v| graph.keys[v]).collect();
-                keys.sort_unstable();
-                keys
-            })
-            .collect()
-    }
 }
 
 /// The static graph of the committed formulas: an edge from each formula
@@ -176,6 +163,20 @@ pub(crate) struct StaticGraph {
 }
 
 impl StaticGraph {
+    /// Strongly connected components with more than one member or a
+    /// self-edge: the static cycles. M3's integrity audit reports them and
+    /// M5's evaluation pins every member to `#CIRC!`.
+    pub(crate) fn cycles(&self) -> Vec<Vec<Key>> {
+        lineage::cycles(self.keys.len(), |v| &self.edges[v], |_| true)
+            .into_iter()
+            .map(|members| {
+                let mut keys: Vec<Key> = members.into_iter().map(|v| self.keys[v]).collect();
+                keys.sort_unstable();
+                keys
+            })
+            .collect()
+    }
+
     pub(crate) fn build(model: &Model<'static>) -> StaticGraph {
         let mentions = lineage::static_mentions(model);
         let keys: Vec<Key> = mentions.iter().map(|(k, _)| *k).collect();

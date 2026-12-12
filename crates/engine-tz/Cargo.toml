@@ -1,0 +1,13 @@
+[package]
+name = "engine-tz"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "chrono-tz for engine-base: on wasm32, zone names resolve case-insensitively like the pristine build's Intl backend"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false }
+engine-tzdata = { path = "../engine-tzdata" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+chrono-tz = "0.10"
