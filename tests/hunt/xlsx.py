@@ -141,6 +141,15 @@ class ExcelCases(unittest.TestCase):
                     result = peer.call("read", handle=h, ref=ref, limit=1, formulas=False)
                     self.assertEqual(result["values"], [[["text", text]]])
 
+    def test_final_subtraction_cancels_to_zero(self):
+        for peer in self.hosts():
+            h = peer.call("create", **DEFAULTS)["handle"]
+            apply(peer, h, A1="=1*(0.5-0.4-0.1)", B1="=0.5-0.4-0.1")
+            for ref, bits in (("A1", "bc80000000000000"), ("B1", "0000000000000000")):
+                with self.subTest(host=peer.kind, ref=ref):
+                    result = peer.call("read", handle=h, ref=ref, limit=1, formulas=False)
+                    self.assertEqual(result["values"], [[["number", bits]]])
+
 
 if __name__ == "__main__":
     unittest.main()
