@@ -1,0 +1,20 @@
+{
+  "name": "chiselkit-facade-worker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "M6 hosted runtime: a generated ChiselKit facade served over MCP Streamable HTTP on workerd, one SQLite Durable Object per workbook",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261209.1",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}

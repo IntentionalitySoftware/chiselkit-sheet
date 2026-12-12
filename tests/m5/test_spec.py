@@ -15,6 +15,17 @@ spec.loader.exec_module(lock)
 
 
 class RefereeControls(unittest.TestCase):
+    def test_zone_oracle_replaces_only_the_clock_cell(self):
+        q = scenario("TODAY", 2, 3, 0, 7)
+        def snapshot(literal, day):
+            return {"sheets": [[1, "Sheet1"], [37, "Side"]], "cells": [
+                {"sheet_id": 1, "row": r, "col": c, "value": ["number", bits]}
+                for r, c, bits in [(1, 1, literal), (12, 5, day)]]}
+        native = lambda q: snapshot("4000000000000000", "40e6a28000000000")
+        wasm = lambda q: snapshot("4010000000000000", "40e6a2a000000000")
+        want = compare(q, "TODAY", 3, 3, native, [], True, wasm)
+        self.assertEqual(want, snapshot("4000000000000000", "40e6a2a000000000"))
+
     def test_named_finance_requires_tier_two_not_full(self):
         value = {"sheet_id": 1, "row": 2, "col": 1, "value": ["number", "4020000000000000"]}
         oracle = lambda q: {"sheets": [[1, "Sheet1"]], "cells": [value]}
