@@ -37,12 +37,16 @@ def journal_history(stock):
     anchor = addr("B3", dest[0])
     observer = addr("G3", dest[0])
     array = "=RANDARRAY(1,IFERROR(Sheet1!H1,3))"
-    pin = "=IF(FALSE,B3," + array[1:] + ")"
+    pin = "=IF(TRUE,B3," + array[1:] + ")"
     group1 = (addr("A1"), addr("B1"))
     group2 = (addr("C1"), addr("D1"))
     separate = [group1, group2]
     merged = [group1 + group2]
     dynamic = {addr("H1"), addr("J1")}
+    # Executed loops (M9 §7): the merge takes both else-arms, so the merged ring runs;
+    # the split keeps group 1 taken and group 2 dormant (an integrity finding only).
+    merged_live = set(group1 + group2)
+    split_live = set(group1)
     setup = at({
         "A1": "=B1", "B1": "=IF(FALSE,A1,1)", "C1": "=D1", "D1": "=IF(FALSE,C1,1)",
         "H1": "=IFERROR(INDIRECT(I1),4)", "I1": "J1", "J1": "=IFERROR(H1,5)",
@@ -54,15 +58,15 @@ def journal_history(stock):
     stages = [
         ("separate", setup, separate, dynamic, 3),
         ("merge", at({"B1": "=IF(FALSE,A1,C1)", "D1": "=IF(FALSE,C1,A1)", "I1": "A1"}),
-         merged, set(), 4),
-        ("reject", None, merged, set(), 4),
-        ("split", at({"B1": "=IF(FALSE,A1,1)", "D1": "=IF(FALSE,C1,1)"}), separate, set(), 4),
+         merged, merged_live, 4),
+        ("reject", None, merged, merged_live, 4),
+        ("split", at({"B1": "=IF(TRUE,A1,1)", "D1": "=IF(FALSE,C1,1)"}), separate, split_live, 4),
         ("open", at({"A1": "1"}), [group2], set(), 1),
         ("pin-anchor", {anchor: pin}, [group2], set(), 0),
         ("restore", {anchor: array, addr("I1"): "J1"}, [group2], dynamic, 3),
     ]
     inputs, batches, errors = {}, [], []
-    for label, writes, expected_groups, expected_dynamic, width in stages:
+    for label, writes, expected_groups, expected_executed, width in stages:
         if writes is None:
             errors.append(len(batches))
             batches.append(rejected)
@@ -72,19 +76,22 @@ def journal_history(stock):
             batches.append(batch(ops + [op(a, v) for a, v in writes.items()], seed))
         tx = len(batches) - len(errors)
         upstream = {a: v for a, v in inputs.items() if a[0] == SHEET[0]}
-        values, groups, closed = freeze(stock, [SHEET], [], upstream, dynamic=True)
-        assert groups == expected_groups and closed == expected_dynamic
+        values, groups, closed = freeze(stock, [SHEET], [], upstream)
+        assert groups == expected_groups and closed == expected_executed
+        for group in groups:
+            for a in group:
+                assert (values[a] == CIRC) == (a in closed), (label, a)
         if width:
-            assert values[addr("H1")] == (CIRC if expected_dynamic else num(width))
+            assert values[addr("H1")] == (CIRC if addr("H1") in closed else num(width))
         draws = [draw(seed, tx, anchor, k) for k in range(1, max(1, width) + 1)]
         literal = "{" + ",".join(map(repr, draws)) + "}"
-        source = "=" + literal if width else "=IF(FALSE,B3," + literal + ")"
+        source = "=" + literal if width else "=IF(TRUE,B3," + literal + ")"
         original, parsed = snapshot(stock, sheets, [], {a: inputs[a] for a in (anchor, observer)})
         assert not parsed["parse_errors"]
         spill_groups = sorted(_components(static_graph(original, parsed)[0]))
         assert spill_groups == ([] if width else [(anchor,)])
         spill, _, _ = freeze(stock, sheets, [], {anchor: source, observer: inputs[observer]},
-                             labels=spill_groups)
+                             labels=spill_groups, executed=set() if width else {anchor})
         for offset in range(4):
             address = (anchor[0], anchor[1], anchor[2] + offset)
             expected = num(draws[offset]) if offset < width else None
@@ -95,7 +102,7 @@ def journal_history(stock):
                    {**values, **spill}, groups + spill_groups, tuple(errors))
 
 
-def check_replay(peer, cases):
+def check_replay(peer, cases, sheets=([1, "Sheet1"], [903, "Results"])):
     def run(path, batches):
         request = dict(db=str(path), load=True, batches=batches)
         return json.loads(subprocess.check_output([peer], input=json.dumps(request) + "\n", text=True))
@@ -129,7 +136,7 @@ def check_replay(peer, cases):
                               changes(before, c.values, moved - writes.keys())))
             restored = run(path, [])
             for result in (live, restored):
-                assert result["sheets"] == [[1, "Sheet1"], [903, "Results"]], c.label
+                assert result["sheets"] == list(map(list, sheets)), c.label
                 assert result["deltas"] == deltas, c.label
                 assert [actual_diff(d["Ok"]) for d in result["diffs"] if "Ok" in d] == diffs, c.label
                 assert len(result["diffs"]) == len(diffs) + (result is live and i in c.errors), c.label
