@@ -411,7 +411,9 @@ def main():
     doc, entries = register.load(allow_tbd=args.record)
     if not args.record:
         register.check_json(doc)
-    print(f"M9 register schema OK: {len(entries)} deviations", flush=True)
+        register.selftest(doc)
+    print(f"M9 register schema OK: {len(entries)} deviations"
+          f"{'' if args.record else ', JSON sibling in sync, schema controls refused'}", flush=True)
     for e in entries:
         e.setdefault("cells", {})
         BY_FORMULA[e["formula"]] = e
