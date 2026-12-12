@@ -5,7 +5,7 @@
 //! inputs, IronCalc's stored formulas (whose per-sheet shared-formula index is
 //! IronCalc's own copy-translation identity) and the immutable schema names.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use engine_base::expressions::lexer::{Lexer, LexerMode};
@@ -19,6 +19,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::lineage;
 use crate::{CellValue, Edit, MutationDiff, RowDelta, Workbook};
 
 /// One labelled cell: `[label,sheet_id,row,col]`.
@@ -44,15 +45,6 @@ pub(crate) struct Table {
     pub first_col: i32,
     pub last_row: i32,
     pub headers: Vec<String>,
-}
-
-impl Table {
-    /// Whether `(row, col)` is a data cell of the table: below its field row,
-    /// at most its last data row, and under one of its fields.
-    fn encloses(&self, row: i32, col: i32) -> bool {
-        (self.header_row + 1..=self.last_row).contains(&row)
-            && (self.first_col..self.first_col + self.headers.len() as i32).contains(&col)
-    }
 }
 
 impl Serialize for Table {
@@ -307,6 +299,10 @@ fn regions(sheet: &Sheet) -> Vec<BTreeSet<(i32, i32)>> {
 #[derive(Debug, Clone)]
 struct Block {
     header: Option<i32>,
+    /// A header row that is only one plausible reading of a two-column
+    /// block: its rows are also read as labelled scalars, so no field is lost
+    /// whichever reading the author meant.
+    also_panel: bool,
     top: i32,
     bottom: i32,
     left: i32,
@@ -321,6 +317,7 @@ impl Block {
         let right = cells.iter().map(|(_, c)| *c).max()?;
         Some(Block {
             header,
+            also_panel: false,
             top,
             bottom,
             left,
@@ -357,12 +354,28 @@ fn skeleton(label: &str) -> Option<String> {
 /// so a larger block is a ledger, addressed in full through `t` and `f`.
 const STATEMENT_HANDLES: usize = 120;
 
-/// Whether `formula` reads cells of row `row` only, and at least one: every
-/// reference is an unqualified cell or range of that row, and it names no
-/// workbook name, table or other sheet. A constant formula reads no title.
-fn reads_only_row(formula: &str, row: i32) -> bool {
+/// The most cells of one copied formula a statement may detail as KPIs. A
+/// moved KPI costs about fifteen tokens of a 200-token diff, so a formula
+/// copied over more records than one diff could detail computes a ledger
+/// column: its records stay addressable through `t` and are summarized in
+/// the diff's `other` commitment.
+const KPI_COPIES: usize = 8;
+
+/// What a formula heading reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    /// No cell, name, table or other sheet: a constant or a clock.
+    Nothing,
+    /// Unqualified cells or ranges of the heading's own row, at least one.
+    OwnRow,
+    /// Anything else.
+    Other,
+}
+
+/// Classifies what `formula`, standing in row `row`, reads.
+fn reads(formula: &str, row: i32) -> Reads {
     let (Ok(locale), Ok(language)) = (get_locale(crate::LOCALE), get_language("en")) else {
-        return false;
+        return Reads::Other;
     };
     let body = formula.strip_prefix('=').unwrap_or(formula);
     let mut lexer = Lexer::new(body, LexerMode::A1, locale, language);
@@ -373,29 +386,145 @@ fn reads_only_row(formula: &str, row: i32) -> bool {
             token => tokens.push(token),
         }
         if tokens.len() > 256 {
-            return false;
+            return Reads::Other;
         }
     }
-    let reads = tokens
+    let references = tokens
         .iter()
         .any(|token| matches!(token, TokenType::Reference { .. } | TokenType::Range { .. }));
-    reads
-        && tokens.iter().enumerate().all(|(i, token)| match token {
-            TokenType::Reference { sheet, row: r, .. } => sheet.is_none() && *r == row,
-            TokenType::Range { sheet, left, right } => {
-                sheet.is_none() && left.row == row && right.row == row
+    let own = tokens.iter().enumerate().all(|(i, token)| match token {
+        TokenType::Reference { sheet, row: r, .. } => sheet.is_none() && *r == row,
+        TokenType::Range { sheet, left, right } => {
+            sheet.is_none() && left.row == row && right.row == row
+        }
+        TokenType::Ident(_) => tokens.get(i + 1) == Some(&TokenType::LeftParenthesis),
+        TokenType::QualifiedIdent { .. }
+        | TokenType::StructuredReference { .. }
+        | TokenType::Illegal(_) => false,
+        _ => true,
+    });
+    match (own, references) {
+        (true, true) => Reads::OwnRow,
+        (true, false) => Reads::Nothing,
+        _ => Reads::Other,
+    }
+}
+
+/// Whether `formula` is one lone reference: a cell, a range or a name.
+fn refers(formula: &str) -> bool {
+    let (Ok(locale), Ok(language)) = (get_locale(crate::LOCALE), get_language("en")) else {
+        return false;
+    };
+    let body = formula.strip_prefix('=').unwrap_or(formula);
+    let mut lexer = Lexer::new(body, LexerMode::A1, locale, language);
+    let token = lexer.next_token();
+    lexer.next_token() == TokenType::EOF
+        && matches!(
+            token,
+            TokenType::Reference { .. } | TokenType::Range { .. } | TokenType::Ident(_)
+        )
+}
+
+/// The cells some formula of the committed workbook reads or could read
+/// without an edit to that formula, by tab index.
+#[derive(Default)]
+struct Readers {
+    /// A dynamic reference has no enumerable destination: any cell.
+    anywhere: bool,
+    /// Sheets holding a `#SPILL!` formula, which the content of any cell in
+    /// its way keeps blocked: all of their cells.
+    blocked: BTreeSet<u32>,
+    /// Cells mentioned singly, and the current or possible destinations of
+    /// dynamic references.
+    cells: HashSet<(u32, i32, i32)>,
+    /// Mentioned ranges, by sheet.
+    ranges: HashMap<u32, Vec<lineage::Rect>>,
+}
+
+impl Readers {
+    /// Every formula's static mentions (each reference, range and name it
+    /// spells on any branch, names expanded, as the M3 integrity audit
+    /// reads them), plus, for a formula that can read beyond its own syntax
+    /// (`INDIRECT`, `OFFSET`, a computed range endpoint), the cells the M3
+    /// lineage graph says it reads or may read in the committed state. The
+    /// mentions include the implicit extent of a criteria range read in the
+    /// shape of the range its function walks (`SUMIFS(A1:A2,D1,"x")` reads
+    /// D2). A formula whose spilled values are read is read itself.
+    fn new(book: &Workbook) -> Self {
+        let mut out = Readers::default();
+        let mut dynamic = Vec::new();
+        for (key, mentions) in lineage::static_mentions(&book.model) {
+            for rect in mentions.areas {
+                if (rect.r1, rect.c1) == (rect.r2, rect.c2) {
+                    out.cells.insert((rect.sheet, rect.r1, rect.c1));
+                } else {
+                    out.ranges.entry(rect.sheet).or_default().push(rect);
+                }
             }
-            TokenType::Ident(_) => tokens.get(i + 1) == Some(&TokenType::LeftParenthesis),
-            TokenType::QualifiedIdent { .. }
-            | TokenType::StructuredReference { .. }
-            | TokenType::Illegal(_) => false,
-            _ => true,
-        })
+            if mentions.dynamic {
+                dynamic.push(key);
+            }
+            out.anywhere |= mentions.unbounded;
+            if book.cell_value(key.0, key.1, key.2) == Ok(CellValue::Error("#SPILL!".into())) {
+                out.blocked.insert(key.0);
+            }
+        }
+        for ranges in out.ranges.values_mut() {
+            ranges.sort_unstable();
+            ranges.dedup();
+        }
+        if !dynamic.is_empty() {
+            let Ok(graph) = book.graph() else {
+                out.anywhere = true;
+                return out;
+            };
+            for key in dynamic {
+                let Some(v) = graph.vertex(key) else {
+                    out.anywhere = true;
+                    continue;
+                };
+                out.anywhere |= graph.wild[v];
+                for w in graph.successors(v).iter().chain(graph.possible(v)) {
+                    let (sheet_id, row, col) = graph.nodes[*w as usize].cell;
+                    match book.index(sheet_id) {
+                        Some(sheet) => drop(out.cells.insert((sheet, row, col))),
+                        None => out.anywhere = true,
+                    }
+                }
+            }
+        }
+        // Reading a spilled value reads the formula that spills it.
+        for (sheet, ws) in book.model.workbook.worksheets.iter().enumerate() {
+            let sheet = sheet as u32;
+            for (row, col, cell) in ws.sheet_data.cells() {
+                if let Cell::SpillCell { a, .. } = &*cell {
+                    if out.reads(sheet, row, col) {
+                        out.cells.insert((sheet, a.0, a.1));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn reads(&self, sheet: u32, row: i32, col: i32) -> bool {
+        self.anywhere
+            || self.blocked.contains(&sheet)
+            || self.cells.contains(&(sheet, row, col))
+            || self.ranges.get(&sheet).is_some_and(|ranges| {
+                ranges
+                    .iter()
+                    .any(|r| r.r1 <= row && row <= r.r2 && r.c1 <= col && col <= r.c2)
+            })
+    }
 }
 
 pub(crate) struct Scan<'a> {
     book: &'a Workbook,
     sheets: Vec<Sheet<'a>>,
+    /// The cells, by tab index, that a schema name denotes individually.
+    named: BTreeSet<(usize, i32, i32)>,
+    readers: Readers,
 }
 
 impl<'a> Scan<'a> {
@@ -434,7 +563,39 @@ impl<'a> Scan<'a> {
                 }
             }
         }
-        Scan { book, sheets }
+        let named = book
+            .names
+            .iter()
+            .filter_map(|(name, _)| book.named_area(name).ok())
+            .filter(|(_, area)| area.is_cell())
+            .map(|(_, area)| (area.sheet as usize, area.top, area.left))
+            .collect();
+        Scan {
+            book,
+            sheets,
+            named,
+            readers: Readers::new(book),
+        }
+    }
+
+    /// Whether no formula reads the cell: editing or clearing it moves no
+    /// other cell of the committed workbook. Only such a cell may go without
+    /// a read route, see [`Scan::fallback`].
+    fn unread(&self, index: usize, (row, col): (i32, i32)) -> bool {
+        !self.readers.reads(index as u32, row, col)
+    }
+
+    /// Whether `(r, c)` is caption text: authored literal text that no
+    /// formula reads, with no occupied cell directly left or right of it. A
+    /// label beside its value (`Status | HOLD`) is a labelled line, not a
+    /// caption, and so is any text a formula reads.
+    fn captions(&self, index: usize, (r, c): (i32, i32)) -> bool {
+        let sheet = &self.sheets[index];
+        sheet.kind((r, c)) == Some(Kind::Literal)
+            && self.is_text(index, (r, c))
+            && !sheet.cells.contains_key(&(r, c - 1))
+            && !sheet.cells.contains_key(&(r, c + 1))
+            && self.unread(index, (r, c))
     }
 
     fn is_text(&self, sheet: usize, (row, col): (i32, i32)) -> bool {
@@ -445,20 +606,26 @@ impl<'a> Scan<'a> {
     }
 
     /// A cell that can title a column: a literal, a formula computing text,
-    /// or a computed tick (`=K3+1`) that reads only titles of its own row and
-    /// stands over authored values rather than over more formulas.
+    /// a computed tick (`=K3+1`) that reads only titles of its own row and is
+    /// not copied into the cell below it, or a heading that reads no cell
+    /// (`=YEAR(TODAY())`) over an authored value.
     fn titles(&self, index: usize, at: (i32, i32)) -> bool {
         let sheet = &self.sheets[index];
-        match sheet.kind(at) {
-            Some(Kind::Literal) => true,
-            Some(Kind::Formula(..)) => {
-                self.is_text(index, at)
-                    || (!matches!(
-                        sheet.kind((at.0 + 1, at.1)),
-                        Some(Kind::Formula(..) | Kind::Spill)
-                    ) && sheet.raw(at).is_some_and(|f| reads_only_row(f, at.0)))
-            }
-            _ => false,
+        let kind = sheet.kind(at);
+        if kind == Some(Kind::Literal) {
+            return true;
+        }
+        if !matches!(kind, Some(Kind::Formula(..))) {
+            return false;
+        }
+        if self.is_text(index, at) {
+            return true;
+        }
+        let below = sheet.kind((at.0 + 1, at.1));
+        match sheet.raw(at).map_or(Reads::Other, |f| reads(f, at.0)) {
+            Reads::OwnRow => below != kind && below != Some(Kind::Spill),
+            Reads::Nothing => !matches!(below, Some(Kind::Formula(..) | Kind::Spill)),
+            Reads::Other => false,
         }
     }
 
@@ -466,6 +633,8 @@ impl<'a> Scan<'a> {
     /// first row below any captions: a caption row is authored text sparser
     /// than the all-text row under it. Two or more captions above one field
     /// row title side-by-side tables; each owns the columns up to the next.
+    /// A row above the field row that is not all captions (see
+    /// [`Scan::captions`]) is a labelled line of its own.
     fn split(&self, index: usize, region: BTreeSet<(i32, i32)>) -> Vec<Block> {
         let sheet = &self.sheets[index];
         let Some(block) = Block::new(region, None) else {
@@ -480,11 +649,30 @@ impl<'a> Scan<'a> {
                     && self.is_text(index, (r, c))
             })
         };
+        // A line above the field row, such as a total, starts with a label.
+        let labelled = |r: i32| {
+            sheet.kind((r, block.left)) == Some(Kind::Literal)
+                && self.is_text(index, (r, block.left))
+        };
+        // Several captions over a field row are told apart from a sparse
+        // field row over text records by the records: some value under a
+        // field row is not text.
+        let records = |r: i32| r + 1 > block.bottom || !text(r + 1, false);
+        // A labelled line as wide as the all-text row below it is still a
+        // line when one of its values cannot title a column, such as a
+        // total computed from the records.
+        let line = |r: i32| {
+            labelled(r)
+                && !block
+                    .row(r)
+                    .all(|c| c == block.left || self.titles(index, (r, c)))
+        };
         let mut h = block.top;
         while h < block.bottom
-            && text(h, true)
+            && (text(h, true) || labelled(h))
             && text(h + 1, false)
-            && block.row(h).count() < block.row(h + 1).count()
+            && (block.row(h).count() < block.row(h + 1).count() || line(h))
+            && (block.row(h).count() == 1 || records(h + 1))
         {
             h += 1;
         }
@@ -493,6 +681,30 @@ impl<'a> Scan<'a> {
             && fields.len() >= 2
             && fields.iter().all(|&c| self.titles(index, (h, c)))
             && (fields[0] != block.left || fields.iter().any(|&c| self.is_text(index, (h, c))));
+        // Two columns of labelled lines under a label and a heading formula
+        // that only refers to one cell or name, or reads nothing at all
+        // (`Service | =RateYear` over `Site visit | =47.25*2`), are a
+        // table under a computed heading or a panel of results alike.
+        let heading = block.right == block.left + 1
+            && h < block.bottom
+            && fields == [block.left, block.right]
+            && labelled(h)
+            && sheet.is_formula((h, block.right))
+            && !self.is_text(index, (h, block.right))
+            && sheet
+                .raw((h, block.right))
+                .is_some_and(|f| reads(f, h) == Reads::Nothing || refers(f))
+            && block
+                .rows()
+                .iter()
+                .filter(|r| **r > h)
+                .all(|&r| labelled(r));
+        let header = header || heading;
+        // A computed numeric heading may equally be a labelled result.
+        let weak = header
+            && fields
+                .iter()
+                .any(|&c| sheet.is_formula((h, c)) && !self.is_text(index, (h, c)));
         // Fail-safe: a block too large to list as a panel, cell by cell,
         // whose first row is authored (literals and formulas, some text) is
         // read as a table under that row, so every record stays addressable
@@ -519,16 +731,29 @@ impl<'a> Scan<'a> {
             .filter(|(r, _)| *r >= h)
             .copied()
             .collect();
-        let mut starts: Vec<i32> = if h > block.top {
+        // Lines above the field row that are not all captions are labelled
+        // results of their own.
+        let captions = |r: i32| block.row(r).all(|c| self.captions(index, (r, c)));
+        let lines: BTreeSet<(i32, i32)> = block
+            .cells
+            .iter()
+            .filter(|(r, _)| *r < h && !captions(*r))
+            .copied()
+            .collect();
+        let mut out: Vec<Block> = Block::new(lines, None).into_iter().collect();
+        let mut starts: Vec<i32> = if h > block.top && captions(h - 1) {
             block.row(h - 1).collect()
         } else {
             Vec::new()
         };
         if starts.len() < 2 {
-            return Block::new(body, Some(h)).into_iter().collect();
+            if let Some(mut table) = Block::new(body, Some(h)) {
+                table.also_panel = weak && table.right == table.left + 1;
+                out.push(table);
+            }
+            return out;
         }
         starts[0] = block.left;
-        let mut out = Vec::new();
         for (i, &start) in starts.iter().enumerate() {
             let end = starts.get(i + 1).map_or(block.right, |next| next - 1);
             let cells = body
@@ -562,12 +787,17 @@ impl<'a> Scan<'a> {
         // in its label column and within its span, continues it when it is
         // record-shaped, holding a value under a field beside the label
         // column. A note or caption below a table is not a record, and every
-        // data offset must resolve inside the records themselves.
+        // data offset must resolve inside the records themselves. A cell the
+        // schema names on its own is a separate parameter, not a record field.
         let record = |block: &Block| {
             block
                 .cells
                 .iter()
                 .any(|&(r, c)| c > block.left && !self.is_text(index, (r, c)))
+                && !block
+                    .cells
+                    .iter()
+                    .any(|&(r, c)| self.named.contains(&(index, r, c)))
         };
         let mut merged: Vec<Block> = Vec::new();
         for block in blocks {
@@ -599,17 +829,32 @@ impl<'a> Scan<'a> {
                 _ => {}
             }
         };
-        for block in merged {
-            let Some(h) = block.header else {
-                // A header-less panel of labelled results.
-                for r in block.rows() {
-                    let Some(row_label) = sheet
-                        .raw((r, block.left))
-                        .filter(|_| sheet.kind((r, block.left)) == Some(Kind::Literal))
-                    else {
-                        continue;
-                    };
-                    let values: Vec<i32> = block.row(r).filter(|c| *c > block.left).collect();
+        // The labelled cells of a header-less panel of results. A row may
+        // pair several labels with their values: a text label after a value
+        // and before another value starts a new pair.
+        let label =
+            |at: (i32, i32)| sheet.kind(at) == Some(Kind::Literal) && self.is_text(index, at);
+        let panel = |block: &Block, emit: &mut dyn FnMut(String, (i32, i32))| {
+            for r in block.rows() {
+                let Some(first) = sheet
+                    .raw((r, block.left))
+                    .filter(|_| sheet.kind((r, block.left)) == Some(Kind::Literal))
+                else {
+                    continue;
+                };
+                let cells: Vec<i32> = block.row(r).filter(|c| *c > block.left).collect();
+                let mut pairs: Vec<(&str, Vec<i32>)> = vec![(first, Vec::new())];
+                for (i, &c) in cells.iter().enumerate() {
+                    let previous = if i == 0 { block.left } else { cells[i - 1] };
+                    let starts = label((r, c))
+                        && !label((r, previous))
+                        && cells.get(i + 1).is_some_and(|&next| !label((r, next)));
+                    match (starts, sheet.raw((r, c))) {
+                        (true, Some(text)) => pairs.push((text, Vec::new())),
+                        _ => pairs.last_mut().map_or((), |(_, values)| values.push(c)),
+                    }
+                }
+                for (row_label, values) in pairs {
                     for &c in &values {
                         let name = if values.len() == 1 {
                             row_label.to_string()
@@ -619,14 +864,33 @@ impl<'a> Scan<'a> {
                         emit(name, (r, c));
                     }
                 }
+            }
+        };
+        for block in merged {
+            let Some(h) = block.header else {
+                panel(&block, &mut emit);
                 continue;
             };
+            if block.also_panel {
+                panel(&block, &mut emit);
+            }
             let headers: Vec<String> = (block.left..=block.right)
                 .map(|c| {
                     let field = block.cells.contains(&(h, c)).then(|| sheet.raw((h, c)));
                     field.flatten().unwrap_or_default().to_string()
                 })
                 .collect();
+            // A header repeated within one table names no column uniquely, so
+            // each of its cells is also listed under the header and its own
+            // address.
+            for (j, header) in headers.iter().enumerate() {
+                if headers.iter().filter(|x| *x == header).count() > 1 {
+                    let c = block.left + j as i32;
+                    for r in (h + 1..=block.bottom).filter(|r| block.cells.contains(&(*r, c))) {
+                        emit(format!("{header} @{}{r}", column_letters(c)), (r, c));
+                    }
+                }
+            }
             // A statement's lines are named in words and some of its values are
             // calculated; each cell is then addressable by its line and column
             // titles. Lines must stay distinct with their digits erased:
@@ -644,6 +908,14 @@ impl<'a> Scan<'a> {
                 .filter(|label| skeleton(label).is_some())
             };
             let body: Vec<i32> = block.rows().into_iter().filter(|r| *r > h).collect();
+            let mut copies: BTreeMap<(bool, i32), usize> = BTreeMap::new();
+            for &(r, c) in &block.cells {
+                if let (true, true, Some(Kind::Formula(array, f))) =
+                    (r > h, c > block.left, sheet.kind((r, c)))
+                {
+                    *copies.entry((array, f)).or_default() += 1;
+                }
+            }
             let mut words = BTreeSet::new();
             let statement = block
                 .cells
@@ -658,7 +930,8 @@ impl<'a> Scan<'a> {
                     .iter()
                     .map(|&r| block.row(r).filter(|c| *c > block.left).count())
                     .sum::<usize>()
-                    <= STATEMENT_HANDLES;
+                    <= STATEMENT_HANDLES
+                && copies.values().all(|n| *n <= KPI_COPIES);
             if statement {
                 for &r in &body {
                     let Some(row_label) = line(r) else { continue };
@@ -676,6 +949,158 @@ impl<'a> Scan<'a> {
                 headers,
             });
         }
+    }
+
+    /// Read routes for the fields of one sheet that no table, parameter or
+    /// KPI locates, so that no layout rule can lose a field. Every authored
+    /// cell is a field unless no formula reads it ([`Scan::unread`]) and it
+    /// is one of the things the locked catalogues give no route: literal
+    /// text or a formula that is the only authored cell of its group of
+    /// touching cells (a title or note; an unlabelled result, which has no
+    /// authored label to be found under, with the values it spills); or a
+    /// caption ([`Scan::captions`]) in the all-caption rows directly above a
+    /// table's field row and within its columns, each such row sparser than
+    /// the next. So a cell without a route is inert by construction:
+    /// whatever it is changed to, no other cell moves. A field has a
+    /// route at its own address when it is a `p` or `k` cell, lies in a `t`
+    /// column whose header is unique in its table (header row included; a
+    /// blank corner over row keys counts), or is literal text that labels the
+    /// nearest cell to its right: that cell is a `p` or `k` keyed by the text
+    /// (`Cash`, `Cash / Closing`) or by a schema name. Each vertical run of
+    /// unrouted fields becomes a one-column table under the text directly
+    /// above it, or else under its own first cell; side-by-side runs over the
+    /// same rows share one table. A fallback header is always the authored
+    /// input of its cell, so it never names a field wrongly.
+    fn fallback(
+        &self,
+        index: usize,
+        tables: &[Table],
+        params: &[Entry],
+        kpis: &[Entry],
+        names: &BTreeSet<Entry>,
+    ) -> Vec<Table> {
+        let sheet = &self.sheets[index];
+        let entries: BTreeSet<(i32, i32)> = params
+            .iter()
+            .chain(kpis)
+            .filter(|e| e.sheet_id == sheet.id)
+            .map(|e| (e.row, e.col))
+            .collect();
+        let mut labels: BTreeMap<(u32, i32, i32), Vec<Key>> = BTreeMap::new();
+        for e in params.iter().chain(kpis).filter(|e| e.sheet_id == sheet.id) {
+            labels
+                .entry((e.sheet_id, e.row, e.col))
+                .or_default()
+                .push((e.label.as_str(), names.contains(e)));
+        }
+        let mut columns: BTreeSet<(i32, i32, i32)> = BTreeSet::new();
+        for table in tables.iter().filter(|t| t.sheet_id == sheet.id) {
+            for (j, header) in table.headers.iter().enumerate() {
+                if table.headers.iter().filter(|x| *x == header).count() == 1 {
+                    columns.insert((table.first_col + j as i32, table.header_row, table.last_row));
+                }
+            }
+        }
+        let in_table = |(r, c): (i32, i32)| {
+            columns
+                .range((c, i32::MIN, i32::MIN)..=(c, r, i32::MAX))
+                .any(|&(_, top, bottom)| top <= r && r <= bottom)
+        };
+        let text =
+            |at: (i32, i32)| sheet.kind(at) == Some(Kind::Literal) && self.is_text(index, at);
+        let heads: Vec<(i32, i32, i32)> = tables
+            .iter()
+            .filter(|t| t.sheet_id == sheet.id)
+            .map(|t| {
+                (
+                    t.header_row,
+                    t.first_col,
+                    t.first_col + t.headers.len() as i32 - 1,
+                )
+            })
+            .collect();
+        let mut fields: BTreeSet<(i32, i32)> = BTreeSet::new();
+        for region in regions(sheet) {
+            let authored = |at: &(i32, i32)| sheet.raw(*at).is_some_and(|raw| !raw.is_empty());
+            let alone = region.iter().filter(|at| authored(at)).count() == 1;
+            let row = |r: i32| region.range((r, i32::MIN)..=(r, i32::MAX));
+            let caption = |(r, c): (i32, i32)| {
+                heads.iter().any(|&(h, left, right)| {
+                    h > r
+                        && (left..=right).contains(&c)
+                        && row(h).next().is_some()
+                        && (r..h).all(|k| {
+                            row(k).all(|&at| self.captions(index, at))
+                                && row(k).count() < row(k + 1).count()
+                        })
+                })
+            };
+            let exempt = |at: (i32, i32)| {
+                let shape = if sheet.is_formula(at) {
+                    alone
+                } else {
+                    text(at) && (alone || caption(at))
+                };
+                shape && self.unread(index, at)
+            };
+            fields.extend(region.iter().filter(|at| authored(at) && !exempt(**at)));
+        }
+        let mut lost: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
+        for &(r, c) in &fields {
+            if entries.contains(&(r, c)) || in_table((r, c)) {
+                continue;
+            }
+            let row_label = text((r, c))
+                && sheet.raw((r, c)).is_some_and(|raw| {
+                    let line = format!("{raw} / ");
+                    sheet
+                        .cells
+                        .range((r, c + 1)..=(r, i32::MAX))
+                        .next()
+                        .and_then(|(at, _)| labels.get(&(sheet.id, at.0, at.1)))
+                        .is_some_and(|keys| {
+                            keys.iter()
+                                .any(|(key, named)| *named || *key == raw || key.starts_with(&line))
+                        })
+                });
+            if !row_label {
+                lost.entry(c).or_default().push(r);
+            }
+        }
+        let mut runs: Vec<(i32, i32, i32)> = Vec::new();
+        for (c, rows) in lost {
+            let mut top = rows[0];
+            for (i, &r) in rows.iter().enumerate() {
+                if rows.get(i + 1) != Some(&(r + 1)) {
+                    let head = if text((top - 1, c)) { top - 1 } else { top };
+                    runs.push((head, r, c));
+                    if let Some(&next) = rows.get(i + 1) {
+                        top = next;
+                    }
+                }
+            }
+        }
+        runs.sort();
+        let mut out: Vec<Table> = Vec::new();
+        for (top, bottom, c) in runs {
+            let header = sheet.raw((top, c)).unwrap_or_default().to_string();
+            if let Some(table) = out.last_mut().filter(|t| {
+                (t.header_row, t.last_row) == (top, bottom)
+                    && t.first_col + t.headers.len() as i32 == c
+                    && !t.headers.contains(&header)
+            }) {
+                table.headers.push(header);
+                continue;
+            }
+            out.push(Table {
+                sheet_id: sheet.id,
+                header_row: top,
+                first_col: c,
+                last_row: bottom,
+                headers: vec![header],
+            });
+        }
+        out
     }
 
     /// Disjoint rectangles covering every copied formula of one sheet.
@@ -716,6 +1141,9 @@ impl<'a> Scan<'a> {
 }
 
 type Rect = (i32, i32, i32, i32);
+
+/// A catalogue key, and whether it is a schema name.
+type Key<'a> = (&'a str, bool);
 
 /// Each row's maximal runs, stacked down while consecutive rows share a span.
 fn stacked_runs(cells: &BTreeSet<(i32, i32)>) -> Vec<Rect> {
@@ -923,6 +1351,42 @@ fn coalesce(mut rects: Vec<Rect>) -> Vec<Rect> {
         }
     }
 }
+/// Makes every final key unique on its sheet, so each cell keeps a unique
+/// read route under its authored label while a bare, ambiguous label binds
+/// nothing. A key is qualified by appending ` @` and its own cell address.
+/// A key that already ends in its own address (`Net @B4` at B4) or is a
+/// schema name is canonical: it denotes that one cell, and no other entry can
+/// end in the same address. Among entries sharing a key, every non-canonical
+/// one is qualified, including an authored label that merely looks like
+/// another cell's qualified key (`Net @B4` at B12 becomes `Net @B4 @B12`).
+/// Each pass turns at least one entry canonical and never renames a canonical
+/// one, so the loop ends with no duplicates among the final keys.
+fn disambiguate(entries: &mut [Entry], names: &BTreeSet<Entry>) {
+    let suffix = |e: &Entry| format!(" @{}{}", column_letters(e.col), e.row);
+    let canonical = |e: &Entry| names.contains(e) || e.label.ends_with(&suffix(e));
+    for _ in 0..=entries.len() {
+        let mut groups: BTreeMap<(u32, String), Vec<usize>> = BTreeMap::new();
+        for (i, e) in entries.iter().enumerate() {
+            groups
+                .entry((e.sheet_id, e.label.clone()))
+                .or_default()
+                .push(i);
+        }
+        let mut renamed = false;
+        for members in groups.into_values().filter(|m| m.len() > 1) {
+            let keep = members.iter().copied().find(|&i| canonical(&entries[i]));
+            for i in members.into_iter().filter(|i| Some(*i) != keep) {
+                let qualified = format!("{}{}", entries[i].label, suffix(&entries[i]));
+                entries[i].label = qualified;
+                renamed = true;
+            }
+        }
+        if !renamed {
+            return;
+        }
+    }
+}
+
 fn column_letters(mut col: i32) -> String {
     let mut out = Vec::new();
     while col > 0 {
@@ -1016,12 +1480,20 @@ impl Workbook {
         let places: BTreeSet<(u32, i32, i32)> =
             named.iter().map(|e| (e.sheet_id, e.row, e.col)).collect();
         params.retain(|e| !places.contains(&(e.sheet_id, e.row, e.col)));
+        let names: BTreeSet<Entry> = named.iter().cloned().collect();
         params.extend(named);
+        for index in 0..scan.sheets.len() {
+            let routes = scan.fallback(index, &tables, &params, &kpis, &names);
+            tables.extend(routes);
+        }
         let tab = |id: u32| self.ids.iter().position(|x| *x == id).unwrap_or(usize::MAX);
         let order = |e: &Entry| (tab(e.sheet_id), e.row, e.col, e.label.clone());
         params.sort_by_key(order);
         params.dedup();
         kpis.sort_by_key(order);
+        kpis.dedup();
+        disambiguate(&mut params, &names);
+        disambiguate(&mut kpis, &names);
         tables.sort_by_key(|t| (tab(t.sheet_id), t.header_row, t.first_col));
         templates.sort_by_key(|t| (tab(t.sheet_id), t.top, t.left));
         (
@@ -1036,9 +1508,18 @@ impl Workbook {
     }
 
     /// A token-minimal semantic catalogue of the committed workbook as one
-    /// compact JSON object, or `Err` when the complete catalogue exceeds
-    /// `token_budget` o200k_base tokens. Read-only, apart from remembering
-    /// the handles of the last successful description for later patches.
+    /// compact JSON object, or `Err` when the complete catalogue does not
+    /// provably fit `token_budget` o200k_base tokens. Read-only, apart from
+    /// remembering the handles of the last successful description for later
+    /// patches.
+    ///
+    /// An o200k_base token spans at least one UTF-8 byte, so a text no longer
+    /// in bytes than the budget always fits. A longer one is counted exactly
+    /// and refused as `{"code":"BudgetExceeded","budget","required"}` with
+    /// `required` its exact token count. A build without `exact_tokens` has
+    /// no tokenizer: it refuses a longer text as
+    /// `{"code":"BudgetUnverified","budget","upper_bound_bytes"}`. Either
+    /// refusal keeps the previous handles. `usize::MAX` is unbounded.
     pub fn describe_model(&self, token_budget: usize) -> Result<String, String> {
         let (catalogue, templates) = self.catalogue();
         let text = serde_json::to_string(&Wire {
@@ -1050,31 +1531,36 @@ impl Workbook {
             f: &templates,
         })
         .map_err(|e| e.to_string())?;
-        // A token spans at least one byte, so a short enough text always fits.
         if text.len() > token_budget {
             #[cfg(feature = "exact_tokens")]
             {
-                let tokens = count_tokens(&text);
-                if tokens > token_budget {
-                    return Err(format!(
-                        "the complete catalogue needs {tokens} o200k_base tokens, over the budget of {token_budget}"
-                    ));
+                let required = count_tokens(&text);
+                if required > token_budget {
+                    return Err(serde_json::json!({
+                        "code": "BudgetExceeded",
+                        "budget": token_budget,
+                        "required": required,
+                    })
+                    .to_string());
                 }
             }
             #[cfg(not(feature = "exact_tokens"))]
-            return Err(format!(
-                "the complete catalogue is {} bytes, over the budget of {token_budget}, and this build \
-                 cannot count o200k_base tokens exactly (feature exact_tokens)",
-                text.len()
-            ));
+            return Err(serde_json::json!({
+                "code": "BudgetUnverified",
+                "budget": token_budget,
+                "upper_bound_bytes": text.len(),
+            })
+            .to_string());
         }
         *self.handles.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(catalogue));
         Ok(text)
     }
 
-    /// Applies named parameter, KPI, table and named-range writes as one M2
-    /// batch, resolved against the last successful [`Workbook::describe_model`],
-    /// and returns only the scoped diff of moved outputs.
+    /// Applies scalar-parameter (`p`) and fixed named-range (`n`) writes as
+    /// one M2 batch, resolved against the last successful
+    /// [`Workbook::describe_model`], and returns only the scoped diff of moved
+    /// outputs. Only the schema and a unique `p` grant a write: a `t` or `k`
+    /// handle is read-only and rejects the whole batch as `UndeclaredExtent`.
     pub fn apply_semantic_patch(
         &mut self,
         ops: &str,
@@ -1120,10 +1606,11 @@ impl Workbook {
             let text = |j: usize| op.get(j).and_then(Value::as_str);
             let index = |j: usize| op.get(j).and_then(Value::as_u64);
             let (sheet_id, row, col, input) = match (kind, op.len()) {
-                ("p" | "k", 4) => {
+                ("t" | "k", _) => return Err(undeclared(i, kind)),
+                ("p", 4) => {
                     let (Some(sheet), Some(label), Some(input)) = (text(1), text(2), text(3))
                     else {
-                        return Err(fail("expected [kind,sheet_name,label,input]"));
+                        return Err(fail("expected [\"p\",sheet_name,label,input]"));
                     };
                     let ids: Vec<u32> = handles
                         .sheets
@@ -1131,45 +1618,14 @@ impl Workbook {
                         .filter(|(_, name)| name == sheet)
                         .map(|(id, _)| *id)
                         .collect();
-                    let entries = if kind == "p" {
-                        &handles.params
-                    } else {
-                        &handles.kpis
-                    };
-                    let mut found = entries
+                    let mut found = handles
+                        .params
                         .iter()
                         .filter(|e| e.label == label && ids.contains(&e.sheet_id));
                     let (Some(e), None) = (found.next(), found.next()) else {
-                        return Err(fail("no unique handle with that sheet and label"));
+                        return Err(fail("no unique parameter with that sheet and label"));
                     };
                     (e.sheet_id, e.row, e.col, input)
-                }
-                ("t", 5) => {
-                    let (Some(t), Some(header), Some(offset), Some(input)) =
-                        (index(1), text(2), index(3), text(4))
-                    else {
-                        return Err(fail("expected [\"t\",table,header,row_offset,input]"));
-                    };
-                    let table = usize::try_from(t)
-                        .ok()
-                        .and_then(|t| handles.tables.get(t))
-                        .ok_or_else(|| fail("unknown table"))?;
-                    let mut found = table
-                        .headers
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, h)| *h == header);
-                    let (Some((c, _)), None) = (found.next(), found.next()) else {
-                        return Err(fail("no unique column with that header"));
-                    };
-                    let row = i32::try_from(offset)
-                        .ok()
-                        .and_then(|o| table.header_row.checked_add(1)?.checked_add(o));
-                    let col = table.first_col + c as i32;
-                    match row {
-                        Some(row) if table.encloses(row, col) => (table.sheet_id, row, col, input),
-                        _ => return Err(fail("row offset outside the table's data rows")),
-                    }
                 }
                 ("n", 5) => {
                     let (Some(name), Some(dr), Some(dc), Some(input)) =
@@ -1265,19 +1721,32 @@ impl Workbook {
     }
 }
 
+/// The typed rejection of a write through a read-only `t` or `k` handle.
+fn undeclared(op: usize, kind: &str) -> String {
+    serde_json::json!({
+        "code": "UndeclaredExtent",
+        "op": op,
+        "kind": kind,
+        "hint": "t and k handles are read-only and grant no write. Install a fixed named range \
+                 for the cells in with_schema, describe again, and write them with \
+                 [\"n\",name,row_offset,col_offset,input]; a single labelled input can use p.",
+    })
+    .to_string()
+}
+
 /// The semantic projection of one committed M2 batch.
 fn scoped_diff(diff: &MutationDiff, kpis: &[Entry]) -> Result<String, String> {
-    let index: HashMap<(u32, i32, i32), usize> = kpis
-        .iter()
-        .enumerate()
-        .map(|(i, e)| ((e.sheet_id, e.row, e.col), i))
-        .collect();
+    // Every published handle of a cell receives its endpoints.
+    let mut index: HashMap<(u32, i32, i32), Vec<usize>> = HashMap::new();
+    for (i, e) in kpis.iter().enumerate() {
+        index.entry((e.sheet_id, e.row, e.col)).or_default().push(i);
+    }
     let mut moved: Vec<(usize, &CellValue, &CellValue)> = Vec::new();
     let mut other = Sha256::new();
     let mut count = 0usize;
     for change in &diff.recomputed_dependents {
         match index.get(&(change.sheet_id, change.row, change.col)) {
-            Some(i) => moved.push((*i, &change.before, &change.after)),
+            Some(ids) => moved.extend(ids.iter().map(|i| (*i, &change.before, &change.after))),
             None => {
                 count += 1;
                 let record = (
@@ -1356,6 +1825,7 @@ mod tests {
             ("Rate".to_string(), "Inputs!$C$5".to_string()),
             ("Window".to_string(), "Inputs!$B$9:$C$10".to_string()),
             ("Total".to_string(), "'Report'!$C$3".to_string()),
+            ("Quantities".to_string(), "Sheet1!$B$2:$B$6".to_string()),
         ];
         let mut book = Workbook::with_schema(&sheets, &names).unwrap();
         let mut cells = vec![
@@ -1452,8 +1922,42 @@ mod tests {
             ])
         );
         assert_eq!(book.describe_model(1500).unwrap(), text);
-        assert!(book.describe_model(1).is_err());
+        let refused: Value = serde_json::from_str(&book.describe_model(1).unwrap_err()).unwrap();
+        #[cfg(feature = "exact_tokens")]
+        {
+            assert_eq!(refused["code"], "BudgetExceeded");
+            assert_eq!(refused["required"], count_tokens(&text));
+        }
+        #[cfg(not(feature = "exact_tokens"))]
+        {
+            assert_eq!(refused["code"], "BudgetUnverified");
+            assert_eq!(refused["upper_bound_bytes"], text.len());
+        }
+        assert_eq!(refused["budget"], 1);
         assert_eq!(book.describe_model(1500).unwrap(), text);
+    }
+
+    #[cfg(not(feature = "exact_tokens"))]
+    #[test]
+    fn describe_without_a_tokenizer_admits_only_by_byte_bound() {
+        let book = book();
+        let text = book.describe_model(usize::MAX).unwrap();
+        assert_eq!(book.describe_model(text.len()).unwrap(), text);
+        let refused: Value =
+            serde_json::from_str(&book.describe_model(text.len() - 1).unwrap_err()).unwrap();
+        assert_eq!(
+            refused,
+            serde_json::json!({
+                "code": "BudgetUnverified",
+                "budget": text.len() - 1,
+                "upper_bound_bytes": text.len(),
+            })
+        );
+        assert!(refused.get("required").is_none());
+        let before = book.handles.lock().unwrap().clone().unwrap();
+        assert!(book.describe_model(1).is_err());
+        let after = book.handles.lock().unwrap().clone().unwrap();
+        assert!(Arc::ptr_eq(&before, &after));
     }
 
     #[test]
@@ -1502,10 +2006,25 @@ mod tests {
         assert_eq!(diff["k"], serde_json::json!([[1], base64(&pair)]));
         assert_eq!(diff["other"][0], 10);
         assert_eq!(book.cell_input(40, 10, 3).unwrap().as_deref(), Some("x"));
+        // Table and KPI handles are read routes: an otherwise valid write
+        // through one rejects the whole batch, typed, without a transaction.
+        for denied in [
+            r#"[["p","Inputs","Rate","2"],["t",0,"Qty",0,"=1/0"]]"#,
+            r#"[["k","Report","Scaled","2"]]"#,
+        ] {
+            let error: Value =
+                serde_json::from_str(&book.apply_semantic_patch(denied, 0, 1).unwrap_err())
+                    .unwrap();
+            assert_eq!(error["code"], "UndeclaredExtent", "{denied}");
+            assert!(error["hint"].as_str().unwrap().contains("with_schema"));
+        }
+        assert_eq!(book.cell_input(40, 5, 3).unwrap().as_deref(), Some("1"));
+        assert_eq!(book.cell_input(1, 2, 2).unwrap().as_deref(), Some("4"));
         let text = book
-            .apply_semantic_patch(r#"[["t",0,"Qty",0,"=1/0"]]"#, 0, 1)
+            .apply_semantic_patch(r#"[["n","Quantities",0,0,"=1/0"]]"#, 0, 1)
             .unwrap();
         let diff: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(diff["tx"], 4);
         assert_eq!(diff["k"][0], serde_json::json!([0, 1]));
         assert_eq!(diff["k"][1][0][1], serde_json::json!(["error", "#DIV/0!"]));
     }
@@ -1810,11 +2329,18 @@ mod tests {
                 (7, *r, 4, freight.as_str()),
             ]);
         }
-        let mut book = load(&sheets, &[], &cells);
+        let names = [
+            ("Lots".to_string(), "Data!$A$11:$C$11".to_string()),
+            ("Customers".to_string(), "Data!$A$21:$A$24".to_string()),
+        ];
+        let mut book = load(&sheets, &names, &cells);
         let digest: Value = serde_json::from_str(&book.describe_model(1500).unwrap()).unwrap();
+        // The constant over an input may also be a field row: both readings
+        // are kept, so the result and the input keep their labels.
         assert_eq!(
             digest["t"],
             serde_json::json!([
+                [1, 6, 2, 7, ["Units", "=2*3"]],
                 [7, 2, 1, 3, ["Receipt number", "Pallet count"]],
                 [7, 2, 5, 4, ["Account", "Opening", "Closing"]],
                 [7, 10, 1, 11, ["SKU", "2027", "=B10+1"]],
@@ -1851,8 +2377,12 @@ mod tests {
         );
         let note = book.cell_input(7, 5, 1).unwrap();
         for outside in [
-            r#"[["t",0,"Receipt number",0,"RC-1"],["t",0,"Receipt number",2,"RC-999999"]]"#,
-            r#"[["t",0,"Receipt number",1,"RC-999999"]]"#,
+            r#"[["t",1,"Receipt number",0,"RC-1"],["t",1,"Receipt number",2,"RC-999999"]]"#,
+            r#"[["t",1,"Receipt number",1,"RC-999999"]]"#,
+            r#"[["t",1,"Receipt number",0,"RC-1"]]"#,
+            r#"[["p","Data","Cash / Opening","41"],["t",3,"=B10+1",0,"4"]]"#,
+            r#"[["n","Lots",1,0,"4"]]"#,
+            r#"[["n","Customers",0,1,"Redwood Tea"]]"#,
         ] {
             assert!(
                 book.apply_semantic_patch(outside, 0, 1).is_err(),
@@ -1861,17 +2391,152 @@ mod tests {
         }
         assert_eq!(book.cell_input(7, 5, 1).unwrap(), note);
         assert_eq!(book.cell_input(7, 3, 1).unwrap().as_deref(), Some("RC-802"));
+        assert_eq!(book.cell_input(7, 3, 6).unwrap().as_deref(), Some("40"));
         book.apply_semantic_patch(
-            r#"[["p","Data","Cash / Opening","41"],["t",2,"=B10+1",0,"4"],["t",3,"Bill to",3,"Redwood Tea"]]"#,
+            r#"[["p","Data","Cash / Opening","41"],["n","Lots",0,2,"4"],["n","Customers",3,0,"Redwood Tea"]]"#,
             0,
             1,
         )
         .unwrap();
+        assert_eq!(book.cell_input(7, 3, 6).unwrap().as_deref(), Some("41"));
         assert_eq!(book.cell_input(7, 11, 3).unwrap().as_deref(), Some("4"));
         assert_eq!(
             book.cell_input(7, 24, 1).unwrap().as_deref(),
             Some("Redwood Tea")
         );
+    }
+
+    #[test]
+    fn round_three_fields_keep_their_authored_labels() {
+        let sheets = [(1, "Sheet1".to_string()), (4, "Leases".to_string())];
+        let names = [
+            ("ReceiptRows".to_string(), "Leases!$A$31:$B$31".to_string()),
+            ("RetentionYears".to_string(), "Leases!$B$33".to_string()),
+        ];
+        let mut cells: Vec<(u32, i32, i32, String)> = vec![
+            // A calculated year tick over calculated rents.
+            (4, 2, 1, "Lease ID".into()),
+            (4, 2, 2, "2022".into()),
+            (4, 2, 3, "=B2+1".into()),
+            (4, 3, 1, "LC-3901".into()),
+            (4, 3, 2, "1201".into()),
+            (4, 3, 3, "=B3+250".into()),
+            // A heading that reads the clock.
+            (4, 6, 1, "Lease ID".into()),
+            (4, 6, 2, "=YEAR(TODAY())".into()),
+            (4, 7, 1, "LC-3902".into()),
+            (4, 7, 2, "1451".into()),
+            // A total above the field row of a one-record register.
+            (4, 10, 1, "Total freight".into()),
+            (4, 10, 4, "=SUM(D12:D12)".into()),
+            (4, 11, 1, "Waybill".into()),
+            (4, 11, 2, "Pallets".into()),
+            (4, 11, 3, "Unit rate".into()),
+            (4, 11, 4, "Billed charge".into()),
+            (4, 12, 1, "AWB-2734".into()),
+            (4, 12, 2, "7".into()),
+            (4, 12, 3, "54".into()),
+            (4, 12, 4, "=B12*C12".into()),
+            // A sparse all-text field row over text records.
+            (4, 20, 1, "Requester".into()),
+            (4, 20, 3, "Reviewer".into()),
+            (4, 21, 1, "Noor".into()),
+            (4, 21, 2, "Seaport".into()),
+            (4, 21, 3, "Amira".into()),
+            (4, 22, 1, "Sasha".into()),
+            (4, 22, 2, "Airport".into()),
+            (4, 22, 3, "Margot".into()),
+            // A receipt register, a gap, then a separately named setting.
+            (4, 30, 1, "Receipt number".into()),
+            (4, 30, 2, "Pallet count".into()),
+            (4, 31, 1, "RC-4301".into()),
+            (4, 31, 2, "3".into()),
+            (
+                4,
+                33,
+                1,
+                "Footnote: retain signed receipts for this many years".into(),
+            ),
+            (4, 33, 2, "7".into()),
+            // Paired label/value panels.
+            (1, 2, 1, "Gross billings".into()),
+            (1, 2, 2, "=Leases!B3*2".into()),
+            (1, 2, 3, "Net cash".into()),
+            (1, 2, 4, "=Leases!B3-1".into()),
+            // Repeated labels on one sheet.
+            (1, 5, 1, "Net".into()),
+            (1, 5, 2, "=1".into()),
+            (1, 8, 1, "Net".into()),
+            (1, 8, 2, "=2".into()),
+        ];
+        // A monthly roll copied across every line: a ledger, not KPI sugar.
+        for (i, line) in ["Cash", "Land", "Debt"].iter().enumerate() {
+            let r = 40 + i as i32;
+            cells.push((1, r, 1, line.to_string()));
+            cells.push((1, r, 2, "100".into()));
+            for c in 3..=5 {
+                cells.push((1, r, c, format!("={}{r}+1", column_letters(c - 1))));
+            }
+        }
+        for (c, head) in ["Account", "Jan", "Feb", "Mar", "Apr"].iter().enumerate() {
+            cells.push((1, 39, c as i32 + 1, head.to_string()));
+        }
+        let cells: Vec<(u32, i32, i32, &str)> = cells
+            .iter()
+            .map(|(s, r, c, x)| (*s, *r, *c, x.as_str()))
+            .collect();
+        let mut book = load(&sheets, &names, &cells);
+        let digest: Value = serde_json::from_str(&book.describe_model(1500).unwrap()).unwrap();
+        assert_eq!(
+            digest["t"],
+            serde_json::json!([
+                [1, 39, 1, 42, ["Account", "Jan", "Feb", "Mar", "Apr"]],
+                [4, 2, 1, 3, ["Lease ID", "2022", "=B2+1"]],
+                [4, 6, 1, 7, ["Lease ID", "=YEAR(TODAY())"]],
+                [
+                    4,
+                    11,
+                    1,
+                    12,
+                    ["Waybill", "Pallets", "Unit rate", "Billed charge"]
+                ],
+                [4, 20, 1, 22, ["Requester", "", "Reviewer"]],
+                [4, 30, 1, 31, ["Receipt number", "Pallet count"]]
+            ])
+        );
+        assert_eq!(
+            digest["k"],
+            serde_json::json!([
+                ["Gross billings", 1, 2, 2],
+                ["Net cash", 1, 2, 4],
+                ["Net @B5", 1, 5, 2],
+                ["Net @B8", 1, 8, 2],
+                ["LC-3901 / =B2+1", 4, 3, 3],
+                ["Lease ID", 4, 6, 2],
+                ["Total freight", 4, 10, 4],
+                ["AWB-2734 / Billed charge", 4, 12, 4]
+            ])
+        );
+        assert_eq!(
+            digest["p"],
+            serde_json::json!([
+                ["LC-3901 / 2022", 4, 3, 2],
+                ["LC-3902", 4, 7, 2],
+                ["AWB-2734 / Pallets", 4, 12, 2],
+                ["AWB-2734 / Unit rate", 4, 12, 3],
+                ["RetentionYears", 4, 33, 2]
+            ])
+        );
+        // Only the schema grants the receipt; the inferred last row does not.
+        let receipts = r#"[["t",5,"Pallet count",0,"8"]]"#;
+        let error: Value =
+            serde_json::from_str(&book.apply_semantic_patch(receipts, 0, 1).unwrap_err()).unwrap();
+        assert_eq!(error["code"], "UndeclaredExtent");
+        assert!(book.resolve_binding(r#"["k",1,"Net"]"#).is_err());
+        book.apply_semantic_patch(r#"[["n","ReceiptRows",0,1,"8"]]"#, 0, 1)
+            .unwrap();
+        assert_eq!(book.cell_input(4, 31, 2).unwrap().as_deref(), Some("8"));
+        assert_eq!(book.cell_input(4, 33, 2).unwrap().as_deref(), Some("7"));
     }
 
     #[test]
@@ -1970,5 +2635,157 @@ mod tests {
         assert_eq!(covered, grid);
         let column: BTreeSet<(i32, i32)> = (3..=9).map(|r| (r, 2)).collect();
         assert_eq!(tile(&column), vec![(3, 2, 9, 2)]);
+    }
+
+    #[test]
+    fn round_four_fields_keep_routes_keys_and_subscribers() {
+        let sheets = [(1, "Sheet1".to_string())];
+        let digest = |book: &Workbook| -> Value {
+            serde_json::from_str(&book.describe_model(1500).unwrap()).unwrap()
+        };
+        // A two-cell column is a one-column table.
+        let book = load(&sheets, &[], &[(1, 3, 2, "Cycle count"), (1, 4, 2, "17")]);
+        assert_eq!(
+            digest(&book)["t"],
+            serde_json::json!([[1, 3, 2, 4, ["Cycle count"]]])
+        );
+        // A heading that refers to one named cell titles the rate column.
+        let names = [("RateYear".to_string(), "Sheet1!$B$2".to_string())];
+        for year in ["=RateYear", "=Sheet1!$B$2", "=YEAR(TODAY())"] {
+            let book = load(
+                &sheets,
+                &names,
+                &[
+                    (1, 2, 1, "Rate year"),
+                    (1, 2, 2, "2023"),
+                    (1, 5, 3, "Service"),
+                    (1, 5, 4, year),
+                    (1, 6, 3, "Site visit"),
+                    (1, 6, 4, "=47.25*2"),
+                ],
+            );
+            let tables = digest(&book)["t"].clone();
+            assert!(
+                tables.as_array().unwrap().contains(&serde_json::json!([
+                    1,
+                    5,
+                    3,
+                    6,
+                    ["Service", year]
+                ])),
+                "{year}: {tables}"
+            );
+        }
+        // A total directly above a field row is a line of its own.
+        let book = load(
+            &sheets,
+            &[],
+            &[
+                (1, 2, 1, "Total hours"),
+                (1, 2, 2, "=SUM(B4:B4)"),
+                (1, 3, 1, "Worker"),
+                (1, 3, 2, "Hours worked"),
+                (1, 4, 1, "M. Ortiz"),
+                (1, 4, 2, "7.25"),
+            ],
+        );
+        let shift = digest(&book);
+        assert_eq!(
+            shift["t"],
+            serde_json::json!([[1, 3, 1, 4, ["Worker", "Hours worked"]]])
+        );
+        assert_eq!(shift["k"], serde_json::json!([["Total hours", 1, 2, 2]]));
+        // Generated keys never collide with an authored label that looks like one.
+        let mut book = load(
+            &sheets,
+            &[],
+            &[
+                (1, 4, 1, "Net"),
+                (1, 4, 2, "14"),
+                (1, 8, 1, "Net"),
+                (1, 8, 2, "18"),
+                (1, 12, 1, "Net @B4"),
+                (1, 12, 2, "22"),
+            ],
+        );
+        assert_eq!(
+            digest(&book)["p"],
+            serde_json::json!([
+                ["Net @B4", 1, 4, 2],
+                ["Net @B8", 1, 8, 2],
+                ["Net @B4 @B12", 1, 12, 2]
+            ])
+        );
+        book.apply_semantic_patch(r#"[["p","Sheet1","Net @B4 @B12","32"]]"#, 0, 1)
+            .unwrap();
+        assert_eq!(book.cell_input(1, 12, 2).unwrap().as_deref(), Some("32"));
+        assert_eq!(book.cell_input(1, 4, 2).unwrap().as_deref(), Some("14"));
+        let mut keys = BTreeSet::new();
+        let mut entries = vec![
+            Entry {
+                label: "Net".into(),
+                sheet_id: 1,
+                row: 4,
+                col: 2,
+            },
+            Entry {
+                label: "Net".into(),
+                sheet_id: 1,
+                row: 8,
+                col: 2,
+            },
+            Entry {
+                label: "Net @B4".into(),
+                sheet_id: 1,
+                row: 12,
+                col: 2,
+            },
+            Entry {
+                label: "Net @B4 @B12".into(),
+                sheet_id: 1,
+                row: 20,
+                col: 2,
+            },
+            Entry {
+                label: "Net @B12".into(),
+                sheet_id: 1,
+                row: 30,
+                col: 2,
+            },
+        ];
+        disambiguate(&mut entries, &BTreeSet::new());
+        for e in &entries {
+            assert!(keys.insert(e.label.clone()), "{entries:?}");
+        }
+        // Every published handle of a moved cell receives its endpoints.
+        let names = [("Opening".to_string(), "Sheet1!$B$2".to_string())];
+        let mut book = load(
+            &sheets,
+            &names,
+            &[
+                (1, 1, 1, "Account"),
+                (1, 1, 2, "=2026+1"),
+                (1, 2, 1, "Opening balance"),
+                (1, 2, 2, "10.1"),
+                (1, 3, 1, "Cash"),
+                (1, 3, 2, "=Opening*3"),
+            ],
+        );
+        let fiscal = digest(&book);
+        let handles: Vec<usize> = fiscal["k"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| k[1] == 1 && k[2] == 3 && k[3] == 2)
+            .map(|(i, _)| i)
+            .collect();
+        assert!(handles.len() >= 2, "{fiscal}");
+        let wire = book
+            .apply_semantic_patch(r#"[["n","Opening",0,0,"20.2"]]"#, 0, 1)
+            .unwrap();
+        let diff: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(diff["k"][0], serde_json::json!(handles));
+        assert_eq!(diff["other"][0], 0);
     }
 }

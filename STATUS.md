@@ -287,19 +287,29 @@ Derived from the committed workbook only: authored inputs, spill children (occup
 
 - **`s`**: the sheet catalogue in tab order. **`n`**: the `with_schema` names, verbatim.
 - **Regions**: per sheet, the 4-connected groups of occupied cells (authored inputs and spill children). Cells that touch only at a corner are different regions.
-- **Field row and captions**: in a region of at least two rows and columns, a leading row of authored text that is sparser than the all-text row under it is a caption, not a field. The field row is the first row below the captions. It is header-led when it has at least one row beneath it, at least two cells, and every cell is a literal, a formula that computes text (`="FY "&2028`), or a computed tick (`=K3+1`) whose references all lie in the field row itself and that stands over authored values rather than more formulas; some title must be text, unless the top-left corner is blank (a two-way grid with numeric ticks). Blank interior titles are allowed and spelled `""`. Two or more captions directly above one field row title side-by-side tables: each owns the columns from its caption up to the next caption, and its own record count.
+- **Field row and captions**: in a region of at least two rows and columns, a leading row that is sparser than the all-text row under it is a caption (all authored text) or a labelled line such as a total (its first cell is authored text), not a field. A sparse all-text row with two or more cells is a caption only when a non-text value sits under the all-text row below it; over text records it is itself the field row (`Requester | | Reviewer`). The field row is the first row below the captions and lines; the lines above it are a panel of their own (`Total freight | … | =SUM(…)` above `Waybill | Pallets | …` is the KPI `Total freight` plus the table). It is header-led when it has at least one row beneath it, at least two cells, and every cell is a literal, a formula that computes text (`="FY "&2028`), a computed tick (`=K3+1`) whose references all lie in the field row itself and that is not copied into the cell below it (`=M4+1` over `=M5+250` titles its column; `=B2*1.05` over `=B3*1.05` is a copied line, not a title), or a heading that reads no cell (`=YEAR(TODAY())`) over an authored value. A two-column block whose field row is such a computed numeric heading is read both ways: as the table and, row by row, as labelled scalars, so `Lease ID | =YEAR(TODAY())` over `LC-3901 | 1451` keeps both columns and `Units | =2*3` over `Tax rate | 0.25` keeps its KPI and input; some title must be text, unless the top-left corner is blank (a two-way grid with numeric ticks). Blank interior titles are allowed and spelled `""`. Two or more captions directly above one field row title side-by-side tables: each owns the columns from its caption up to the next caption, and its own record count.
 - **Fail-safe table**: a header-less region too large to list as a panel (more than 120 per-cell handles) whose first row is authored text, literals and formulas is read as a table under that row, so its records stay addressable through `t` even when a title is not recognized.
-- **Blank separators**: a header-less region below a table, in the table's first column and within its span, with only blank rows (any number) between them within that span, continues the table only when it is record-shaped: it holds a non-text value (number, formula result, spill) beside the label column. A note or caption under a table never extends `last_row`.
+- **Blank separators**: a header-less region below a table, in the table's first column and within its span, with only blank rows (any number) between them within that span, continues the table only when it is record-shaped: it holds a non-text value (number, formula result, spill) beside the label column, and no cell the schema names on its own (a separately named setting such as `RetentionYears` beside a footnote is a parameter, not a record). A note or caption under a table never extends `last_row`. Extents are read routes only and never grant a write.
 - **`t`**: every header-led table, `[sheet_id, header_row, first_col, last_row, authored titles]`. Spill children count toward `last_row`.
-- **Statements versus ledgers**: a table is a statement when its body has a formula, every body row is labelled in its first column by authored text, the labels stay distinct once their digits are erased (`Cash` and `IFRS 16 lease liability` are lines; `Energy project 0001`/`0005`, `INV-2381`/`INV-2382` and repeated customer names are records), and it would contribute at most 120 per-cell handles. Each body cell right of the label is then `Line / Column title`: a formula is a `k`, a literal a `p`. Everything else is a ledger, addressed in full through `t` and its `f` templates; the fallback never removes a cell from `t`. The vote on copied formulas is gone: a statement may copy one revaluation down every line, and a ledger may override most of its copies.
-- **Panels**: a header-less region of at least two columns. Each value cell with a literal row title in the first column is labelled by that title (`Title / <column letter>` when a row has several values): a formula is a `k`, a literal a `p`. Single-column regions (titles) emit nothing.
+- **Statements versus ledgers**: a table is a statement when its body has a formula, every body row is labelled in its first column by authored text, the labels stay distinct once their digits are erased (`Cash` and `IFRS 16 lease liability` are lines; `Energy project 0001`/`0005`, `INV-2381`/`INV-2382` and repeated customer names are records), it would contribute at most 120 per-cell handles, and no formula is copied over more than 8 of its cells. A moved KPI costs about 15 of the diff's 200 tokens, so a formula copied over more records than one diff could detail computes a ledger column (a dispatch manifest's line charge, a monthly roll across an 11-line statement); its cells stay in `t` and `f` and their moves are in the `other` commitment. Each body cell right of the label is then `Line / Column title`: a formula is a `k`, a literal a `p`. Everything else is a ledger, addressed in full through `t` and its `f` templates; the fallback never removes a cell from `t`. The vote on copied formulas is gone: a statement may copy one revaluation down every line, and a ledger may override most of its copies.
+- **Panels**: a header-less region of at least two columns. Each value cell with a literal row title in the first column is labelled by that title (`Title / <column letter>` when a title has several values): a formula is a `k`, a literal a `p`. A text label that follows a value and precedes another value starts a new label/value pair in the same row (`Gross billings | =… | Net cash | =…`). Single-column regions (titles) emit nothing.
+- **Repeated labels**: a `p` or `k` label used more than once on one sheet is suffixed with its address (`Net @B4`, `Net @B7`), so each cell keeps a unique read route under its authored label while the bare label binds and writes nothing; qualification repeats until the final keys are unique, and an authored label that looks like another cell's qualified key is itself qualified (round four, below). A header repeated within one table names no column, so each data cell under it is also listed as `Header @A1`.
 - **Named parameters**: every schema name that denotes one cell (see names below) holding neither a formula nor a spilled value is a `p` labelled by the name; it replaces any other label at that address.
 - **`f`**: copied formulas are grouped by IronCalc's per-sheet shared-formula index (its R1C1 copy-translation identity) and array kind, then into 4-connected classes. Each class is tiled disjointly by rectangles. Four tilings are built: row runs stacked down while consecutive rows share a span, column runs stacked across, and the two greedy sweeps (right then down, down then right). The first with the fewest singletons wins. When all four strand a cell, a maximum matching of adjacent cells (augmenting paths over the bipartite grid), coalesced back into larger rectangles, is also tried; the tiling with fewer singletons, then fewer rectangles, wins. A 3×3 grid with a literal centre is four dominoes. Singletons are not templates. The anchor is the top-left authored input. Spill children are never templates.
-- Arrays are sorted by tab, row and column. The digest is compact `serde_json` in the key order `s,n,p,k,t,f`. If its byte length exceeds the budget, it is counted with `o200k_base().encode_ordinary` (a token is at least one byte, so a shorter text always fits). Over budget returns `Err` and keeps the previous handles.
+- Arrays are sorted by tab, row and column. The digest is compact `serde_json` in the key order `s,n,p,k,t,f`. If its byte length exceeds the budget, it is counted with `o200k_base().encode_ordinary` (a token is at least one byte, so a shorter text always fits). Over budget returns `Err(`{"code":"BudgetExceeded","budget":<request>,"required":<o200k_base count of the complete wire>}`)` and keeps the previous handles; nothing partial is returned.
 
 ### `apply_semantic_patch(ops, clock_ms, seed)`
 
-Every patch resolves against the **last successful describe**. With none, the patch (even an empty one) rejects without a transaction: the contract resolves operations and partitions the scoped diff at that describe's KPI handles, and a named write committed without them would hide moved KPIs in `other`. A later failed describe keeps the previous handles. Every operation resolves before anything is applied: `p`/`k` by exact sheet name and a unique label, `t` by table index, a unique exact header and an in-range data-row offset, and `n` by a schema name that denotes one rectangle, with nonnegative in-range offsets. Any unknown handle, ambiguity, computed name, wrong arity, non-integer index, negative or out-of-range offset rejects the whole patch with no transaction. The writes then go to M2 `apply_batch` as one batch (empty patches included). The reply is `{"tx","k","other"}` from M2's `recomputed_dependents`. KPI pairs are sorted by digest index; padded Base64 of big-endian binary64 before/after pairs when all are numbers, else M2-tagged `[before,after]` pairs. The rest is `[count, Base64 SHA-256]` over `[sheet_id,row,col,before,after]\n` records. `apply_semantic_patch_journaled` also returns the batch's `RowDelta` for persistence.
+Every patch resolves against the **last successful describe**. With none, the patch (even an empty one) rejects without a transaction: the contract resolves operations and partitions the scoped diff at that describe's KPI handles, and a named write committed without them would hide moved KPIs in `other`. A later failed describe keeps the previous handles.
+
+**Write authority (round three, amended contract).** Only two routes write, and neither depends on detection being right:
+
+1. `["p",sheet_name,label,input]`: a `p` handle of the last successful describe, matched by exact sheet name and a label unique among that sheet's `p` entries, writes exactly its one cell.
+2. `["n",name,row_offset,col_offset,input]`: a `with_schema` workbook name whose installed formula denotes one fixed cell or rectangle (IronCalc's reading, below) writes the member at those nonnegative, in-range offsets. Computed, caller-relative, unknown or ambiguous names grant nothing.
+
+`t` and `k` are read handles. Any operation of kind `t` or `k`, even one inside or overlapping a declared name, rejects the whole batch with `Err(`{"code":"UndeclaredExtent","op":<index>,"kind":"t"|"k","hint":…}`)`; the hint says to install a fixed named range in `with_schema` and write with `n`. There is no proximity, containment or label-matching promotion of a `t`/`k` target to a writable one. The plain and journaled APIs share this resolver.
+
+Every operation resolves before anything is applied. Any unknown handle, ambiguity, computed name, wrong arity, non-integer index, negative or out-of-range offset rejects the whole patch with no transaction. The writes then go to M2 `apply_batch` as one batch (empty patches included). The reply is `{"tx","k","other"}` from M2's `recomputed_dependents`. KPI pairs are sorted by digest index; padded Base64 of big-endian binary64 before/after pairs when all are numbers, else M2-tagged `[before,after]` pairs. The rest is `[count, Base64 SHA-256]` over `[sheet_id,row,col,before,after]\n` records. `apply_semantic_patch_journaled` also returns the batch's `RowDelta` for persistence.
 
 **Names**: a schema name matches as IronCalc matches names, by `to_uppercase` equality (`MASSE` finds `Maße`, `TARÍF` finds `Taríf`), and the canonical spelling is the schema's. Its cells are those IronCalc's own reading of the formula **IronCalc installed** for the name gives (read from `workbook.defined_names`, after `user_formula_to_internal` has normalized it: `(North!$B2)` is installed as `North!$B2`, `(North!B2:D3)` as `North!B2:D3`, while `=North!B2` keeps its `=`), mirrored from `Model::parse_defined_names` with IronCalc's public lexer and parser (`engine-base` stays byte-identical to upstream): a lone reference or range token naming an existing sheet (quoted names included), or else the parsed formula when it is exactly one sheet-qualified reference or range with absolute corners. Parentheses and leading spaces therefore resolve (`(Sheet1!$B$2:$C$3)`, `= Sheet1!$B$2:$C$3`), and a redundantly parenthesized lone reference is fixed whatever its `$` signs, exactly as every caller of the name reads it; `=North!B2` stays caller-relative and has no cells. `1+Sheet1!$B$2` is arithmetic over `Sheet1!B2`, not the tab `1+Sheet1`, and has no cells to write, like unions, functions, constants and relative references (which move with the calling cell).
 
@@ -357,10 +367,196 @@ Verification (4 vCPU cloud machines, release unless noted). `M4_DEEP=1 M4_SEED=<
 | Round-two layouts, 7 per run | 293 | 109 |
 | `customer_ledger` (seed 73) | 172 (was 110,128 at a 500,000 budget) | 60 |
 
+### Red-team round 3 (CHIS-44) and the amended contract (CHIS-47): authoritative writes
+
+Safety no longer depends on detection being right: inferred extents are read routes only. The write path is two cases (`p` = one labelled cell of the last describe, `n` = a fixed schema rectangle with in-range offsets); every `t` or `k` operation rejects the whole batch as typed `UndeclaredExtent` with no state, journal or transaction change. Refusals are typed `BudgetExceeded` JSON and keep the previous handles. No evaluator hook; `engine-base`, M2 hashes/diffs/journal and M3 are unchanged.
+
+| Round-three finding | Root cause | Fix |
+| --- | --- | --- |
+| Last receipt edit moved `RetentionYears` (84 → 96) | The writer trusted an inferred `last_row`; a gap group with a number beside its label extended the table | `t` never writes. A gap group holding a cell the schema names on its own never extends a table, so `Pallet count` ends at the receipt |
+| `Lease ID \| 2022 \| =M4+1` over `=M5+250` lost every field | A computed tick over a formula was refused as a title | A tick titles its column unless the cell below is a copy of it (same IronCalc shared formula) |
+| `Lease ID \| =YEAR(TODAY())` lost both columns | A heading that reads no cell was never a title | It titles a column over an authored value; a two-column block with such a heading is also read row by row as labelled scalars |
+| 52-lease roll (+ archive) refused 1,500 | Fell to the per-cell panel | Same tick rule: one table, 168/196 tokens |
+| 119/120-value statements refused 1,500 | Per-cell `p/k` for every value under a 120-handle cap | A formula copied over more than 8 of a statement's cells makes it a ledger: 127 tokens |
+| Freight total above the headers lost `Waybill`, column-letter labels | The total row was taken as the field row | A labelled line sparser than the all-text row below is split off as its own panel (`Total freight` KPI) above the table |
+| Dispatch manifest diff 214 (10 stops) / 342 (18) | Every line charge was a statement KPI | Same copy rule: the charges are a ledger column in `other`; diff 58–62, equal to the reference |
+| Ambiguous `Net`, duplicated header `X` had no unique read route | Repeated labels stayed bare | Repeated same-sheet labels become `Label @A1`; cells under a repeated header are listed as `Header @A1`. The bare label binds and writes nothing |
+| `sparse_text`, `paired_panel` lost fields (now hard) | A sparse field row over text records was read as captions; a panel row had one label | Two or more captions need a non-text value under the field row; a text label between two values starts a new label/value pair |
+
+Worst candidate tokens over 24 deep release runs (`M4_DEEP=1 M4_SEED=<seed> scripts/verify.sh --m4-only --profile release`, all exit 0): seed 73; CHIS-37's 2088240490759803399, 2677858814070152778, 3399387357538020082, 3399387357538020083, 4105275578881015801, 507287331556991931; CHIS-40's 397716848005488089, 2392658037869541230, 384629056492369397, 4475973817222002376, 1350761172645784641, 323476341041094417, 1596245936290334481, 2113947684956529522; CHIS-44's 442929882387119431, 3142705112084738112, 559203757337526255, 2594478862837002226, 3808917035002612100, 1910419398528576874, 4392819102507995890, 3716149029873140634; fresh 1870305491889917293.
+
+| Population (hard caps 1,500 / 200) | Worst digest | Worst triple diff |
+| --- | --- | --- |
+| Original 90 books + 90 declared mirrors per run | 1,144 | 146 |
+| Round-one detection books (17 per run, full and `--small`) | 504 | 120 |
+| Round-two layouts (7 per run) | 357 | 109 |
+| Round-three headers, incl. 52-lease roll + archive | 196 | 60 |
+| 119/120-value statements (reference 127) | 127 | n/a |
+| Dispatch manifest 9 / 10 / 18 stops (reference 59 at 10) | 223 | 65 / 62 / 64 |
+
+Novel layouts (advisory): `calibration-passports/84` is refused at 1,500 with `{"code":"BudgetExceeded","budget":1500,"required":3051}` (seed 73) and its previous handles keep working; the other three return complete catalogues. All four write and diff exactly.
+
+### Red-team round 4 (CHIS-53): coverage by construction
+
+Round four found no wrong write; it found read routes a layout rule could hide and one KPI handle a subscriber could miss. Instead of five more rules, three invariants now hold over the **final** catalogue, whatever the layout rules decide.
+
+**Coverage invariant.** After every table, panel, statement and named parameter is built, a pass over each sheet checks every *field*: a cell in a 4-connected group that holds some authored text, which is either a value (any formula, or a literal that is not text) or a label (literal text directly left of or above a value). A field is routed when it is a `p` or `k` cell; or lies in a `t` column (header row included) whose header is unique in its table (a blank corner over row keys counts); or, for a label, the nearest occupied cell to its right is a `p` or `k` cell (it is that entry's row label). Every unrouted field gets a generic fallback: each vertical run of unrouted fields in one column becomes a one-column `t` whose header is the authored text directly above the run, or else the run's own first cell; side-by-side runs over the same rows with distinct headers share one `t`. A fallback header is always the authored input of the header cell, so it never names a field wrongly, and one run costs one entry (about 12 tokens) however long it is. A lone formula with no text in its group (`=SEQUENCE(Units)` on its own) has no authored label to be found under and is not a field. On the locked population and every regression family the pass adds nothing (their catalogues are compared exactly and still match); `Cycle count` over `17` is now `[1,r,c,r+1,["Cycle count"]]`.
+
+**One cell, every handle.** The contract's `k` is "the ascending moved KPI indices, with no omissions or duplicates", partitioned at the KPI handles of the last describe. So every published `k` index whose cell moved receives the exact endpoints: the scoped diff maps a cell to all of its indices, not the last one. Two readings of one cell (`Cash` and `Cash / =2026+1`) are both legal read routes and both are notified. Publishing one canonical handle would have needed a rule choosing which reading wins, which is exactly the kind of rule that hides fields.
+
+**Unique keys by construction.** A repeated key is qualified as ` @` plus the entry's own cell address. A key that already ends in its own address (`Net @B4` at B4), or a schema name, is canonical: no other cell can produce it. Among entries sharing a key, every non-canonical entry, including an authored label that merely looks like another cell's qualified key, is qualified, and the pass repeats to a fixpoint. Each pass makes at least one entry canonical and never renames a canonical one, so it ends with unique keys: `Net`, `Net`, `Net @B4` (authored, at B12) become `Net @B4`, `Net @B8`, `Net @B4 @B12`. Identical entries (same label and cell) are deduplicated first.
+
+**Layout rules from the repros.** (1) A labelled line as wide as the all-text row below it is still a line, split off as a panel, when one of its values cannot title a column: `Total hours | =SUM(B3:B3)` directly above `Worker | Hours worked` is the KPI plus the table. (2) Two columns of labelled lines under a label and a heading formula that is one lone reference (`=RateYear`, `=Sheet1!$B$2`) or reads nothing (`=YEAR(TODAY())`) are read both ways, as a table under the authored heading expression and as labelled scalars. Arithmetic headings (`Gross billings | =Data!F3*3`) stay panels.
+
+Write authority is unchanged: only `p` and `n` write, `t`/`k` reject as `UndeclaredExtent`, no evaluator hooks.
+
+Worst candidate tokens, round-four head, over 28 deep release runs (`M4_DEEP=1 M4_SEED=<seed> scripts/verify.sh --m4-only --profile release`, all exit 0, all `original=0 novel-safety=0`, round 4 0/3 suites): seed 73; CHIS-53's 987321268142941298, 2618240539007542632, 2000672318002417815, 1908769123804621841; CHIS-37's 4105275578881015801, 2677858814070152778, 2088240490759803399, 507287331556991931, 3399387357538020082, 3399387357538020083; CHIS-40's 1350761172645784641, 1596245936290334481, 2113947684956529522, 2392658037869541230, 323476341041094417, 384629056492369397, 397716848005488089, 4475973817222002376; CHIS-44's 1910419398528576874, 2594478862837002226, 3142705112084738112, 3716149029873140634, 3808917035002612100, 4392819102507995890, 442929882387119431, 559203757337526255; fresh 4290864836030348800.
+
+| Population (hard caps 1,500 / 200) | Worst digest | Worst triple diff |
+| --- | --- | --- |
+| Original 90 books + 90 declared mirrors per run | 1,144 | 146 |
+| Round-one/two detection and layout books (full and `--small`) | 504 (`wide_ledger`) | 120 (`statement_vote`) |
+| Round-three headers, incl. 52-lease roll + archive | 196 | 60 |
+| Round-three statements (wire) | 146 | n/a |
+| Dispatch manifest 9 / 10 / 18 stops | 223 | 65 / 62 / 64 |
+| Round-four rate cards and shift logs | 113 | n/a |
+
+### Verification round 5 (CHIS-65): text fields and a property test
+
+CHIS-65 (`be1a16c`) found a two-cell column `SKU` over `BK-017` with no route: the round-four coverage pass counted text only as a label beside or above a value. The field definition is now every authored non-empty cell, with three exceptions, all checked against the locked gate:
+
+1. a group of touching cells that is a single cell (a title or a note);
+2. a group with no literal text (an unlabelled computation, such as `=SEQUENCE(Units)` alone, pinned by `red_spill_diff`);
+3. a caption: text in the all-text rows directly above a table's field row and within its columns, each row sparser than the next. The locked round-one catalogues (`multirow_header`, `side_by_side`) are compared exactly and give captions no route; covering them failed 2/17 detection books.
+
+A text cell's route at its own address is a `p`/`k` at the cell, a `t` column whose unique header is the authored input of its header cell, or being the row label of the nearest cell to its right, which must be a `p`/`k` keyed by that text (`Cash`, `Cash / Closing`, `Cash @B4`) or by a schema name. Everything else unrouted gets the round-four fallback (`SKU`/`BK-017` is `[1,4,1,5,["SKU"]]`).
+
+**Property test** (`crates/engine-core/src/coverage.rs`, test-only). Random workbooks of one to three sheets (`Sheet1` plus random IDs) with one to four blocks each (tables, panels, single columns, mixed), random blank gaps, overlapping, adjacent and diagonal placement, and cells drawn from text (codes, labels, look-alike keys such as `Net @B4` and `Cash / B`), numbers, dates, booleans and formulas (cell and range references, clocks, constants, text formulas, cross-sheet references, schema names, `SEQUENCE` spills, errors), sometimes with a fixed single-cell name and a rectangle name. An independent checker reads only the public API and the digest. It asserts that every authored non-empty cell outside the three exceptions has a route at its own address, keys are unique per kind and sheet, every `t` and `k` write rejects as `UndeclaredExtent` with no input change and no transaction consumed, every `p` writes exactly its own cell, `describe(1500)` succeeds and is deterministic. The default run is 3,000 cases plus the kept corpus; `M4_COVERAGE_CASES=200000` passes (85 s, release). At round four (`4225141`) the same checker failed 10,509 of 20,000 cases with 28,244 unrouted cells, all one class (all-text columns, text headers over text, text beside text); twelve of those seeds are kept in `CORPUS`. It found no key collision, no `t`/`k` write and no wrong-cell `p` write. `scripts/verify.sh` does not run `engine-core` unit tests; run `cargo test --release -p engine-core --lib`.
+
+Budgets are unchanged: the regression families' catalogues still match exactly. Worst over this round's runs (full gate, `M4_DEEP=1` seed 73 and fresh 3795278300234930950, debug and release): 90 books + declared mirrors 1,137 / 141.
+
+### Verification round 6 (CHIS-65): no read cell without a route
+
+Round six found a live input inside an exemption: `Status | HOLD` above `Order ID | Units | To ship`, with `=IF(B1="HOLD",0,B3)` below, was skipped as a caption, and the property checker skipped it for the same reason before testing anything. Rounds four to six are one class: an authored cell that matters and that an agent cannot address. The exemptions were defined by layout alone, and layout cannot tell a caption from a control input.
+
+**The rule.** A cell may go without a read route only if nothing reads it, so that whatever it is changed to, and even if it is cleared, no other cell of the committed workbook moves. "Reads" (`Readers` in `semantic.rs`) is:
+
+- every formula's static mentions on every branch: references, ranges, whole columns and rows, cross-sheet references and names, with names expanded. This is the M3 static audit (`lineage::static_mentions`), unchanged;
+- for a formula that can read beyond its own syntax (`INDIRECT`, `OFFSET`, a range with a computed endpoint), the cells the M3 lineage graph says it reads or may read in the committed state; a reference with no enumerable destination, or a graph that cannot be built, reads every cell;
+- a formula whose spilled values are read is read itself;
+- every cell of a sheet that holds a `#SPILL!` formula: clearing a cell in its way would unblock it.
+
+A blanket "a workbook with `INDIRECT` or `OFFSET` exempts nothing" was not possible: all ten locked fixtures use both and their lone sheet titles are compared exactly. The catalogue describes the committed state, so the current destination is the right question, and a describe after an edit that redirects a reference routes the new destination.
+
+**The shapes shrink to what the locked catalogues pin.** A cell nothing reads still needs a route unless it is (1) literal text that is the only authored cell of its group of touching cells (the fixtures' sheet titles), (2) a formula that is the only authored cell of its group, with the values it spills (`red_spill_diff`), or (3) caption text with no occupied cell directly left or right of it, in all-caption rows directly above a table's field row, each sparser than the next (`multirow_header`, `side_by_side`). Narrower than round five: an unlabelled literal number, date or boolean is always routed, a formula beside other authored cells is always routed (a total under bare numbers joins their `t`), and a label beside its value above a table is a labelled line, not a caption. `Status | HOLD` is now `p` `["Status",1,1,2]` over one table `[1,2,1,3,["Order ID","Units","To ship"]]`, the same reading the sheet gets with a blank row between them. A read title is a one-cell `t` under its own text.
+
+**By construction.** The last pass still computes fields as *authored cells minus exemptions* and routes every unrouted field, so the layout rules can only add routes. The exemption is one predicate, `shape && unread`, and nothing else removes a cell.
+
+**The oracle no longer shares the exemption** (`coverage.rs`). For every cell without a route the checker requires one of those shapes, and then proves it inert twice without asking the engine what it exempted or using its formula graph: it lexes the authored formula text and schema names itself, and it overwrites the cell with a number, with text, and clears it on a fresh workbook, where no other cell may move. The generator adds titles, side-by-side titles, status lines, stacked captions, notes, lone values and text-free groups, and formulas that read them directly, in a branch never taken, in a range, through single-cell, rectangle and computed names, across sheets, through `INDIRECT`, `OFFSET`, `INDEX` and `LET`, and through a spilled value. A run fails if it stops exercising exemptions (fewer than one inert cell or one read decoration per twenty cases).
+
+| Engine | Checker result, 20,036 cases |
+| --- | --- |
+| round five (`54f96a6`) | 15,861 fail. In 6,493 a formula reads a cell in an exempt shape with no route (7,709 cells: 6,158 found by the text scan, 1,551 only by the counterfactual); the rest are unlabelled values and formulas. |
+| this fix | 0 fail |
+| this fix without dynamic destinations | 1,044 fail, all by the counterfactual |
+| this fix without the blocked-spill rule | 13 fail, all by the counterfactual |
+| this fix without "a read spilled value reads its formula" | 324 fail, all by the counterfactual |
+| this fix with ranges not counted | 2,344 fail |
+| this fix with adjacent captions allowed | 2,361 fail |
+
+`M4_COVERAGE_CASES=200000 cargo test --release -p engine-core --lib` passes in about 100 s on 4 threads (200,036 cases: 514,016 inert cells accepted without a route, 64,068 read decorations required to have one). Whole-column and whole-row readers cost IronCalc about 0.2 s each to evaluate, so the random generator bounds them and fixed regressions cover `B:B` and `1:1`. Twelve round-six seeds are kept in `READ_CORPUS`. A fixed sweep (`round_six_no_reader_spelling_hides_a_live_cell`) runs 43 more reader spellings the generator does not write (lower case, quoted sheets, unions, intersections, relative names, lambdas, lookups, criteria, volatile selectors, nested dynamic references) through the counterfactual alone: none leaves a cell that moves another without a route.
+
+Budgets are unchanged: every locked and regression catalogue still matches exactly. Worst over this round's runs (full gate, `M4_DEEP=1` seed 73 and fresh 3668850477958748006, release): 90 books + declared mirrors 1,135 / 141; detection 485 / 118; round 2 357 / 106; round 3 headers 218 / 59; freight 223 / 63. A describe of a locked fixture takes 26 to 68 ms (22 to 47 ms before), including the lineage graph. Write authority is unchanged: only `p` and `n` write, `t`/`k` reject as `UndeclaredExtent`, no evaluator hooks.
+
+**Not done: zero exemptions.** Routing every authored cell would delete the shape logic from engine and checker alike. It costs 4 `t` rows and about 80 tokens per locked fixture (6 rows and 120 tokens on `three-statement`, 873 to 993), which fits, but it changes every file in `tests/m4/labels/`, the variant generator, `multirow_header` (+1 `t`), `side_by_side` (+2) and `red_spill_diff` (+2). That is a gate re-rule, not a builder change.
+
+### Verification round 7 (CHIS-65): implicit extents of criteria ranges
+
+Round seven found a read that neither the static mentions nor the lineage graph knew: with A2 = 7 and D2 = `HOLD`, `=SUMIFS(A1:A2,D1,"SHIP")` reads D2, and `SHIP` there moves the sum from 0 to 7. D2 had no route. The round-six counterfactual missed it because none of its three probe values satisfies the criterion.
+
+**What IronCalc does** (`functions/statistical/if_ifs.rs`, identical upstream and in engine-base). A criteria function walks one range and reads every other range at the same offsets from that range's own top left corner. The other range's authored size is never used.
+
+| Function | Walked | Read in the walked shape |
+| --- | --- | --- |
+| `SUMIFS`, `AVERAGEIFS`, `MINIFS`, `MAXIFS` | argument 1 | the range of every `range, criterion` pair |
+| `COUNTIFS` | its first range | the range of every later pair |
+| `SUMIF`, `AVERAGEIF` with three arguments | argument 3 | argument 1 |
+| `COUNTIF`, two-argument `SUMIF` and `AVERAGEIF` | their one range | nothing else |
+
+A walked whole column or row stops at the used area of its sheet (`clip_to_used_area`).
+
+**The fix is in the M3 reads code** (`lineage.rs`, `Walk` and `reshape`), so coverage, lineage and integrity all get it:
+
+- **Static mentions.** Each criteria call adds the implicit extent of every following range, for every statically known alternative of both ranges (names, `IF`/`CHOOSE` arms, `LET` bindings). So `verify_integrity` sees it, including the cycle of a formula inside its own implicit extent, which IronCalc does report as `#CIRC!`.
+- **Active graph.** `trace_cell` reads the same extent, clipped as IronCalc clips it, and places computed ranges (`OFFSET`, `INDIRECT`, `CHOOSE`) from IronCalc's probe answers. A range argument computed some other way (`INDEX`, a lambda parameter) makes the formula's reads unbounded.
+- **Named functions.** The active graph does not walk a named function's body. A dynamic read inside one, including a criteria function over its parameters (`G = LAMBDA(a,b,SUMIFS(a,b,"SHIP"))`), marks the calling formula unbounded for coverage: that workbook exempts nothing.
+
+No M1 to M3 test uses a criteria function over ranges of different shapes, and every M3 gate stays green.
+
+**The oracle** (`coverage.rs`):
+
+- **Probes.** The counterfactual now writes every string and number literal of the case's formulas and names, each criterion's operand without its operator and without wildcards, the neighbours of each number, and the authored value of every single cell a formula spells (a criterion kept in a cell), before the number, the text and the clear.
+- **Generator.** A new block emits all seven criteria functions with a walked range of 2 to 4 cells, down, across or square, and a one-cell criteria range (plain, `D1:D1`, or a schema name) placed so that a decoration falls inside the implicit extent, with criteria `"SHIP"`, `">5"`, `"<>"`, `"HOLD"`, `7`, `"S*"`, `"<>x"`. Three in eight compute a range with `OFFSET` or `INDIRECT`, or call through a named `LAMBDA`.
+- **Vacuity.** The run now also counts routed decorations that no formula spells and that the counterfactual finds live, and fails below one per hundred cases.
+- **Black-box sweep.** `round_seven_no_function_reads_an_unrouted_implicit_extent` calls 73 multi-range formulas (criteria, `SUMPRODUCT`, `SUMX2MY2`, lookups, `INDEX`, regression and test statistics, `XNPV`/`XIRR`, `FILTER`, `SORTBY`, array arithmetic, stacking, database functions, set operators) with a long and a short range, down and across, next to notes that only an implicit extent could reach. The checker knows nothing of implicit extents; it probes every unrouted cell. Only the criteria family reshapes. `XLOOKUP` rejects unequal sizes and `LOOKUP` stays inside its result vector.
+
+| Engine | New checker, 20,041 cases |
+| --- | --- |
+| round six (`3592d14`) | 2,083 fail, all by the counterfactual (2,157 cells), with probes such as `"S*"`, `7`, `<>` and `SHIP` |
+| this fix | 0 fail |
+| this fix without the static implicit extent | 991 fail |
+| this fix without the active-graph implicit extent | 566 fail |
+| this fix without the named-function rule | 295 fail |
+
+`M4_COVERAGE_CASES=200000 cargo test --release -p engine-core --lib` passes in about 225 s on 4 threads (200,041 cases: 539,169 inert cells accepted without a route, 66,561 spelled decorations required to have one, 40,985 more found live beyond the formula text). It was about 100 s in round six; the probes account for the difference.
+
+**Left as they are.** `trace_cell` still reads a named function's arguments only, as M3 ruled, so a criteria function inside a named `LAMBDA` is covered by the unbounded rule and not traced cell by cell. A later criteria range is read only where the earlier criteria pass, and the sum range only where all pass; the static rule routes all of them, and the counterfactual cannot confirm the ones that are not live in the committed state.
+
+Catalogues and budgets are unchanged: no locked or regression book uses a criteria function over mismatched shapes.
+
+### Verification round 8 (CHIS-69): named callbacks and folded text
+
+Round eight found one more read in the round-seven named-function class. With `Permit = LAMBDA(addr, IF(INDIRECT(addr)="SH"&"IP", 7, 0))` and D2 = `HOLD`, `=MAP({"D2"}, Permit)` reads D2, and `SHIP` there moves the result from 0 to 7. D2 had no route. `=Permit("D2")` was covered: round seven expanded a named function only where it is called by name, and IronCalc parses a bare `Permit` as a variable that it resolves to the function at evaluation. The counterfactual missed it too, because it tried `SH` and `IP` and never `SHIP`.
+
+**Rule.** A formula that mentions a defined name whose definition, followed through the names that definition mentions, holds a dynamic read (`INDIRECT`, `OFFSET`, a computed range endpoint, a criteria function reshaping a computed range) has unbounded reads, and the workbook exempts nothing. The mention can be a call, a bare name, a callback handed to `MAP`, `REDUCE`, `SCAN`, `BYROW`, `BYCOL` or `MAKEARRAY`, a `LET` binding, a branch of `IF` or `CHOOSE`, or another name. This applies to plain names too (`Dyn = IF(INDIRECT("D2")="SHIP",7,0)`), which the lineage graph already places: there the rule is the Captain's safety margin, not a known hole. A `LET` variable or `LAMBDA` parameter that shadows a function's name is not a mention. `lineage.rs`: `Mentions::absorb`, `function_mentions`.
+
+The rule is in the static mentions only. `trace_cell` and `verify_integrity` are as they were, so M3's results cannot move.
+
+**Checker.**
+
+- **Folded probes.** Before the literals, the counterfactual writes what every constant sub-expression of the case's formulas and names comes to: `"SH"&"IP"`, `UPPER("ship")`, `CONCAT("HO","LD")`, `LEFT("OPENED",4)`, `">"&5+1` (then treated as a criterion). The checker finds the sub-expressions by splitting the authored text at operators and argument lists, takes those with no reference, name, variable or position-dependent function, and has IronCalc evaluate each alone in an empty workbook. Nothing of this engine's reads is consulted.
+- **Generator.** About one case in eight adds a function that reads a decoration through `INDIRECT` and compares it with folded text, handed over as a named callback (`MAP`, `REDUCE`, `MAKEARRAY`, inside `SUM`), through a `LET` binding, an alias name or another named function, inline, or kept in a plain name.
+
+| Engine | New checker, 20,041 cases |
+| --- | --- |
+| round seven (`1300f53`) | 223 fail, all by the counterfactual |
+| round seven, checker without folded probes | 95 fail: folding finds the other 127 cases |
+| this fix | 0 fail |
+| this fix without the bare-name clause | 223 fail |
+| this fix without the plain-name clause | 0 fail |
+
+No random case tells the plain-name clause from its absence, because the lineage graph already places those reads; `round_eight_a_name_with_a_dynamic_read_exempts_nothing` pins it instead. It costs exemptions: 47,578 inert cells are accepted without a route in the 20,041 cases, against 48,437 without the clause.
+
+Six round-eight seeds joined the corpus (`LET`, `REDUCE`, an alias, `SUM(MAP())`, a nested named function, `MAP`); a round-four corpus seed (5175194756178243167) now also carries a `MAKEARRAY` callback. The five round-seven seeds still fail on the round-six engine.
+
+`M4_COVERAGE_CASES=20000 cargo test --release -p engine-core --lib` passes in 28 s on 4 threads (20,047 cases: 47,578 inert cells accepted without a route, 6,643 spelled decorations required to have one, 4,476 more found live beyond the formula text). `tests/m4/round4_statements.py --seed 73` is 0/10 failed with `PASS mapped-permit@73`. Catalogues and budgets are unchanged.
+
+**Not covered.** `BYROW`, `BYCOL` and `MAP` over a range hand the callback values, not references, so `OFFSET` on the parameter is `#VALUE!` in IronCalc and reads nothing; the rule still routes those workbooks. A constant the checker cannot fold (one that needs a cell, a name or a `LET` variable) is tried only through its literals.
+
 ### Verify (4 vCPU cloud machine, rustc 1.99.0)
 
 | Run | Result | Wall |
 | --- | --- | --- |
+| `scripts/verify.sh`, round-eight fix `a2ee9b9` (M2/M3 seed 4282601687259028737, M4 seed 1761739981054728533) | exit 0, `M3 red team` debug and release `lineage=0 integrity=0 static=0`, `Semantic gates: M3=0 M4=0` | 1,647 s |
+| `M4_DEEP=1 scripts/verify.sh --m4-only --profile release`, round-eight fix, fresh seed 4495665514186991589 | exit 0, detection 0/17, reducers 0/5, statements 0/10, `original=0 novel-safety=0`, worst 1,136 / 139 | 620 s |
+| `scripts/verify.sh`, round-seven fix `7b731b2` (M2/M3 seed 209566490801331698, M4 seed 1738590278980002530) | exit 0, `M3 red team` debug and release `lineage=0 integrity=0 static=0`, `Semantic gates: M3=0 M4=0` | 1,654 s |
+| `M4_DEEP=1 scripts/verify.sh --m4-only --profile release`, round-seven fix, seeds 73 and 1960265055036459980 | exit 0 each, 90 books, detection 0/17, reducers 0/5, statements 0/9, worst 1,140 / 142 | 790 s, 604 s |
+| `scripts/verify.sh`, round-six fix `0255a0c` (M2 seed 1861344791815281618, M4 seed 1023836161140371076) | exit 0, `Semantic gates: M3=0 M4=0` | 1,608 s |
+| `M4_SEED=73 scripts/verify.sh --m4-only`, round-six fix | exit 0, `original=0 novel-safety=0`, round 4 0/3 | 463 s |
+| `M4_DEEP=1 scripts/verify.sh --m4-only --profile release`, round-six fix, seeds 73 and 3668850477958748006 | exit 0 each, 90 books, detection 0/17, reducers 0/5 | |
+| `scripts/verify.sh`, round-five fix (M2 seed 1211015332591424912, M4 seed 4547708713572243442) | exit 0, `Semantic gates: M3=0 M4=0` | 1,732 s |
+| `scripts/verify.sh`, round-four fix (M2 seed 1913152915529256732, M4 seed 833259490396016136) | exit 0, `Semantic gates: M3=0 M4=0` | about 1,700 s |
+| `scripts/verify.sh`, round-three fix (M2/M3 seed 2344547671734033085, M4 seed 1077110365918981311) | exit 0, `Semantic gates: M3=0 M4=0` | 1,142 s |
 | `scripts/verify.sh`, round-two fix (M2 seed 4381844527718367262, M4 seed 1950660613360342203) | exit 0, `Semantic gates: M3=0 M4=0` | 1,338 s |
 | `scripts/verify.sh` (M2 seed and M4 seed 2963350656760398235 fresh) | exit 0, `Semantic gates: M3=0 M4=0` | 1,218 s |
 | `M4_DEEP=1 M4_SEED=8675309 scripts/verify.sh --m4-only` | exit 0, 90 books | 176 s |
@@ -374,8 +570,8 @@ Done under `docs/contracts/m5.md`. `tiers.toml` is the single build driver: `tie
 - **Admission** (`engine-core/src/capability.rs`). Before IronCalc parses anything, the direct setter, batch validation, schema names and signed writes lex each formula with IronCalc's lexer: nesting above 64 is `FormulaNestingExceeded`; the first function outside the installed tier, in input order, is `CapabilityNotInstalled { required_tier: tierN_name }`. A rejected batch changes nothing (no cell, catalogue entry, tx number, diff, delta or draw). Unknown names and text are left to IronCalc.
 - **Cycles** (`engine-core/src/recalc.rs`, `integrity.rs`). Static members are M3's integrity graph (`StaticGraph::cycles()`, shared with M3, dormant branches included). Their formulas are swapped for a `#CIRC!` formula for the pass and restored after it. A real value read that re-enters an active formula pins every formula on that loop, not downstream consumers. Pins are derived again on every successful transaction.
 - **Depth.** The recursion depth is a count of formulas (level budget 500 over the deepest admitted nesting + 2, at most 512), the same on every build and host, set through upstream's `Model::set_max_evaluation_depth`. Native evaluation runs on its own thread with a 1 GiB stack. No result depends on stack bytes.
-- **Draws and clock.** RAND, RANDBETWEEN and RANDARRAY use the per-cell keyed stream above. NOW/TODAY read `clock_ms` and the named zone from the embedded database, never the process clock or host. On wasm32, `engine-tz` matches zone names in any ASCII case, as pristine wasm's `Intl` does; native stays exact-case like pristine native (ruled necessary by CHIS-42).
-- **Published default.** `engine-core` defaults to `tier3_full` + `exact_tokens` (tiktoken `o200k_base` for `describe_model`). `tiktoken-rs` is optional; no wasm tier links it. Without `exact_tokens`, `describe_model` admits a catalogue only if its UTF-8 byte length fits the budget. A build with no tier feature replays the M1–M3 contracts.
+- **Draws and clock.** RAND, RANDBETWEEN and RANDARRAY use the per-cell keyed stream above. NOW/TODAY read `clock_ms` and the named zone from the embedded database, never the process clock or host. On wasm32, `engine-tz` matches zone names in any ASCII case, as pristine wasm's `Intl` does; native stays exact-case like pristine native (ruled necessary by CHIS-42). The wasm32 zone data is IANA 2026e (`engine-tzdata`), the release the oracle's Node 24.22.3 ICU embeds; native keeps chrono-tz 0.10.4 (2025b) like pristine native. `engine_tz::WASM_IANA_TZDB_VERSION` reports the embedded wasm release on every target.
+- **Published default.** `engine-core` defaults to `tier3_full` + `exact_tokens` (tiktoken `o200k_base` for `describe_model`). `tiktoken-rs` is optional; no wasm tier links it. Without `exact_tokens`, `describe_model` admits a catalogue only if its UTF-8 byte length fits the budget (a token spans at least one byte), and otherwise refuses with `{"code":"BudgetUnverified","budget","upper_bound_bytes"}`, keeping the previous handles; `usize::MAX` is unbounded. A build with no tier feature replays the M1–M3 contracts.
 - **WebAssembly** (`crates/engine-wasm`). An import-free C ABI (`ck_alloc`, `ck_run`, `ck_out_ptr`; `ck_xlsx_roundtrip` with `xlsx_io`) over a hand-written JSON codec. One artifact per tier plus `tier3_full + xlsx_io` (`crates/engine-xlsx`, upstream's xlsx crate on `engine-base`). 16 MiB linear-memory stack.
 
 ### Red-team round 1 (CHIS-43): root causes
@@ -388,15 +584,20 @@ Done under `docs/contracts/m5.md`. `tiers.toml` is the single build driver: `tie
 6. **WASM rejected `PST` and `+05:30`.** Pristine wasm resolves zones with ICU through `Intl`. On wasm32, `engine-tz` (`icu.rs`) now accepts what ICU accepts: `±HH`, `±HHMM` and `±HH:MM` up to 23:59 (ASCII or U+2212 minus) as fixed offsets; IANA names in any case; ICU's Java-style aliases (`PST`, `IST`, …); and the `SystemV/*` zones with their own DST rule. These were measured against Node 24 / ICU 78. Native stays exact-case chrono-tz, as pristine native is.
 7. **Negative sub-second clocks gave the wrong day.** The native backend divided by 1000 toward zero. Pristine wasm reads `Date` fields, which floor to the second that contains the instant, and it reports years ≤ 0 as era years. `recalc::target_clock` makes the same mapping on wasm32 only, so `clock_ms = -1` is 1969-12-31T23:59:59.
 
+### Verification round 2 (CHIS-58): root causes
+
+1. **WASM `TODAY("America/Vancouver")` lost a day.** The wasm resolver accepted ICU's names but read chrono-tz 0.10.4's IANA 2025b offsets, while pristine wasm reads Node 24.22.3's ICU (IANA 2026e). Under 2026e, British Columbia stays on UTC−07 from 2026-11; under 2025b it falls back to UTC−08, so 2026-12-01T07:30Z was 30 November. No chrono-tz release carries 2026e (0.10.4 is the latest), so `crates/engine-tzdata` is chrono-tz 0.10.4 with its tables generated at build time by `chrono-tz-build` 0.5.0 from `tzdata2026e` (the generator reproduces chrono-tz 0.10.4's prebuilt tables byte for byte from 2025b). `engine-tz` resolves wasm32 zones against it; native keeps chrono-tz 0.10 (pristine native parity). `WASM_IANA_TZDB_VERSION` is read from `tz/NEWS`. Every one of ICU's 637 zone IDs matched pristine wasm `NOW()` at each 2024–2030 transition (±1 s) of either data set and at 672 sampled instants: 433,960 cells, 0 mismatches.
+2. **A byte length was reported as a token count.** Without `exact_tokens`, `describe_model` reported the digest's byte length as `BudgetExceeded.required`. It now admits a digest whose byte length fits the budget and otherwise returns `{"code":"BudgetUnverified","budget","upper_bound_bytes"}`; `BudgetExceeded` with exact tokens is unchanged in `exact_tokens` builds.
+
 ### Artifacts (gate-measured, `tests/m5/wasm/gate.py`)
 
 | Artifact | raw B | `.br` B | ceiling B | imports |
 | --- | --- | --- | --- | --- |
-| `tier0_calc` | 789,344 | 230,838 | 248,000 | none |
-| `tier1_table` | 949,560 | 269,582 | 291,000 | none |
-| `tier2_finance` | 1,040,101 | 286,604 | 327,000 | none |
-| `tier3_full` | 2,444,169 | 457,070 | 497,000 | none |
-| `tier3_full` + xlsx | 3,059,858 | 637,614 | 688,000 | none |
+| `tier0_calc` | 798,344 | 232,715 | 248,000 | none |
+| `tier1_table` | 958,546 | 271,543 | 291,000 | none |
+| `tier2_finance` | 1,049,080 | 288,675 | 327,000 | none |
+| `tier3_full` | 2,465,748 | 459,784 | 497,000 | none |
+| `tier3_full` + xlsx | 3,085,664 | 640,779 | 688,000 | none |
 
 Evaluator frames are the same in every tier (`evaluate_node_or_union` 432, `evaluate_node_in_context` 48, `evaluate_cell` 208 bytes) and equal the ungated control.
 
@@ -410,6 +611,8 @@ Node, Bun and workerd returned byte-identical snapshots for every artifact: 41 /
 | --- | --- |
 | `M5_SEED=8675309 M5_DEEP=1 M5_MULTI_HOST=1 scripts/verify.sh --m5-only` | exit 0: 50,000 refinement cases, 512 graphs × 4 tiers; `evaluator=0 wasm=0 tiers=0 cycles=0` |
 | same, fresh seed 205398758289919325 | exit 0 |
+| `scripts/verify.sh --m5-only` at `0197936` (verification round 2) | exit 0: `evaluator=0 wasm=0 tiers=0 cycles=0`, depth sweep 0, acyclic 0, red team WASM round 1 0; tz offset parity 3,517 IDs × 14 instants |
+| `M5_DEEP=1 M5_MULTI_HOST=1 scripts/verify.sh --m5-only` at `0197936`, fresh seed 2112670952362829743 | exit 0 (1,649 s) |
 | `scripts/verify.sh` on the 89c8e5a tree (M5 seed 3527420241577937277) | exit 0: `M2 debug=0 release=0 evaluator=0`, `Semantic gates: M3=0 M4=0 M5=0` |
 
 
@@ -445,7 +648,7 @@ Round 3 refused every literal that did not read back as itself, so `-9.223372036
 - **`integer` parameters** take any spelling whose exact decimal value is an integer in `[-2^63, 2^64-1]`, such as `9007199254740993.0`, `1e3` and `-9.223372036854775808e18`, and compare it as an `i128`. Non-integers fail the schema (`isError`). Integers beyond 64 bits (`1e+21`, `-9.223372036854776e18`) get `-32602`.
 - **`number` parameters** are binary64. They take a literal whose exact value is some binary64 (`0.5`, `-9.223372036854775808e18`, `0.1000000000000000055511151231257827021181583404541015625`), or the shortest round-trip spelling of its nearest binary64 (`0.1`, `1e-7`, `1e+21`). They compare those doubles exactly. Anything else (`0.1000000000000000000001`, `1e-400`, `9007199254740993`) gets `-32602`.
 
-Because acceptance depends on the type, `route` no longer judges numbers. It hands the facade the client's `arguments` text verbatim: Endpoint takes it directly, and on stdio it travels inside the canonical message as `{"chiselkit.arguments": "<text>"}`, so rmcp's decoder never rounds it. `Facade::call_text` reads each argument from its own `RawValue` text. A literal of the wrong kind is `Outcome::InvalidParams`, which both hosts map to the same `-32602`. Generation canonicalizes every numeric bound and `enum` member under the same rules, read from the raw `app.facade.json` text: integers become 64-bit integers, and numbers become exact integers or binary64 (printed shortest). So the advertised schema states exactly the bound that is enforced. `tests_exact.rs` checks reads, refusal classes, canonical and advertised values, bounds and `enum`s against an `i128` reference. That reference decides binary64-exactness from the double's bits and shortest spellings from std's `{:e}`. Its spellings include the ruling's examples. Two mutants are each caught by all three tests: routing integers through f64, and admitting every number.
+Because acceptance depends on the type, `route` no longer judges numbers. It hands the facade the client's `arguments` text verbatim: Endpoint takes it directly, and on stdio it travels inside the canonical message as `{"chiselkit.arguments": "<text>"}`, so rmcp's decoder never rounds it. `Facade::call_text` reads each argument from its own `RawValue` text. A literal of the wrong kind is `Outcome::InvalidParams`, which both hosts map to the same `-32602`. Generation canonicalizes every numeric bound and `enum` member under the same rules, read from the raw `app.facade.json` text: integers become 64-bit integers, and numbers become exact integers or binary64 (printed shortest). So the advertised schema states exactly the bound that is enforced. `tests_exact.rs` checks reads, refusal classes, canonical and advertised values, bounds and `enum`s against an `i128` reference. That reference decides binary64-exactness from the double's bits and shortest spellings from std's `{:e}`. Its spellings include the ruling's examples. Two mutants are each caught by all three tests: routing integers through f64, and admitting every number. An exponent beyond `±2^58` (`0e99999999999999999999`, `1e-99999999999999999999`) is clamped, not refused as non-numeric: zero stays zero for both types, and a huge or tiny nonzero value is inexact for `number` and outside the range or not an integer for `integer`.
 
 | Artifact | raw B | `.br` B | gzip B |
 | --- | --- | --- | --- |

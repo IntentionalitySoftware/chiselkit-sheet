@@ -19,6 +19,9 @@ echo 'M5 referees OK (rules, pristine native and pristine wasm)'
 if [[ ${1:-} == --oracle-only ]]; then exit 0; fi
 echo '==> Starting M5 candidate steps'
 
+cargo test --manifest-path tests/m5/cycles/native/Cargo.toml --no-default-features \
+    --test unverified_budget --test tz_release
+
 if [[ ${M5_MULTI_HOST:-0} == 1 ]]; then wasm+=(--multi-host); fi
 e=0; w=0; t=0; c=0; d=0; a=0
 python3 scripts/check-m2-evaluator.py || e=$?

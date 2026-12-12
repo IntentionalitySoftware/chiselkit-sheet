@@ -7,6 +7,8 @@
 //! every cell's typed value before and after the batch.
 
 pub mod capability;
+#[cfg(test)]
+mod coverage;
 mod integrity;
 mod journal;
 mod lineage;

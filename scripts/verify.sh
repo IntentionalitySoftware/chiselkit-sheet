@@ -59,6 +59,7 @@ if [[ $scope == m5-oracle-only ]]; then exec scripts/verify-m5.sh --oracle-only;
 run_m4() {
     echo '==> Checking M4 labels, semantic addressability, oracle parity and token budgets'
     export M4_SEED="${M4_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
+    cargo test --release -p engine-core --lib || return 1
     python3 -B -m unittest discover -s tests/m4 || return 1
     local campaign=0 spills=0 detection=0 patches=0 layouts=0 names=0 novel=0
     python3 -B tests/m4/gate.py || campaign=$?
@@ -89,8 +90,15 @@ run_m4() {
         echo "M4 locked reducers $profile: $reducers/5 suites failed"
     fi
     python3 -B tests/m4/advisory.py --already-built --seed "$M4_SEED" || novel=$?
+    local round4=0
+    for test in headers statements; do
+        python3 -B "tests/m4/round4_$test.py" --already-built --seed "$M4_SEED" || ((round4+=1))
+    done
+    cargo test --profile "${profile/debug/dev}" --manifest-path crates/diff-harness/m4/candidate/Cargo.toml \
+        --test round4_patch || ((round4+=1))
+    echo "M4 round 4 $profile: $round4/3 suites failed"
     echo "M4 $profile: original=$campaign novel-safety=$novel"
-    ((campaign == 0 && spills == 0 && detection == 0 && patches == 0 && layouts == 0 && names == 0 && failures == 0 && reducers == 0 && novel == 0))
+    ((campaign == 0 && spills == 0 && detection == 0 && patches == 0 && layouts == 0 && names == 0 && failures == 0 && reducers == 0 && novel == 0 && round4 == 0))
 }
 if [[ $scope == m4-only ]]; then
     run_m4
