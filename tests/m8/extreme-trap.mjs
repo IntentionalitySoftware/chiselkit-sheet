@@ -14,6 +14,9 @@ const cases = [
   // of range. Also DAY, MONTH, YEAR, WEEKDAY, WEEKNUM, ISOWEEKNUM, EDATE,
   // EOMONTH, DATEDIF, DAYS360, NETWORKDAYS, WORKDAY, YEARFRAC, ACCRINTM, TBILL*.
   ["formatter/dates.rs serial_to_ymd via chrono lib.rs:730", "=DAY(-1E16)", NUM],
+  // format! width beyond u16: "Formatting argument out of range". Excel's
+  // FIXED and DOLLAR refuse more than 127 decimals.
+  ["string_format.rs:47 DOLLAR", "=DOLLAR(2,1E5)", VALUE],
 ];
 
 const failures = [];
