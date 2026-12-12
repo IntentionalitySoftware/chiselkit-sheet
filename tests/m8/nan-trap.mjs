@@ -25,6 +25,8 @@ const cases = [
   ["frequency.rs:67 FREQUENCY", nan("ROWS(FREQUENCY(1,a))"), null],
   ["spill_functions.rs SORT", nan("ROWS(SORT(a))"), null],
   ["spill_functions.rs SORTBY", nan("ROWS(SORTBY(a,a))"), null],
+  // statrs beta_reg unwraps Err(XOutOfRange) for a NaN statistic.
+  ["fisher.rs F.TEST via statrs beta.rs:131", "=F.TEST(ACOS({2,1,3}),{1,2,3})", NUM],
 ];
 
 const failures = [];
