@@ -19,6 +19,8 @@ const cases = [
   ["string_format.rs:47 DOLLAR", "=DOLLAR(2,1E5)", VALUE],
   // statrs beta_reg unwrap, reached by a finite scalar.
   ["statrs function/beta.rs:131 F.DIST.RT", "=F.DIST.RT(1E308,2,2)", ["number", "0000000000000000"]],
+  // statrs gamma unwrap on an infinite mean from array arithmetic.
+  ["statrs function/gamma.rs:173 POISSON.DIST", "=POISSON.DIST(2,{1E308}*10,TRUE)", NUM],
 ];
 
 const failures = [];
