@@ -14,6 +14,9 @@ EVALUATION = Path("evaluation.rs")
 M5_EVAL_1 = ROOT / "scripts/m5-eval-1.patch"
 M5_EVAL_1_SHA256 = "444b8b16f1554b7bf7cac64851de2376e2a912e3b347efa6616ad42e46c3d18c"
 PATCHED_EVALUATION_SHA256 = "af5a0b7933efbacc2b34933a4ae133de983df7d88e891dbbb8fdab622ed165ed"
+LOOKUP = Path("functions/lookup_and_reference/mod.rs")
+STRINGIFY = Path("expressions/parser/stringify.rs")
+M8_PATCHES: dict[Path, tuple[str, str]] = {}
 TIER_DISPATCH = b"        crate::tiers::tier_dispatch!(self, kind, args, cell);\n"
 DISPATCH_POINT = b"        match kind {\n            Function::And => self.fn_and(args, cell),"
 TZ_SELECTOR = b"""#[cfg(feature = "tz_db")]
@@ -27,7 +30,14 @@ pub(crate) use utc_tz::*;
 """
 
 
-def allowed(path, upstream, candidate):
+def patch_pin(upstream, candidate):
+    return hashlib.sha256(upstream).hexdigest(), hashlib.sha256(candidate).hexdigest()
+
+
+def allowed(path, upstream, candidate, m8_patches=M8_PATCHES):
+    if path in m8_patches:
+        return (path in (LOOKUP, STRINGIFY) and upstream != candidate
+                and patch_pin(upstream, candidate) == m8_patches[path])
     if candidate == upstream:
         return True
     if path == EVALUATION:
@@ -63,10 +73,24 @@ def sources(root):
     return {p.relative_to(root) for p in root.rglob("*") if p.is_file()}
 
 
+def patch_controls():
+    original = b"fn original() {}\n"
+    patched = b"fn reviewed() {}\n"
+    pins = {LOOKUP: patch_pin(original, patched)}
+    return (allowed(LOOKUP, original, patched, pins)
+            and not allowed(LOOKUP, original, original, pins)
+            and not allowed(LOOKUP, original, patched + b"fn unrelated() {}\n", pins)
+            and not allowed(LOOKUP, original + b"\n", patched, pins)
+            and not allowed(STRINGIFY, original, patched, pins))
+
+
 def main():
+    if not patch_controls():
+        print("M8 FAIL evaluator patch controls: expected one exact, path-bound edit")
+        return 1
     upstream, fork = sources(UPSTREAM), sources(FORK)
     extra = {Path("host_entropy.rs"), Path("tiers.rs"), Path("tz/utc_tz.rs")}
-    bad = sorted((fork - upstream - extra) | (upstream - fork)
+    bad = sorted((fork - upstream - extra) | (upstream - fork) | (M8_PATCHES.keys() - upstream)
                  | {p for p in upstream & fork
                     if not allowed(p, (UPSTREAM / p).read_bytes(), (FORK / p).read_bytes())})
     tz = FORK / "tz/utc_tz.rs"
@@ -77,7 +101,8 @@ def main():
         for path in bad:
             print(f"  crates/engine-base/src/{path}")
         return 1
-    print("Evaluator sources OK (entropy leaf, mechanical tier dispatch, timezone selector, M5-EVAL-1 only)")
+    print("Evaluator sources OK (entropy leaf, mechanical tier dispatch, timezone selector, "
+          f"M5-EVAL-1, {len(M8_PATCHES)} exact M8 patches; negative controls passed)")
     return 0
 
 

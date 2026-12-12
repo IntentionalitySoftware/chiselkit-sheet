@@ -75,6 +75,7 @@ jobs:
           M5_SEED: ${{ github.run_id }}
           M5_MULTI_HOST: '1'
           M5_DEEP: ${{ inputs.deep_m5 && '1' || '0' }}
+      - run: scripts/verify.sh --m8-only
   evaluator-frames:
     if: *run_gate
     runs-on: ubuntu-latest

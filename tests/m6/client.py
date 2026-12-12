@@ -267,6 +267,10 @@ def negative_calls(client, case):
     # A listed-tool allowlist alone does not prove the dispatcher uses it.
     for name, arguments in (("set_cell", {"sheet": 1, "row": 1, "col": 1, "value": "1"}),
                             ("apply_batch", {"cells": [[1, 1, 1, "1"]]}),
+                            ("ck_session", {"op": "create", "clock_ms": "0", "seed": "1"}),
+                            ("open", {"clock_ms": "0", "seed": "1"}),
+                            ("read", {"handle": "a", "ref": "A1", "limit": 1, "formulas": False}),
+                            ("apply", {"handle": "a", "edits": [{"ref": "A1", "input": "1"}]}),
                             ("apply_semantic_patch", {"ops": []}), ("get_cell", {"cell": "A1"})):
         rejection(client, name, arguments, unknown=True)
     try:
