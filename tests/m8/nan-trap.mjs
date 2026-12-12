@@ -36,6 +36,7 @@ const cases = [
   ["statrs students_t.rs:223 T.INV", "=T.INV(ACOS({2}),2)", NUM],
   ["statrs fisher_snedecor.rs:205 F.INV.RT", "=F.INV.RT(ACOS({2}),2,3)", NUM],
   ["statrs log_normal.rs:204 LOGNORM.INV", "=LOGNORM.INV(ACOS({2}),2,3)", NUM],
+  ["statrs function/beta.rs:131 BETA.DIST", "=BETA.DIST(ACOS({2}),2,3,TRUE)", NUM],
 ];
 
 const failures = [];
