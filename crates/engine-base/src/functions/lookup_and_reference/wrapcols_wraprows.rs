@@ -1,3 +1,4 @@
+use crate::functions::math_and_trigonometry::array_size::check_array_size;
 use crate::{
     calc_result::CalcResult,
     expressions::{
@@ -42,6 +43,10 @@ impl<'a> Model<'a> {
 
         let n = flat.len();
         let num_cols = n.div_ceil(wrap_count);
+        // M9: a bounded, typed refusal before anything is allocated
+        if let Some((error, message)) = check_array_size(wrap_count, num_cols) {
+            return CalcResult::new_error(error, cell, message);
+        }
 
         let mut result: Vec<Vec<ArrayNode>> = vec![Vec::with_capacity(num_cols); wrap_count];
         for (i, val) in flat.into_iter().enumerate() {
@@ -88,6 +93,12 @@ impl<'a> Model<'a> {
             Err(e) => return e,
         };
 
+        // M9: a bounded, typed refusal before anything is allocated
+        if let Some((error, message)) =
+            check_array_size(flat.len().div_ceil(wrap_count), wrap_count)
+        {
+            return CalcResult::new_error(error, cell, message);
+        }
         let mut result: Vec<Vec<ArrayNode>> = Vec::new();
         let mut chunk = Vec::with_capacity(wrap_count);
         for val in flat {

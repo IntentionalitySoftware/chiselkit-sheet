@@ -29,7 +29,15 @@ impl<'a> Model<'a> {
         }
 
         // n * (n-1) * ... * (n-k+1)
-        let result = ((n - k + 1)..=n).map(|i| i as f64).product::<f64>();
+        let mut result = 1.0;
+        for i in (n - k)..n {
+            result *= (i + 1) as f64;
+            // M9: every factor is at least 1, so the product stays infinite
+            // (past about 1,000 factors it always is)
+            if result.is_infinite() {
+                return CalcResult::new_error(Error::NUM, cell, "Number out of range".to_string());
+            }
+        }
         CalcResult::Number(result)
     }
 

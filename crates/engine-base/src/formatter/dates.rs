@@ -121,7 +121,7 @@ pub fn calendar_year(year: i32) -> i32 {
 
 fn epoch_plus(serial: i64) -> Result<NaiveDate, DateError> {
     epoch()
-        .checked_add_signed(Duration::days(serial))
+        .checked_add_signed(Duration::try_days(serial).ok_or(DateError::OutOfRange)?)
         .ok_or(DateError::OutOfRange)
 }
 

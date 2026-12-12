@@ -123,7 +123,7 @@ pub(super) fn unchecked_day_of(serial: i64, system: DateSystem) -> Result<Day, S
         DateSystem::Excel1904 => serial + EXCEL_1904_OFFSET,
     };
     let date = epoch()
-        .checked_add_signed(Duration::days(days))
+        .checked_add_signed(Duration::try_days(days).ok_or_else(out_of_range)?)
         .ok_or_else(out_of_range)?;
     Ok(Day {
         serial,

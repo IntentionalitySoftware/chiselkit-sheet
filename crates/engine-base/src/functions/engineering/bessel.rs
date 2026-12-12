@@ -7,6 +7,9 @@ use crate::{
 };
 
 use super::transcendental::{bessel_i, bessel_j, bessel_k, bessel_y};
+
+/// The largest order BESSELI, BESSELJ, BESSELK and BESSELY compute.
+const MAX_ORDER: f64 = 1_000_000.0;
 // https://root.cern/doc/v610/TMath_8cxx_source.html
 
 // Notice that the parameters for Bessel functions in Excel and here have inverted order
@@ -25,6 +28,11 @@ impl<'a> Model<'a> {
             Ok(f) => f,
             Err(s) => return s,
         };
+        // M9: every order costs one step of a recurrence; past this order
+        // the answer is #NUM! instead of seconds of work (or for ever)
+        if n.trunc() > MAX_ORDER {
+            return CalcResult::new_error(Error::NUM, cell, "Order too large".to_string());
+        }
         let n = n.trunc() as i32;
         let result = bessel_i(n, x);
         if result.is_infinite() || result.is_nan() {
@@ -48,6 +56,11 @@ impl<'a> Model<'a> {
             Ok(f) => f,
             Err(s) => return s,
         };
+        // M9: every order costs one step of a recurrence; past this order
+        // the answer is #NUM! instead of seconds of work (or for ever)
+        if n.trunc() > MAX_ORDER {
+            return CalcResult::new_error(Error::NUM, cell, "Order too large".to_string());
+        }
         let n = n.trunc() as i32;
         if n < 0 {
             // In Excel this ins #NUM!
@@ -80,6 +93,11 @@ impl<'a> Model<'a> {
             Ok(f) => f,
             Err(s) => return s,
         };
+        // M9: every order costs one step of a recurrence; past this order
+        // the answer is #NUM! instead of seconds of work (or for ever)
+        if n.trunc() > MAX_ORDER {
+            return CalcResult::new_error(Error::NUM, cell, "Order too large".to_string());
+        }
         let n = n.trunc() as i32;
         let result = bessel_k(n, x);
         if result.is_infinite() || result.is_nan() {
@@ -104,6 +122,11 @@ impl<'a> Model<'a> {
             Ok(f) => f,
             Err(s) => return s,
         };
+        // M9: every order costs one step of a recurrence; past this order
+        // the answer is #NUM! instead of seconds of work (or for ever)
+        if n.trunc() > MAX_ORDER {
+            return CalcResult::new_error(Error::NUM, cell, "Order too large".to_string());
+        }
         let n = n.trunc() as i32;
         if n < 0 {
             // In Excel this ins #NUM!

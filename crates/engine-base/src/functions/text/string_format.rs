@@ -15,6 +15,9 @@ use super::common::broadcast_text;
 use super::util::{lowercase_char, uppercase_char};
 use crate::number_format::parse_finite_number;
 
+/// Like Excel, DOLLAR and FIXED show at most 127 decimals.
+const MAX_DECIMALS: i32 = 127;
+
 fn format_thousands(n: u64) -> String {
     let s = n.to_string();
     let mut result = String::with_capacity(s.len() + s.len() / 3);
@@ -30,6 +33,8 @@ fn format_thousands(n: u64) -> String {
 /// Formats a non-negative f64 with the given decimal places and optional thousands separator.
 /// Returns the formatted string without sign.
 fn format_abs(abs_value: f64, decimals: i32, use_thousands: bool) -> String {
+    // Past 10^-400 every number rounds to 0 anyway; this keeps `-decimals` an i32
+    let decimals = decimals.max(-400);
     if decimals >= 0 {
         let factor = 10f64.powi(decimals);
         let rounded = (abs_value * factor).round() / factor;
@@ -82,6 +87,9 @@ impl<'a> Model<'a> {
         } else {
             2
         };
+        if decimals > MAX_DECIMALS {
+            return CalcResult::new_error(Error::VALUE, cell, "Too many decimals".to_string());
+        }
         let formatted = format_abs(value.abs(), decimals, true);
         let result = if value < 0.0 {
             format!("(${})", formatted)
@@ -117,6 +125,9 @@ impl<'a> Model<'a> {
             false
         };
         let use_thousands = !no_commas;
+        if decimals > MAX_DECIMALS {
+            return CalcResult::new_error(Error::VALUE, cell, "Too many decimals".to_string());
+        }
         let formatted = format_abs(value.abs(), decimals, use_thousands);
         let result = if value < 0.0 {
             format!("-{}", formatted)

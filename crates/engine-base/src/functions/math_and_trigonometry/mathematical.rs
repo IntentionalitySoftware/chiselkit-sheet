@@ -10,6 +10,9 @@ use crate::{
 };
 use std::f64::consts::PI;
 
+/// Above this many terms COMBINA multiplies along its other, shorter side.
+const COMBINA_TERMS: f64 = 1_000_000.0;
+
 impl<'a> Model<'a> {
     pub(crate) fn fn_min(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // A union of references, `(A1:A3,C1:C3)`, is taken area by area
@@ -1114,6 +1117,10 @@ impl<'a> Model<'a> {
         if x < 0.0 {
             return Err(Error::NUM);
         }
+        // Past 170! the product overflows, and past 2^53 `k` stops advancing
+        if x > 170.0 {
+            return Err(Error::NUM);
+        }
         let mut acc = 1.0;
         let mut k = 2.0;
         while k <= x {
@@ -1134,6 +1141,10 @@ impl<'a> Model<'a> {
         let mut k = if x % 2.0 == 0.0 { 2.0 } else { 1.0 };
         while k <= x {
             acc *= k;
+            if acc.is_infinite() {
+                // The product only grows: stop before `k` stops advancing
+                return Err(Error::NUM);
+            }
             k += 2.0;
         }
         Ok(acc)
@@ -1289,6 +1300,10 @@ impl<'a> Model<'a> {
         for i in 0..k {
             let t = i as f64;
             result *= (n - t) / (t + 1.0);
+            if result.is_infinite() {
+                // Every later factor is positive: the result stays infinite
+                return CalcResult::new_error(Error::NUM, cell, "Number out of range".to_string());
+            }
         }
         CalcResult::Number(result)
     }
@@ -1331,11 +1346,32 @@ impl<'a> Model<'a> {
                 message: "Arguments must be non-negative integers".to_string(),
             };
         }
+        if k > COMBINA_TERMS {
+            // COMBINA(n, k) = COMBIN(n + k - 1, n - 1): the shorter product,
+            // which overflows within a few thousand terms if it is long
+            let mut result = 1.0;
+            let mut i = 0.0;
+            while i < n - 1.0 {
+                result *= (k + 1.0 + i) / (i + 1.0);
+                if result.is_infinite() {
+                    return CalcResult::new_error(
+                        Error::NUM,
+                        cell,
+                        "Number out of range".to_string(),
+                    );
+                }
+                i += 1.0;
+            }
+            return CalcResult::Number(result);
+        }
         let k = k as usize;
         let mut result = 1.0;
         for i in 0..k {
             let t = i as f64;
             result *= (n + t) / (t + 1.0);
+            if result.is_infinite() {
+                return CalcResult::new_error(Error::NUM, cell, "Number out of range".to_string());
+            }
         }
         CalcResult::Number(result)
     }
