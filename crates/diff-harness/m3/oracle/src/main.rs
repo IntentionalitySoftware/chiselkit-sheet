@@ -54,13 +54,7 @@ fn main() {
             );
         }
         for (id, row, col, input) in step.cells {
-            book.set_user_input(
-                indexes[&id],
-                row,
-                col,
-                register::oracle_formula(&input).into_owned(),
-            )
-            .unwrap();
+            register::set_oracle_input(&mut book, indexes[&id], row, col, &input).unwrap();
             if input.is_empty() {
                 raw.remove(&(id, row, col));
             } else {

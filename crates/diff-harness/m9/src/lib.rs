@@ -1,6 +1,6 @@
 //! M9 register driver: one blank pristine IronCalc book, Sheet1 inputs, every populated cell back.
 //! `"cut": false` measures pristine; `"cut": true` applies the register's oracle-side cut and the
-//! cancellation rule (register::oracle_formula). An optional `"rule"` overrides the rule alone.
+//! cancellation rule (register::set_oracle_input). An optional `"rule"` overrides the rule alone.
 
 use ironcalc_base::{cell::CellValue, mock_time, types::CellType, Model};
 use serde_json::{json, Map, Value};
@@ -51,15 +51,8 @@ pub fn evaluate(request: &str) -> String {
     for edit in req["cells"].as_array().unwrap() {
         let (row, col) = address(edit[0].as_str().unwrap());
         let input = edit[1].as_str().unwrap();
-        let input = match (cut.then(|| register::oracle_input(input)).flatten(), rule) {
-            (Some(literal), _) => literal.to_owned(),
-            (None, true) => {
-                register::cancellation_rewrite(input).unwrap_or_else(|| input.to_owned())
-            }
-            (None, false) => input.to_owned(),
-        };
         authored.insert((row, col));
-        model.set_user_input(0, row, col, input).unwrap();
+        register::set_oracle_input_with(&mut model, 0, row, col, input, cut, rule).unwrap();
     }
     model.evaluate();
     let mut cells = Map::new();

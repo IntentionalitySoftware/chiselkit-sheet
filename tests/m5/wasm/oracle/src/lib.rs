@@ -77,8 +77,7 @@ pub fn evaluate(request: &str) -> String {
                     } else {
                         authored.insert((sheet_id, row, col));
                     }
-                    let input = register::oracle_formula(&input).into_owned();
-                    model.set_user_input(index as u32, row, col, input).unwrap();
+                    register::set_oracle_input(&mut model, index as u32, row, col, &input).unwrap();
                 }
             }
         }

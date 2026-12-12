@@ -91,14 +91,58 @@ pub fn oracle_input(input: &str) -> Option<&'static str> {
         .map(|d| d.oracle_input.as_str())
 }
 
-/// The oracle-side input for a user input: the register's Excel literal for a listed formula,
-/// else the cancellation rewrite of a formula whose final operation is a binary `+` or `-`,
-/// else the input unchanged.
-pub fn oracle_formula(input: &str) -> std::borrow::Cow<'_, str> {
-    match oracle_input(input) {
-        Some(literal) => literal.into(),
-        None => cancellation_rewrite(input).map_or(input.into(), Into::into),
+/// Writes a user input into a cell of a pristine oracle: the register's Excel literal for a listed
+/// formula, else the cancellation rewrite (docs/contracts/m9.md §8), else the input itself.
+pub fn set_oracle_input(
+    model: &mut ironcalc_base::Model,
+    sheet: u32,
+    row: i32,
+    column: i32,
+    input: &str,
+) -> Result<(), String> {
+    set_oracle_input_with(model, sheet, row, column, input, true, true)
+}
+
+/// `set_oracle_input` with the register cut (`cut`) and the cancellation rule (`rule`) selectable.
+///
+/// The rewrite keeps the cell's dynamic-array class, which decides pristine's evaluation order
+/// (dynamic anchors first, restarts) and so the sequential RAND stream: the input is written first,
+/// and a formula pristine stores as a scalar formula is rewritten as `=@LET(..)` (statically
+/// scalar), a dynamic-array one as `=LET(..)` (statically unknown).
+pub fn set_oracle_input_with(
+    model: &mut ironcalc_base::Model,
+    sheet: u32,
+    row: i32,
+    column: i32,
+    input: &str,
+    cut: bool,
+    rule: bool,
+) -> Result<(), String> {
+    use ironcalc_base::types::{ArrayKind, Cell};
+    if let Some(literal) = oracle_input(input).filter(|_| cut) {
+        return model.set_user_input(sheet, row, column, literal.to_owned());
     }
+    model.set_user_input(sheet, row, column, input.to_owned())?;
+    let Some(rewrite) = cancellation_rewrite(input).filter(|_| rule) else {
+        return Ok(());
+    };
+    let dynamic = matches!(
+        model
+            .workbook
+            .worksheet(sheet)?
+            .cell(row, column)
+            .as_deref(),
+        Some(Cell::ArrayFormula {
+            kind: ArrayKind::Dynamic,
+            ..
+        })
+    );
+    let rewrite = if dynamic {
+        rewrite
+    } else {
+        format!("=@{}", &rewrite[1..])
+    };
+    model.set_user_input(sheet, row, column, rewrite)
 }
 
 /// Names the rewrite binds; a formula that mentions the prefix is left alone.

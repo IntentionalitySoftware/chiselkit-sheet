@@ -1,12 +1,16 @@
 //! Unit tests of the oracle-side cancellation rule (register::final_sum, register::cancellation_rewrite).
 
-use crate::register::{cancellation_rewrite, final_sum, oracle_formula};
+use crate::register::{cancellation_rewrite, final_sum, set_oracle_input_with};
+use ironcalc_base::types::{ArrayKind, Cell};
 use ironcalc_base::{cell::CellValue, types::CellType, Model};
 use std::collections::BTreeMap;
 
 type Values = BTreeMap<(u32, i32, i32), String>;
 
 const SHEET2: &str = "My Sheet";
+
+/// Key sheet under which `book` lists the cells pristine stores as dynamic-array formulas.
+const DYNAMIC: u32 = u32::MAX;
 
 /// Context cells every generated formula may read (none of them is rewritten).
 const CONTEXT: [(u32, i32, i32, &str); 11] = [
@@ -48,12 +52,7 @@ fn book(edits: &[(i32, i32, String)], rewrite: bool) -> Values {
         .collect();
     inputs.extend(edits.iter().map(|(r, c, t)| (0, *r, *c, t.clone())));
     for (sheet, row, col, input) in inputs {
-        let input = if rewrite {
-            oracle_formula(&input).into_owned()
-        } else {
-            input
-        };
-        model.set_user_input(sheet, row, col, input).unwrap();
+        set_oracle_input_with(&mut model, sheet, row, col, &input, false, rewrite).unwrap();
     }
     model.evaluate();
     model
@@ -66,6 +65,26 @@ fn book(edits: &[(i32, i32, String)], rewrite: bool) -> Values {
             )
         })
         .filter(|(_, v)| v != "blank")
+        .chain(model.get_all_cells().iter().filter_map(|c| {
+            let cell = model
+                .workbook
+                .worksheet(c.index)
+                .unwrap()
+                .cell(c.row, c.column)?;
+            matches!(
+                cell.as_ref(),
+                Cell::ArrayFormula {
+                    kind: ArrayKind::Dynamic,
+                    ..
+                }
+            )
+            .then(|| {
+                (
+                    (DYNAMIC, c.row, c.column + 100 * c.index as i32),
+                    "dynamic".to_owned(),
+                )
+            })
+        }))
         .collect()
 }
 
@@ -386,6 +405,17 @@ fn rewrite_is_pristine_wherever_the_rule_cannot_fire() {
         if fire {
             fired += usize::from(raw[&(0, 1, 1)] != ZERO);
             assert_eq!(rewritten[&(0, 1, 1)], ZERO, "{formula} fires");
+            let classes = |v: &Values| {
+                v.keys()
+                    .filter(|k| k.0 == DYNAMIC)
+                    .copied()
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                classes(&rewritten),
+                classes(&raw),
+                "{formula}: dynamic-array class changed"
+            );
         } else {
             identity += 1;
             assert_eq!(rewritten, raw, "{formula} does not fire");

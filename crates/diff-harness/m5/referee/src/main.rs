@@ -34,11 +34,12 @@ fn oracle(q: Value) -> Value {
             } else {
                 let i = ids.iter().position(|p| *p == id).unwrap() as u32;
                 let input = op["input"].as_str().unwrap();
-                m.set_user_input(
+                register::set_oracle_input(
+                    &mut m,
                     i,
                     op["row"].as_i64().unwrap() as i32,
                     op["col"].as_i64().unwrap() as i32,
-                    register::oracle_formula(input).into_owned(),
+                    input,
                 )
                 .unwrap();
             }

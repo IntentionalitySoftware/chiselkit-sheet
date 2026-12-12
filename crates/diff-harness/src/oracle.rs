@@ -22,8 +22,7 @@ impl Workbook for Oracle {
     }
 
     fn write(&mut self, p: Cell, input: &str) -> Result<(), String> {
-        let input = crate::register::oracle_formula(input).into_owned();
-        self.0.set_user_input(p.sheet, p.row, p.column, input)
+        crate::register::set_oracle_input(&mut self.0, p.sheet, p.row, p.column, input)
     }
 
     fn evaluate(&mut self) -> Result<(), String> {
