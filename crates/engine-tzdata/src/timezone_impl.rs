@@ -7,6 +7,7 @@ use chrono::{
 };
 
 use crate::binary_search::binary_search;
+use crate::final_rules;
 use crate::timezones::Tz;
 
 /// Returns [`Tz::UTC`].
@@ -364,6 +365,9 @@ impl TimeZone for Tz {
     fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<Self::Offset> {
         let timestamp = local.and_utc().timestamp();
         let timespans = self.timespans();
+        if let Some(result) = self.final_local(timestamp, &timespans) {
+            return result;
+        }
         let index = binary_search(0, timespans.len(), |i| {
             timespans.local_span(i).cmp(timestamp)
         });
@@ -401,7 +405,53 @@ impl TimeZone for Tz {
         let timespans = self.timespans();
         let index =
             binary_search(0, timespans.len(), |i| timespans.utc_span(i).cmp(timestamp)).unwrap();
+        if index == timespans.rest.len() {
+            if let Some(span) = final_rules::zone(self.name())
+                .and_then(|zone| zone.span_at(timestamp, timespans.rest))
+            {
+                return TzOffset::new(*self, span);
+            }
+        }
         TzOffset::new(*self, timespans.get(index))
+    }
+}
+
+impl Tz {
+    /// The offsets of a local time more than two days after the zone's last
+    /// expanded transition, when the zone continues by final rules: each
+    /// offset that gives back the same local time.
+    fn final_local(
+        &self,
+        local: i64,
+        timespans: &FixedTimespanSet,
+    ) -> Option<LocalResult<TzOffset>> {
+        let (last, _) = *timespans.rest.last()?;
+        let zone = final_rules::zone(self.name())?;
+        if local < last + 2 * 86_400 {
+            return None;
+        }
+        let mut found: [Option<FixedTimespan>; 2] = [None, None];
+        let mut count = 0;
+        for offset in zone.offsets() {
+            let span = zone.span_at(local - offset as i64, timespans.rest)?;
+            let fix = span.utc_offset + span.dst_offset;
+            if fix == offset && !found[..count].iter().any(|f| f.is_some_and(|f| f == span)) {
+                if count == 2 {
+                    return None;
+                }
+                found[count] = Some(span);
+                count += 1;
+            }
+        }
+        found[..count].sort_unstable_by_key(|span| span.map(|s| -(s.utc_offset + s.dst_offset)));
+        Some(TzOffset::map_localresult(
+            *self,
+            match found {
+                [Some(a), Some(b)] => LocalResult::Ambiguous(a, b),
+                [Some(a), None] => LocalResult::Single(a),
+                _ => LocalResult::None,
+            },
+        ))
     }
 }
 
