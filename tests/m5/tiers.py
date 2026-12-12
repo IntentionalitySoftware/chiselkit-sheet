@@ -167,8 +167,13 @@ def tagged(value):
     return ["number", struct.pack(">d", value).hex()] if isinstance(value, int) else value
 
 
-def compare(q, name, required, k, oracle, peers, native):
+def compare(q, name, required, k, oracle, peers, native, zone_oracle=None):
     want = oracle(q)
+    if zone_oracle is not None:
+        op = q["batches"][1]["ops"][-1]
+        address = (op["sheet_id"], op["row"], op["col"])
+        cell, = (c for c in want["cells"] if (c["sheet_id"], c["row"], c["col"]) == address)
+        cell["value"] = value_at(zone_oracle(q), op["row"], op["col"])
     assert want["cells"] and want["sheets"] == [[1, "Sheet1"], [37, "Side"]]
     if not peers:
         return want
@@ -433,9 +438,14 @@ def main():
     with ExitStack() as stack:
         oracles = [Peer(stack, exe, "oracle")]
         pools = [[]]
+        js = OUT / "oracle-js/m5_upstream_wasm.js"
+        if not js.is_file():
+            from wasm.build import oracle as build_wasm_oracle
+            js = build_wasm_oracle()
+        assert subprocess.check_output(["node", "-p", "process.versions.tz"], text=True).strip() == "2026e"
+        zone_oracle = Peer(stack, "node", HERE / "wasm/oracle.mjs", js, "--jsonl")
         if args.with_wasm:
-            js = OUT / "oracle-js/m5_upstream_wasm.js"
-            oracles.append(Peer(stack, "node", HERE / "wasm/oracle.mjs", js, "--jsonl"))
+            oracles.append(zone_oracle)
             pools.append([])
         if not args.oracle_only:
             manifest(required, ROOT / "tiers.toml")
@@ -457,10 +467,18 @@ def main():
             assert published == pools[0][3](probe) and published["cells"][0]["value"] == ["error","#CIRC!"], (
                 "default native build must publish M5 tier3 semantics, not historical replay")
         levels = [sorted(n for n in required if required[n] <= k) for k in range(4)]
+        winter = {"batches": [{**batch([write(1, 1, '=TODAY("America/Vancouver")'),
+                                        write(2, 1, '=TODAY("america/vancouver")')]),
+                               "clock_ms": 1796110200000}]}
+        winter_truth = zone_oracle(winter)
+        assert [value_at(winter_truth, r, 1) for r in (1, 2)] == [tagged(46357)] * 2
+        if pools[0]:
+            assert endpoints(pools[0][3](winter)) == endpoints(winter_truth), "native vs pinned ICU: Vancouver"
         def check(k, n, x, y, shape, offset, forced=False):
             q = scenario(n, x, y, shape, offset, forced=forced)
             for i, (oracle, pool) in enumerate(zip(oracles, pools)):
-                want = compare(q, n, required[n], k, oracle, pool, i == 0)
+                tz = zone_oracle if i == 0 and n in ("NOW", "TODAY") else None
+                want = compare(q, n, required[n], k, oracle, pool, i == 0, tz)
                 if forced and required[n] < 3:
                     cell = next(c for c in want["cells"] if (c["sheet_id"],c["row"],c["col"]) == (1,offset+5,5))
                     assert cell["value"][0] != "error", (n, cell)

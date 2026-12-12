@@ -1,0 +1,22 @@
+[package]
+name = "engine-facade"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "M6: generate and run a closed domain-tool application over one workbook"
+
+[features]
+# Count o200k_base tokens exactly when generation checks the budget. Without
+# it the engine admits a catalogue only when its byte length fits.
+default = ["exact_tokens"]
+exact_tokens = ["engine-core/exact_tokens"]
+
+[dependencies]
+engine-core = { path = "../engine-core", default-features = false, features = ["tier3_full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+proptest = "1.10"
