@@ -258,10 +258,6 @@ pub struct Model<'a> {
     /// (`parse_formulas`), extended when a formula is added. See
     /// `shared_formula_index`.
     pub(crate) shared_formula_lookup: Vec<SharedFormulaLookup>,
-    /// M9: the authored formula of each cell (sheet, row, column) that a host
-    /// points at another formula for one evaluation, as M5 pins a static
-    /// cycle member to `#CIRC!`. FORMULATEXT reads the authored formula.
-    pub pinned_formulas: HashMap<(u32, i32, i32), i32>,
 }
 
 /// Formula text to index in `Worksheet::shared_formulas`, for one sheet.
@@ -2136,7 +2132,6 @@ impl<'a> Model<'a> {
             workbook,
             parsed_formulas,
             shared_formula_lookup: Vec::new(),
-            pinned_formulas: HashMap::new(),
             shared_strings,
             parsed_defined_names: HashMap::new(),
             parsed_named_functions: HashMap::new(),
@@ -2479,11 +2474,6 @@ impl<'a> Model<'a> {
         match worksheet.cell(row, column) {
             Some(cell) => match cell.get_formula() {
                 Some(formula_index) => {
-                    let formula_index = self
-                        .pinned_formulas
-                        .get(&(sheet, row, column))
-                        .copied()
-                        .unwrap_or(formula_index);
                     let (formula, _static_result) = &self
                         .parsed_formulas
                         .get(sheet as usize)
