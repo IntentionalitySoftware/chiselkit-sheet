@@ -29,6 +29,9 @@ const cases = [
   ["fisher.rs F.TEST via statrs beta.rs:131", "=F.TEST(ACOS({2,1,3}),{1,2,3})", NUM],
   // A leading NaN makes partition_point return 0, then sorted[k - 1] underflows.
   ["percentile.rs:287 PERCENTRANK.INC", "=PERCENTRANK.INC(ACOS({2,0.5}),1)", NUM],
+  // A 1x1 array argument becomes a scalar NaN without the evaluator's
+  // non-finite check, and statrs panics on it (assert or unwrap).
+  ["statrs distribution/beta.rs:198 BETA.INV", "=BETA.INV(ACOS({2}),2,3)", NUM],
 ];
 
 const failures = [];
