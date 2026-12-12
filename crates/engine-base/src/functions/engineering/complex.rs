@@ -41,8 +41,13 @@ struct Complex {
 impl Complex {
     /// M9: a part that is not finite (or overflows when shown at 15 digits)
     /// is #NUM!, never "NaN" or "inf" text.
+    /// Whether both parts render as finite numbers.
+    fn is_finite(&self) -> bool {
+        to_precision(self.x, 15).is_finite() && to_precision(self.y, 15).is_finite()
+    }
+
     fn into_result(self, cell: CellReferenceIndex) -> CalcResult {
-        if to_precision(self.x, 15).is_finite() && to_precision(self.y, 15).is_finite() {
+        if self.is_finite() {
             CalcResult::String(self.to_string())
         } else {
             CalcResult::new_error(Error::NUM, cell, "Number out of range".to_string())
@@ -50,23 +55,25 @@ impl Complex {
     }
 }
 
-/// M9: 1/cosh(x+iy) (or 1/sinh(x+iy) when `of_sinh`) where cosh² x overflows
-/// (|x| > ~355). With k = 2e^-|x|, cosh x = a/k and sinh x = b/k, where
-/// a = 1 + e^-2|x| and b = ±(1 - e^-2|x|). The reciprocal is then k times a ratio
-/// of terms near 1, which is finite and tends to 0, as in LibreOffice.
-fn large_reciprocal(x: f64, y: f64, of_sinh: bool) -> (f64, f64) {
-    let e = (-2.0 * x.abs()).exp();
-    let k = 2.0 * (-x.abs()).exp();
-    let a = 1.0 + e;
-    let b = (1.0 - e).copysign(x);
-    let (c, s) = (y.cos(), y.sin());
-    let (re, im) = if of_sinh {
-        (b * c, -a * s)
+/// M9 (m9.md §3.1): IMSECH (or IMCSCH when `of_sinh`) where pristine's own
+/// result has a non-finite part (cosh² x overflows for |x| ≥ 356). The
+/// contract's f64 sequence, in exactly this order.
+fn scaled_reciprocal(x: f64, y: f64, of_sinh: bool) -> (f64, f64) {
+    let s = (-x.abs()).exp();
+    let c = 1.0 + s * s;
+    let sign = if x > 0.0 {
+        1.0
+    } else if x < 0.0 {
+        -1.0
     } else {
-        (a * c, -b * s)
+        0.0
     };
-    let t = re * re + im * im;
-    (k * re / t, k * im / t)
+    let h = sign * (1.0 - s * s);
+    let k = y.cos();
+    let n = y.sin();
+    let (a, b) = if of_sinh { (h, c) } else { (c, h) };
+    let d = a * a * k * k + b * b * n * n;
+    (2.0 * s * a * k / d, -2.0 * s * b * n / d)
 }
 
 impl fmt::Display for Complex {
@@ -443,16 +450,21 @@ impl<'a> Model<'a> {
         let y_sin = y.sin();
 
         let t = x_sinh * x_sinh * y_cos * y_cos + x_cosh * x_cosh * y_sin * y_sin;
-        if !t.is_finite() {
-            let (x, y) = large_reciprocal(x, y, true);
-            return Complex { x, y, suffix }.into_result(cell);
-        }
 
         let complex = Complex {
             x: x_sinh * y_cos / t,
             y: -x_cosh * y_sin / t,
             suffix,
         };
+        if !complex.is_finite() {
+            let (x, y) = scaled_reciprocal(x, y, true);
+            return Complex {
+                x,
+                y,
+                suffix: complex.suffix,
+            }
+            .into_result(cell);
+        }
         complex.into_result(cell)
     }
 
@@ -676,16 +688,21 @@ impl<'a> Model<'a> {
         let y_sin = y.sin();
 
         let t = x_cosh * x_cosh * y_cos * y_cos + x_sinh * x_sinh * y_sin * y_sin;
-        if !t.is_finite() {
-            let (x, y) = large_reciprocal(x, y, false);
-            return Complex { x, y, suffix }.into_result(cell);
-        }
 
         let complex = Complex {
             x: x_cosh * y_cos / t,
             y: -x_sinh * y_sin / t,
             suffix,
         };
+        if !complex.is_finite() {
+            let (x, y) = scaled_reciprocal(x, y, false);
+            return Complex {
+                x,
+                y,
+                suffix: complex.suffix,
+            }
+            .into_result(cell);
+        }
         complex.into_result(cell)
     }
     pub(crate) fn fn_imsin(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
