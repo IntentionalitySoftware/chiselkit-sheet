@@ -21,6 +21,9 @@ const cases = [
   ["statrs function/beta.rs:131 F.DIST.RT", "=F.DIST.RT(1E308,2,2)", null],
   // statrs gamma unwrap on an infinite mean from array arithmetic.
   ["statrs function/gamma.rs:173 POISSON.DIST", "=POISSON.DIST(2,{1E308}*10,TRUE)", NUM],
+  // A saturated negative index (i64::MIN) overflows its absolute value into
+  // an out-of-bounds index; CHOOSECOLS fails the same way at line 53.
+  ["choosecols_chooserows.rs:99 CHOOSEROWS", "=CHOOSEROWS(2,-1E308)", VALUE],
 ];
 
 const failures = [];
