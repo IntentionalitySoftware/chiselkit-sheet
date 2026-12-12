@@ -24,6 +24,9 @@ const cases = [
   // A saturated negative index (i64::MIN) overflows its absolute value into
   // an out-of-bounds index; CHOOSECOLS fails the same way at line 53.
   ["choosecols_chooserows.rs:99 CHOOSEROWS", "=CHOOSEROWS(2,-1E308)", VALUE],
+  // The result is allocated before its size is checked against the sheet:
+  // 1E9 rows is 24 GB, so the allocator aborts. Excel refuses it with #VALUE!.
+  ["expand.rs EXPAND allocation", "=EXPAND(2,1E9)", VALUE],
 ];
 
 const failures = [];
