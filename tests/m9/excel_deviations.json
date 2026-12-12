@@ -1429,6 +1429,240 @@
    "reason": "The rule is relative: operands near 1E-300 cancel to a subnormal residue in IronCalc (4.14e-317). Excel 0, LibreOffice 0. Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
    "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
    "source": "CHIS-85 F6 class (gatekeeper boundary set)"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "text",
+    "4.92259876162944E-155"
+   ],
+   "excel_also": [
+    [
+     "error",
+     "#NUM!"
+    ]
+   ],
+   "formula": "=IMSECH(356)",
+   "id": "nan-render-imsech-356",
+   "oracle_input": "=\"4.92259876162944E-155\"",
+   "pristine": [
+    "text",
+    "NaNNaNi"
+   ],
+   "reason": "Pristine builds IMSECH/IMCSCH from cosh\u00b2x\u00b7cos\u00b2y + sinh\u00b2x\u00b7sin\u00b2y, which overflows for |x| >= 356, so both parts are inf/inf = NaN and the text is \"NaNNaNi\". The true value is finite (2e^-|x|); LibreOffice 24.2 gives 4.92259876162944E-155. Rule (docs/contracts/m9.md \u00a73): the pinned f64 sequence. #NUM! is also accepted pending a real-Excel check.",
+   "ruling": "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md \u00a73)",
+   "source": "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "text",
+    "4.92259876162944E-155"
+   ],
+   "excel_also": [
+    [
+     "error",
+     "#NUM!"
+    ]
+   ],
+   "formula": "=IMSECH(-356)",
+   "id": "nan-render-imsech-neg356",
+   "oracle_input": "=\"4.92259876162944E-155\"",
+   "pristine": [
+    "text",
+    "NaNNaNi"
+   ],
+   "reason": "Pristine builds IMSECH/IMCSCH from cosh\u00b2x\u00b7cos\u00b2y + sinh\u00b2x\u00b7sin\u00b2y, which overflows for |x| >= 356, so both parts are inf/inf = NaN and the text is \"NaNNaNi\". The true value is finite (2e^-|x|); LibreOffice 24.2 gives 4.92259876162944E-155. Rule (docs/contracts/m9.md \u00a73): the pinned f64 sequence. #NUM! is also accepted pending a real-Excel check.",
+   "ruling": "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md \u00a73)",
+   "source": "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "text",
+    "3.83033919342801E-174"
+   ],
+   "excel_also": [
+    [
+     "error",
+     "#NUM!"
+    ]
+   ],
+   "formula": "=IMSECH(400)",
+   "id": "nan-render-imsech-400",
+   "oracle_input": "=\"3.83033919342801E-174\"",
+   "pristine": [
+    "text",
+    "NaNNaNi"
+   ],
+   "reason": "Pristine builds IMSECH/IMCSCH from cosh\u00b2x\u00b7cos\u00b2y + sinh\u00b2x\u00b7sin\u00b2y, which overflows for |x| >= 356, so both parts are inf/inf = NaN and the text is \"NaNNaNi\". The true value is finite (2e^-|x|); LibreOffice 24.2 gives 3.83033919342801E-174. Rule (docs/contracts/m9.md \u00a73): the pinned f64 sequence. #NUM! is also accepted pending a real-Excel check.",
+   "ruling": "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md \u00a73)",
+   "source": "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "text",
+    "4.92259876162944E-155"
+   ],
+   "excel_also": [
+    [
+     "error",
+     "#NUM!"
+    ]
+   ],
+   "formula": "=IMCSCH(356)",
+   "id": "nan-render-imcsch-356",
+   "oracle_input": "=\"4.92259876162944E-155\"",
+   "pristine": [
+    "text",
+    "NaNNaNi"
+   ],
+   "reason": "Pristine builds IMSECH/IMCSCH from cosh\u00b2x\u00b7cos\u00b2y + sinh\u00b2x\u00b7sin\u00b2y, which overflows for |x| >= 356, so both parts are inf/inf = NaN and the text is \"NaNNaNi\". The true value is finite (2e^-|x|); LibreOffice 24.2 gives 4.92259876162944E-155. Rule (docs/contracts/m9.md \u00a73): the pinned f64 sequence. #NUM! is also accepted pending a real-Excel check.",
+   "ruling": "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md \u00a73)",
+   "source": "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "text",
+    "-3.83033919342801E-174"
+   ],
+   "excel_also": [
+    [
+     "error",
+     "#NUM!"
+    ]
+   ],
+   "formula": "=IMCSCH(-400)",
+   "id": "nan-render-imcsch-neg400",
+   "oracle_input": "=\"-3.83033919342801E-174\"",
+   "pristine": [
+    "text",
+    "NaNNaNi"
+   ],
+   "reason": "Pristine builds IMSECH/IMCSCH from cosh\u00b2x\u00b7cos\u00b2y + sinh\u00b2x\u00b7sin\u00b2y, which overflows for |x| >= 356, so both parts are inf/inf = NaN and the text is \"NaNNaNi\". The true value is finite (2e^-|x|); LibreOffice 24.2 gives -3.83033919342801E-174. Rule (docs/contracts/m9.md \u00a73): the pinned f64 sequence. #NUM! is also accepted pending a real-Excel check.",
+   "ruling": "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md \u00a73)",
+   "source": "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=IMCSCH(0)",
+   "id": "nan-render-imcsch-0",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "text",
+    "NaNNaNi"
+   ],
+   "reason": "=IMCSCH(0) is a pole: pristine renders the non-finite part as 'NaNNaNi'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 \u00a71 NaN rule). Rule (docs/contracts/m9.md \u00a73): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!.",
+   "ruling": "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md \u00a73)",
+   "source": "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=IMCSC(0)",
+   "id": "nan-render-imcsc-0",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "text",
+    "NaNNaNi"
+   ],
+   "reason": "=IMCSC(0) is a pole: pristine renders the non-finite part as 'NaNNaNi'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 \u00a71 NaN rule). Rule (docs/contracts/m9.md \u00a73): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!.",
+   "ruling": "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md \u00a73)",
+   "source": "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=IMCOT(0)",
+   "id": "nan-render-imcot-0",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "text",
+    "inf"
+   ],
+   "reason": "=IMCOT(0) is a pole: pristine renders the non-finite part as 'inf'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 \u00a71 NaN rule). Rule (docs/contracts/m9.md \u00a73): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!.",
+   "ruling": "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md \u00a73)",
+   "source": "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=IMLN(0)",
+   "id": "nan-render-imln-0",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "text",
+    "-inf"
+   ],
+   "reason": "=IMLN(0) is a pole: pristine renders the non-finite part as '-inf'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 \u00a71 NaN rule). Rule (docs/contracts/m9.md \u00a73): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!.",
+   "ruling": "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md \u00a73)",
+   "source": "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=IMLOG10(0)",
+   "id": "nan-render-imlog10-0",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "text",
+    "-inf"
+   ],
+   "reason": "=IMLOG10(0) is a pole: pristine renders the non-finite part as '-inf'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 \u00a71 NaN rule). Rule (docs/contracts/m9.md \u00a73): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!.",
+   "ruling": "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md \u00a73)",
+   "source": "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=IMLOG2(0)",
+   "id": "nan-render-imlog2-0",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "text",
+    "-inf"
+   ],
+   "reason": "=IMLOG2(0) is a pole: pristine renders the non-finite part as '-inf'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 \u00a71 NaN rule). Rule (docs/contracts/m9.md \u00a73): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!.",
+   "ruling": "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md \u00a73)",
+   "source": "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
   }
  ],
  "version": 1

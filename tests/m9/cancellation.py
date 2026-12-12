@@ -148,15 +148,24 @@ def controls(table):
     return failures
 
 
-def wiring():
-    """WIRED (unlisted, cancelling) answers 0 in every pristine value oracle."""
+def wiring(probes=None):
+    """Each (formula, want) probe, unlisted, answers `want` in every pristine value oracle (the
+    M9 driver on native and WASM, the M5 native referee and pristine WASM, the M2 oracle and seeded
+    oracle, M3 and M4); pristine without the rules must answer something else."""
     failures = []
-    assert rc.accepted(WIRED) is None
-    want = {t: pristine(t, {"A1": WIRED}, True)["A1"] for t in rc.TARGETS}
-    raw = pristine("native", {"A1": WIRED}, False)["A1"]
-    if want != {"native": ZERO, "wasm": ZERO} or raw == ZERO:
-        failures.append(f"{WIRED}: rewritten {want}, raw {raw}")
-    op = {"op": "set", "sheet_id": 1, "row": 1, "col": 1, "input": WIRED}
+    for formula, want in probes or [(WIRED, ZERO)]:
+        failures += wire(formula, want)
+    return failures
+
+
+def wire(formula, want):
+    failures = []
+    assert rc.accepted(formula) is None
+    got = {t: pristine(t, {"A1": formula}, True)["A1"] for t in rc.TARGETS}
+    raw = pristine("native", {"A1": formula}, False)["A1"]
+    if got != {"native": want, "wasm": want} or raw == want:
+        failures.append(f"{formula}: rewritten {got}, raw {raw}")
+    op = {"op": "set", "sheet_id": 1, "row": 1, "col": 1, "input": formula}
     request = json.dumps({"batches": [{"clock_ms": 0, "seed": 0, "ops": [op]}]}) + "\n"
     referee = ROOT / "target/m5-referee/release/m5-referee"
     rc.build.cmd("cargo", "build", "--quiet", "--locked", "--release", "--manifest-path",
@@ -166,8 +175,8 @@ def wiring():
     for name, argv in peers.items():
         kind, out = rc.isolated(argv, request, timeout=120)
         cells = {(c["row"], c["col"]): c["value"] for c in json.loads(out)["cells"]} if kind == "ok" else out
-        if kind != "ok" or cells.get((1, 1)) != ZERO:
-            failures.append(f"{name}: {kind} {cells}")
+        if kind != "ok" or cells.get((1, 1)) != want:
+            failures.append(f"{formula} {name}: {kind} {cells}")
     env = {**os.environ, "CARGO_TARGET_DIR": str(ROOT / "target")}
     m2 = ROOT / "crates/diff-harness/m2"
     for crate in ("oracle", "seeded-oracle"):
@@ -175,22 +184,22 @@ def wiring():
         record = {"clock_ms": 0, "seed": 0, "ops": [op]}
         kind, out = rc.isolated([ROOT / "target/debug" / f"m2-{crate}"], "[]\n" + json.dumps(record) + "\n", timeout=60)
         cells = {(r, c): (text, v) for _, r, c, text, v in json.loads(out)["state"]["cells"]} if kind == "ok" else out
-        if kind != "ok" or cells.get((1, 1)) != (WIRED, ZERO):
-            failures.append(f"M2 {crate}: {kind} {cells}")
+        if kind != "ok" or cells.get((1, 1)) != (formula, want):
+            failures.append(f"{formula} M2 {crate}: {kind} {cells}")
     for milestone in ("m3", "m4"):
         rc.build.cmd("cargo", "build", "--quiet", "--manifest-path",
                      ROOT / f"crates/diff-harness/{milestone}/oracle/Cargo.toml", env=env)
-    scenario = {"sheets": [[1, "Sheet1"]], "names": [], "steps": [{"cells": [[1, 1, 1, WIRED]], "targets": []}]}
+    scenario = {"sheets": [[1, "Sheet1"]], "names": [], "steps": [{"cells": [[1, 1, 1, formula]], "targets": []}]}
     kind, out = rc.isolated([ROOT / "target/debug/m3-oracle"], json.dumps(scenario), timeout=60)
     cells = {(r, c): v for _, r, c, _, v, _ in json.loads(out)["cells"]} if kind == "ok" else out
-    if kind != "ok" or cells.get((1, 1)) != ZERO:
-        failures.append(f"M3 oracle: {kind} {cells}")
-    scenario = {"sheets": [[1, "Sheet1"]], "names": [], "cells": [[1, 1, 1, WIRED]], "batches": []}
+    if kind != "ok" or cells.get((1, 1)) != want:
+        failures.append(f"{formula} M3 oracle: {kind} {cells}")
+    scenario = {"sheets": [[1, "Sheet1"]], "names": [], "cells": [[1, 1, 1, formula]], "batches": []}
     kind, out = rc.isolated([ROOT / "target/debug/m4-oracle"], json.dumps(scenario), timeout=60)
-    digest = lambda v: hashlib.sha256(json.dumps([1, 1, 1, WIRED, v], separators=(",", ":")).encode() + b"\n").hexdigest()
+    digest = lambda v: hashlib.sha256(json.dumps([1, 1, 1, formula, v], separators=(",", ":")).encode() + b"\n").hexdigest()
     state = json.loads(out)["state"] if kind == "ok" else out
-    if state != digest(ZERO) or state == digest(raw):
-        failures.append(f"M4 oracle: {kind} state {state}, want {digest(ZERO)}")
+    if state != digest(want) or state == digest(raw):
+        failures.append(f"{formula} M4 oracle: {kind} state {state}, want {digest(want)}")
     return failures
 
 
