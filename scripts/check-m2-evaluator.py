@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compare the fork's evaluator sources directly with the SHA-locked oracle."""
 
-from pathlib import Path
 import difflib
 import hashlib
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = ROOT / "oracle/ironcalc-upstream/base/src"
@@ -16,7 +16,12 @@ M5_EVAL_1_SHA256 = "444b8b16f1554b7bf7cac64851de2376e2a912e3b347efa6616ad42e46c3
 PATCHED_EVALUATION_SHA256 = "af5a0b7933efbacc2b34933a4ae133de983df7d88e891dbbb8fdab622ed165ed"
 LOOKUP = Path("functions/lookup_and_reference/mod.rs")
 STRINGIFY = Path("expressions/parser/stringify.rs")
-M8_PATCHES: dict[Path, tuple[str, str]] = {}
+M8_PATCHES: dict[Path, tuple[str, str]] = {
+    STRINGIFY: ("54f74edb601b46d811624bec3d7ba4bcc18da86644c037feadb2af2ff832164b",
+                "b8fa7d9c17d26ed8b32d6f9fe3d60370b93a6605d846328c0081108617ab3357"),
+    LOOKUP: ("d4cb625745ac04cb3a5cca8ce4faf143d9e39e77f4e32817713749cb581487c4",
+             "440081bed34a714bf5d24077df8cd305aee4bc836f94ce3d493947574767e40d"),
+}
 TIER_DISPATCH = b"        crate::tiers::tier_dispatch!(self, kind, args, cell);\n"
 DISPATCH_POINT = b"        match kind {\n            Function::And => self.fn_and(args, cell),"
 TZ_SELECTOR = b"""#[cfg(feature = "tz_db")]
@@ -74,6 +79,9 @@ def sources(root):
 
 
 def patch_controls():
+    for path in (*M8_PATCHES, Path("model.rs")):
+        if allowed(path, (UPSTREAM / path).read_bytes(), (FORK / path).read_bytes() + b"\n"):
+            return False
     original = b"fn original() {}\n"
     patched = b"fn reviewed() {}\n"
     pins = {LOOKUP: patch_pin(original, patched)}
@@ -85,9 +93,6 @@ def patch_controls():
 
 
 def main():
-    if not patch_controls():
-        print("M8 FAIL evaluator patch controls: expected one exact, path-bound edit")
-        return 1
     upstream, fork = sources(UPSTREAM), sources(FORK)
     extra = {Path("host_entropy.rs"), Path("tiers.rs"), Path("tz/utc_tz.rs")}
     bad = sorted((fork - upstream - extra) | (upstream - fork) | (M8_PATCHES.keys() - upstream)
@@ -100,6 +105,9 @@ def main():
         print("M2 FAIL evaluator sources: restore these upstream files or remove extra hooks:")
         for path in bad:
             print(f"  crates/engine-base/src/{path}")
+        return 1
+    if not patch_controls():
+        print("M8 FAIL evaluator patch controls: expected exact, path-bound edits only")
         return 1
     print("Evaluator sources OK (entropy leaf, mechanical tier dispatch, timezone selector, "
           f"M5-EVAL-1, {len(M8_PATCHES)} exact M8 patches; negative controls passed)")
