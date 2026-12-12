@@ -132,6 +132,15 @@ class ExcelCases(unittest.TestCase):
                     result = peer.call("read", handle=h, ref=ref, limit=1, formulas=False)
                     self.assertEqual(result["values"], [[["number", bits]]])
 
+    def test_formulatext_of_cycle_member(self):
+        for peer in self.hosts():
+            h = peer.call("create", **DEFAULTS)["handle"]
+            apply(peer, h, A1="=A1+1", B1="=FORMULATEXT(A1)", C1="=B2+1", D1="=FORMULATEXT(C1)")
+            for ref, text in (("D1", "=B2+1"), ("B1", "=A1+1")):
+                with self.subTest(host=peer.kind, ref=ref):
+                    result = peer.call("read", handle=h, ref=ref, limit=1, formulas=False)
+                    self.assertEqual(result["values"], [[["text", text]]])
+
 
 if __name__ == "__main__":
     unittest.main()
