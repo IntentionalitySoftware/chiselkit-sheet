@@ -48,7 +48,7 @@ def check_upstream(cases, scratch):
     digest = hashlib.sha256(json.dumps(responses, sort_keys=True).encode()).hexdigest()
     print(f"pristine upstream wasm OK: {len(cases)} workbook snapshots, "
           f"{sum(len(v[1]) for v in by_name.values())} typed cells; sha256={digest}", flush=True)
-    return by_name
+    return by_name, glue
 
 
 def special(seed):
@@ -130,7 +130,7 @@ def main():
     cases = corpus(args.seed)
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp)
-        expected = check_upstream(cases, scratch)
+        expected, glue = check_upstream(cases, scratch)
         if args.oracle_only:
             return
         out = args.artifacts.resolve()
@@ -140,6 +140,8 @@ def main():
         prior = {}
         for i, tier in enumerate(TIERS):
             module = out / f"{tier}.wasm"
+            if tier == "tier3_full":
+                cmd("node", HERE / "tz-offsets.mjs", glue, module)
             enabled = [c for c in cases if c[1] <= i]
             responses = host_check(module, [c[2] for c in enabled], scratch, args.multi_host)
             for (name, _, req), raw in zip(enabled, responses, strict=True):

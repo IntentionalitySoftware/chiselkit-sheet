@@ -55,6 +55,14 @@ class RefereeTest(unittest.TestCase):
             with self.assertRaises((AssertionError, ValueError)):
                 catalogue(text, want)
 
+    def test_each_published_kpi_index_receives_its_endpoint_pair(self):
+        one, two = ["number", "3ff0000000000000"], ["number", "4000000000000000"]
+        digest = {"k": [["Cash", 1, 3, 2], ["Unchanged", 1, 8, 4], ["Cash / FY", 1, 3, 2]]}
+        diff = compact_diff(2, [[1, 3, 2, one, two]], digest)
+        self.assertEqual(diff["k"][0], [0, 2])
+        self.assertEqual(base64.b64decode(diff["k"][1]), bytes.fromhex(one[1] + two[1]) * 2)
+        self.assertEqual(diff["other"][0], 0)
+
     def test_all_moved_dependents_committed(self):
         one, two = ["number", "3ff0000000000000"], ["number", "4000000000000000"]
         moved = [[3, 7, 1, two, one], [1, 5, 4, one, two], [1, 5, 8, ["blank"], ["text", "é"]]]

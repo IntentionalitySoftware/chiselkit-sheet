@@ -3,7 +3,9 @@
 //! ICU's legacy IDs and UTC offsets. Measured by asking `Intl` for every ID
 //! in ICU's zone table and for the offset spellings ECMA-402 defines.
 
-use super::{Zone, TZ_VARIANTS};
+use engine_tzdata::TZ_VARIANTS;
+
+use super::Zone;
 
 /// ICU IDs that are not IANA names, and the IANA zone ICU resolves each to.
 const ALIASES: [(&str, &str); 27] = [
@@ -58,16 +60,24 @@ pub(crate) fn resolve(name: &str) -> Option<Zone> {
     if let Some(seconds) = utc_offset(name) {
         return Some(Zone::Fixed(seconds));
     }
-    if let Ok(tz) = name.parse::<chrono_tz::Tz>() {
+    if let Ok(tz) = name.parse::<engine_tzdata::Tz>() {
         return Some(Zone::Iana(tz));
     }
-    if let Some(tz) = TZ_VARIANTS.iter().find(|tz| tz.name().eq_ignore_ascii_case(name)) {
+    if let Some(tz) = TZ_VARIANTS
+        .iter()
+        .find(|tz| tz.name().eq_ignore_ascii_case(name))
+    {
         return Some(Zone::Iana(*tz));
     }
-    if let Some((_, target)) = ALIASES.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(name)) {
+    if let Some((_, target)) = ALIASES
+        .iter()
+        .find(|(alias, _)| alias.eq_ignore_ascii_case(name))
+    {
         return target.parse().ok().map(Zone::Iana);
     }
-    let rest = name.get(..8).filter(|p| p.eq_ignore_ascii_case("SystemV/"))?;
+    let rest = name
+        .get(..8)
+        .filter(|p| p.eq_ignore_ascii_case("SystemV/"))?;
     let rest = &name[rest.len()..];
     SYSTEM_V
         .iter()

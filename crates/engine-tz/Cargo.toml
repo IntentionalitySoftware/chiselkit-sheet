@@ -7,4 +7,7 @@ description = "chrono-tz for engine-base: on wasm32, zone names resolve case-ins
 
 [dependencies]
 chrono = { version = "0.4", default-features = false }
+engine-tzdata = { path = "../engine-tzdata" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 chrono-tz = "0.10"
