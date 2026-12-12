@@ -32,6 +32,7 @@ const cases = [
   // A 1x1 array argument becomes a scalar NaN without the evaluator's
   // non-finite check, and statrs panics on it (assert or unwrap).
   ["statrs distribution/beta.rs:198 BETA.INV", "=BETA.INV(ACOS({2}),2,3)", NUM],
+  ["statrs normal.rs:176 NORM.S.INV", "=NORM.S.INV(ACOS({2}))", NUM],
 ];
 
 const failures = [];
