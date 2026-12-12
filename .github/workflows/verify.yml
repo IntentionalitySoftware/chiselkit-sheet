@@ -30,7 +30,7 @@ permissions:
 jobs:
   parity:
     if: &run_gate github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci')
-    runs-on: [self-hosted, linux, ARM64, chiselkit-heavy]
+    runs-on: &local_runner [self-hosted, linux, ARM64, chiselkit-heavy]
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +48,7 @@ jobs:
           PROPTEST_CASES: '512'
   tiers:
     if: *run_gate
-    runs-on: ubuntu-latest
+    runs-on: *local_runner
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -67,13 +67,6 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: scripts/install-m5-wasm-tools.sh "$RUNNER_TEMP/m5-tools" && echo "$RUNNER_TEMP/m5-tools/bin" >> "$GITHUB_PATH"
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            target/m5
-            target/m5-referee
-          key: m5-v1-${{ runner.os }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock', 'scripts/oracle.sha256', 'scripts/install-m5-wasm-tools.sh') }}
       - run: scripts/verify.sh --m5-only
         env:
           M5_SEED: ${{ github.run_id }}
@@ -81,7 +74,7 @@ jobs:
           M5_DEEP: ${{ inputs.deep_m5 && '1' || '0' }}
   evaluator-frames:
     if: *run_gate
-    runs-on: ubuntu-latest
+    runs-on: *local_runner
     strategy:
       fail-fast: false
       matrix:
@@ -94,13 +87,13 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-unknown-linux-gnu
+          targets: x86_64-unknown-linux-gnu
           components: llvm-tools
-      - run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - run: sudo apt-get update && sudo apt-get install -y gcc-x86-64-linux-gnu libc6-dev-amd64-cross
       - run: scripts/verify.sh --m2-frames-only --profile "${{ matrix.profile }}"
   semantic:
     if: *run_gate
-    runs-on: [self-hosted, linux, ARM64, chiselkit-heavy]
+    runs-on: *local_runner
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -115,7 +108,7 @@ jobs:
           M4_COVERAGE_CASES: '200000'
   facade:
     if: *run_gate
-    runs-on: [self-hosted, linux, ARM64, chiselkit-heavy]
+    runs-on: *local_runner
     timeout-minutes: 40
     steps:
       - &checkout_head
@@ -139,7 +132,7 @@ jobs:
           M6_DEEP: ${{ inputs.deep_m6 && '1' || '0' }}
   protocol-model:
     if: *run_gate
-    runs-on: ubuntu-latest
+    runs-on: *local_runner
     timeout-minutes: 15
     steps:
       - *checkout_head
@@ -151,14 +144,18 @@ jobs:
         run: scripts/verify.sh --m7-oracle-only
   protocol-tlc:
     if: github.event_name == 'workflow_dispatch' && inputs.m7_tlc
-    runs-on: ubuntu-latest
+    runs-on: *local_runner
     timeout-minutes: 10
     steps:
       - *checkout_head
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - run: scripts/m7-gate.sh tlc
   protocol-conformance:
     if: *run_gate
-    runs-on: [self-hosted, linux, ARM64, chiselkit-heavy]
+    runs-on: *local_runner
     timeout-minutes: 40
     steps:
       - *checkout_head
@@ -167,7 +164,7 @@ jobs:
       - name: Check facade journal traces and retry deduplication
         run: scripts/m7-gate.sh candidate
   verify:
-    runs-on: ubuntu-latest
+    runs-on: *local_runner
     needs: [parity, semantic, tiers, evaluator-frames, facade, protocol-model, protocol-conformance, protocol-tlc]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci'))
     steps:

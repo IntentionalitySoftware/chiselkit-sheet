@@ -13,13 +13,19 @@ Once this workflow is on the default branch, you can also run **Milestone
 gate** from the Actions tab with **Run workflow**. Select the branch you
 want to check; this manual run is grouped by branch, not by PR.
 
-The debug and release `parity` jobs and the `semantic` job share two
-self-hosted Linux ARM64 runners on the MBP (`chiselkit-heavy`). If both
-are busy or offline, these jobs queue. The `verify` aggregator stays on
-GitHub-hosted `ubuntu-latest`.
+Every job, including the `verify` aggregator and optional `protocol-tlc`,
+requires `[self-hosted, linux, ARM64, chiselkit-heavy]`. Two runners run
+on the MacBook Pro and one on the Mac mini, all in Linux containers in
+Colima. If all are busy or offline, jobs queue; there is no GitHub-hosted
+fallback. TLC runs only on manual dispatch with `m7_tlc` selected.
 
-On M5, both `evaluator-frames` profiles stay on hosted x86_64 for the
-native frame-size comparison. `tiers` also stays there: at `98f9bc6`,
-all five optimized `.wasm` files and their Brotli outputs differed between
-x86_64 and ARM64 with the same pinned tools. For `tier3_xlsx`, Cargo's
-Wasm already differed before `wasm-opt`. Use x86_64 for canonical artifacts.
+Both `evaluator-frames` profiles compare pristine and candidate frames
+byte for byte on the same runner, separately for native AArch64 and
+cross-compiled x86_64 Linux. See the [M5 tool setup](contracts/m5.md).
+
+`tiers` uses the pinned ARM64 tools and the same size ceilings, strict size
+ordering and zero-import checks. The runners reuse local Cargo downloads,
+not hosted target caches. At `98f9bc6`, all five optimized `.wasm` files and
+their Brotli outputs differed between x86_64 and ARM64 with the same pinned
+tools. For `tier3_xlsx`, Cargo's Wasm already differed before `wasm-opt`.
+Use x86_64 for canonical artifacts, not ARM64 CI artifact hashes.
