@@ -2,6 +2,8 @@
 # Each entry is one intentional difference from pristine IronCalc.
 # `formula` is entered in Sheet1!A1 of a blank book (optional `cells` add context).
 # `pristine` is the oracle answer: an M2 value, "trap" (panic / WASM unreachable) or "hang" (no answer within the bound).
+# When pristine native and WASM disagree, pristine = "split" with pristine_native and pristine_wasm.
+# Loader and gate: tests/m9/register.py, tests/m9/register_check.py (JSON sibling for Rust: excel_deviations.json).
 # `excel` is the required candidate value; `excel_also` lists values also accepted pending an Excel check.
 
 version = 1
@@ -9,7 +11,7 @@ version = 1
 [[deviation]]
 id = "nan-sort-median"
 formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),MEDIAN(a))"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
@@ -19,7 +21,7 @@ source = "hunt-x86-nan 0ec5f93"
 [[deviation]]
 id = "nan-sort-large"
 formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,-1,0,0,-2,x,0,0,0,0,0,0),LARGE(a,1))"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
@@ -29,7 +31,7 @@ source = "hunt-x86-nan 0ec5f93"
 [[deviation]]
 id = "nan-sort-small"
 formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),SMALL(a,1))"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
@@ -39,7 +41,7 @@ source = "hunt-x86-nan 0ec5f93"
 [[deviation]]
 id = "nan-sort-percentile-inc"
 formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),PERCENTILE.INC(a,0.5))"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
@@ -49,7 +51,7 @@ source = "hunt-x86-nan 0ec5f93"
 [[deviation]]
 id = "nan-sort-quartile-inc"
 formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),QUARTILE.INC(a,1))"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
@@ -59,7 +61,7 @@ source = "hunt-x86-nan 0ec5f93"
 [[deviation]]
 id = "nan-sort-percentrank-exc"
 formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),PERCENTRANK.EXC(a,1))"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
@@ -69,7 +71,7 @@ source = "hunt-x86-nan 0ec5f93"
 [[deviation]]
 id = "nan-sort-trimmean"
 formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),TRIMMEAN(a,0.1))"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
@@ -79,7 +81,7 @@ source = "hunt-x86-nan 0ec5f93"
 [[deviation]]
 id = "nan-sort-frequency"
 formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),ROWS(FREQUENCY(1,a)))"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 excel_also = [["number", "4036000000000000"]]
 class = "crash"
@@ -90,7 +92,7 @@ source = "hunt-x86-nan 0ec5f93"
 [[deviation]]
 id = "nan-sort-sort"
 formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),ROWS(SORT(a)))"
-pristine = "TBD"
+pristine = "trap"
 excel = ["number", "4035000000000000"]
 class = "crash"
 reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it. SORT keeps all 21 rows; errors sort last."
@@ -100,7 +102,7 @@ source = "hunt-x86-nan 0ec5f93"
 [[deviation]]
 id = "nan-sort-sortby"
 formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),ROWS(SORTBY(a,a)))"
-pristine = "TBD"
+pristine = "trap"
 excel = ["number", "4035000000000000"]
 class = "crash"
 reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it. SORTBY keeps all 21 rows."
@@ -110,7 +112,7 @@ source = "hunt-x86-nan 0ec5f93"
 [[deviation]]
 id = "nan-statrs-f-test"
 formula = "=F.TEST(ACOS({2,1,3}),{1,2,3})"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "statrs beta_reg unwraps Err on a NaN statistic (panic). Excel: the #NUM! element propagates."
@@ -120,7 +122,7 @@ source = "hunt-x86-nan 36d9b20"
 [[deviation]]
 id = "nan-percentrank-inc-underflow"
 formula = "=PERCENTRANK.INC(ACOS({2,0.5}),1)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A leading NaN makes partition_point return 0 and sorted[k - 1] underflows (panic). Excel: #NUM!."
@@ -130,7 +132,7 @@ source = "hunt-x86-nan 2e882e7"
 [[deviation]]
 id = "nan-scalar-beta-inv"
 formula = "=BETA.INV(ACOS({2}),2,3)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
@@ -140,7 +142,7 @@ source = "hunt-x86-nan 11acf68"
 [[deviation]]
 id = "nan-scalar-norm-s-inv"
 formula = "=NORM.S.INV(ACOS({2}))"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
@@ -150,7 +152,7 @@ source = "hunt-x86-nan 662db31"
 [[deviation]]
 id = "nan-scalar-norm-inv"
 formula = "=NORM.INV(ACOS({2}),0,1)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
@@ -160,7 +162,7 @@ source = "hunt-x86-nan 662db31"
 [[deviation]]
 id = "nan-scalar-confidence-norm"
 formula = "=CONFIDENCE.NORM(ACOS({2}),1,10)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
@@ -170,7 +172,7 @@ source = "hunt-x86-nan 662db31"
 [[deviation]]
 id = "nan-scalar-t-inv"
 formula = "=T.INV(ACOS({2}),2)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
@@ -180,7 +182,7 @@ source = "hunt-x86-nan a014301"
 [[deviation]]
 id = "nan-scalar-t-inv-2t"
 formula = "=T.INV.2T(ACOS({2}),2)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
@@ -190,7 +192,7 @@ source = "hunt-x86-nan a014301"
 [[deviation]]
 id = "nan-scalar-confidence-t"
 formula = "=CONFIDENCE.T(ACOS({2}),1,10)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
@@ -200,7 +202,7 @@ source = "hunt-x86-nan a014301"
 [[deviation]]
 id = "nan-scalar-f-inv-rt"
 formula = "=F.INV.RT(ACOS({2}),2,3)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
@@ -210,7 +212,7 @@ source = "hunt-x86-nan a63532a"
 [[deviation]]
 id = "nan-scalar-lognorm-inv"
 formula = "=LOGNORM.INV(ACOS({2}),2,3)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
@@ -220,7 +222,7 @@ source = "hunt-x86-nan 507fd4e"
 [[deviation]]
 id = "nan-scalar-loginv"
 formula = "=LOGINV(ACOS({2}),2,3)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
@@ -230,7 +232,7 @@ source = "hunt-x86-nan 507fd4e"
 [[deviation]]
 id = "nan-scalar-beta-dist"
 formula = "=BETA.DIST(ACOS({2}),2,3,TRUE)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
@@ -240,7 +242,7 @@ source = "hunt-x86-nan c449a87"
 [[deviation]]
 id = "date-serial-day"
 formula = "=DAY(-1E16)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
@@ -250,7 +252,7 @@ source = "hunt-x86-nan 7c239df"
 [[deviation]]
 id = "date-serial-month"
 formula = "=MONTH(-1E16)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
@@ -260,7 +262,7 @@ source = "hunt-x86-nan 7c239df"
 [[deviation]]
 id = "date-serial-year"
 formula = "=YEAR(-1E16)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
@@ -270,7 +272,7 @@ source = "hunt-x86-nan 7c239df"
 [[deviation]]
 id = "date-serial-weekday"
 formula = "=WEEKDAY(-1E16)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
@@ -280,7 +282,7 @@ source = "hunt-x86-nan 7c239df"
 [[deviation]]
 id = "date-serial-edate"
 formula = "=EDATE(-1E16,1)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
@@ -290,7 +292,7 @@ source = "hunt-x86-nan 7c239df"
 [[deviation]]
 id = "date-serial-eomonth"
 formula = "=EOMONTH(-1E16,1)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
@@ -300,7 +302,7 @@ source = "hunt-x86-nan 7c239df"
 [[deviation]]
 id = "date-serial-disc"
 formula = "=DISC(-1E16,45000,97,100)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
@@ -310,7 +312,7 @@ source = "hunt-x86-nan (CHIS-83, chrono serial traps)"
 [[deviation]]
 id = "date-serial-intrate"
 formula = "=INTRATE(-1E16,45000,1000,1010)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
@@ -320,7 +322,7 @@ source = "hunt-x86-nan (CHIS-83, chrono serial traps)"
 [[deviation]]
 id = "date-serial-pricedisc"
 formula = "=PRICEDISC(-1E16,45000,0.05,100)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
@@ -330,7 +332,7 @@ source = "hunt-x86-nan (CHIS-83, chrono serial traps)"
 [[deviation]]
 id = "date-serial-received"
 formula = "=RECEIVED(-1E16,45000,1000,0.05)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
@@ -340,7 +342,7 @@ source = "hunt-x86-nan (CHIS-83, chrono serial traps)"
 [[deviation]]
 id = "date-serial-yielddisc"
 formula = "=YIELDDISC(-1E16,45000,97,100)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
@@ -350,7 +352,7 @@ source = "hunt-x86-nan (CHIS-83, chrono serial traps)"
 [[deviation]]
 id = "width-dollar"
 formula = "=DOLLAR(2,1E5)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#VALUE!"]
 class = "crash"
 reason = "format! width beyond u16 panics. Excel's DOLLAR and FIXED refuse more than 127 decimals with #VALUE!."
@@ -360,7 +362,7 @@ source = "hunt-x86-nan 0d8eb31"
 [[deviation]]
 id = "width-fixed"
 formula = "=FIXED(2,1E5)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#VALUE!"]
 class = "crash"
 reason = "format! width beyond u16 panics. Excel's DOLLAR and FIXED refuse more than 127 decimals with #VALUE!."
@@ -370,7 +372,7 @@ source = "hunt-x86-nan 0d8eb31"
 [[deviation]]
 id = "statrs-f-dist-rt"
 formula = "=F.DIST.RT(1E308,2,2)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["number", "000730d67819e8d2"]
 excel_also = [["number", "0000000000000000"]]
 class = "crash"
@@ -381,7 +383,7 @@ source = "hunt-x86-nan 0beed9b"
 [[deviation]]
 id = "statrs-f-dist"
 formula = "=F.DIST(1E308,2,2,TRUE)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["number", "3ff0000000000000"]
 class = "crash"
 reason = "statrs beta_reg unwrap reached by a finite argument. The CDF x/(1+x) is 1."
@@ -391,7 +393,7 @@ source = "hunt-x86-nan (CHIS-83, F.DIST beta_reg)"
 [[deviation]]
 id = "statrs-poisson-inf-mean"
 formula = "=POISSON.DIST(2,{1E308}*10,TRUE)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#NUM!"]
 class = "crash"
 reason = "statrs gamma unwrap on an infinite array mean. Excel: the overflowing element is #NUM!."
@@ -401,7 +403,7 @@ source = "hunt-x86-nan d78b31d"
 [[deviation]]
 id = "index-chooserows"
 formula = "=CHOOSEROWS(2,-1E308)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#VALUE!"]
 class = "crash"
 reason = "A saturated negative index overflows its absolute value and indexes out of bounds (panic). Excel: #VALUE!."
@@ -411,7 +413,7 @@ source = "hunt-x86-nan 450e647"
 [[deviation]]
 id = "index-choosecols"
 formula = "=CHOOSECOLS(2,-1E308)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#VALUE!"]
 class = "crash"
 reason = "A saturated negative index overflows its absolute value and indexes out of bounds (panic). Excel: #VALUE!."
@@ -421,7 +423,7 @@ source = "hunt-x86-nan 450e647"
 [[deviation]]
 id = "alloc-expand"
 formula = "=EXPAND(2,1E9)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#VALUE!"]
 excel_also = [["error", "#NUM!"]]
 class = "crash"
@@ -432,7 +434,7 @@ source = "hunt-x86-nan ef0e0f5"
 [[deviation]]
 id = "alloc-wraprows"
 formula = "=WRAPROWS(SEQUENCE(1,3),1E9)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#VALUE!"]
 excel_also = [["error", "#NUM!"]]
 class = "crash"
@@ -443,7 +445,7 @@ source = "hunt-x86-nan 0adb3e8"
 [[deviation]]
 id = "alloc-wrapcols"
 formula = "=WRAPCOLS(SEQUENCE(1,3),1E9)"
-pristine = "TBD"
+pristine = "trap"
 excel = ["error", "#VALUE!"]
 excel_also = [["error", "#NUM!"]]
 class = "crash"
@@ -454,7 +456,7 @@ source = "hunt-x86-nan 0adb3e8"
 [[deviation]]
 id = "hang-multinomial"
 formula = "=MULTINOMIAL(1E308,2)"
-pristine = "TBD"
+pristine = "hang"
 excel = ["error", "#NUM!"]
 class = "hang"
 reason = "Past 2^53 the f64 loop counter stops advancing (or the argument saturates to u64::MAX), so one cell never finishes. Excel returns #NUM! at once (FACT is #NUM! above 170)."
@@ -464,7 +466,7 @@ source = "hunt-x86-nan 8f25458"
 [[deviation]]
 id = "hang-fact"
 formula = "=FACT(1E308)"
-pristine = "TBD"
+pristine = "hang"
 excel = ["error", "#NUM!"]
 class = "hang"
 reason = "Past 2^53 the f64 loop counter stops advancing (or the argument saturates to u64::MAX), so one cell never finishes. Excel returns #NUM! at once (FACT is #NUM! above 170)."
@@ -474,7 +476,7 @@ source = "hunt-x86-nan e9fe9ca"
 [[deviation]]
 id = "hang-factdouble"
 formula = "=FACTDOUBLE(1E308)"
-pristine = "TBD"
+pristine = "hang"
 excel = ["error", "#NUM!"]
 class = "hang"
 reason = "Past 2^53 the f64 loop counter stops advancing (or the argument saturates to u64::MAX), so one cell never finishes. Excel returns #NUM! at once (FACT is #NUM! above 170)."
@@ -484,7 +486,7 @@ source = "hunt-x86-nan e9fe9ca"
 [[deviation]]
 id = "hang-besselj"
 formula = "=BESSELJ(2,1E16)"
-pristine = "TBD"
+pristine = "hang"
 excel = ["number", "0000000000000000"]
 excel_also = [["error", "#NUM!"]]
 class = "hang"
@@ -495,7 +497,7 @@ source = "hunt-x86-nan d6f5e2c"
 [[deviation]]
 id = "nan-render-01"
 formula = "=ACOS({2})&\"\""
-pristine = "TBD"
+pristine = ["text", "NaN"]
 excel = ["error", "#NUM!"]
 class = "nan-render"
 reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
@@ -505,7 +507,7 @@ source = "hunt-x86-nan 89a0330"
 [[deviation]]
 id = "nan-render-02"
 formula = "=TEXTJOIN(\",\",TRUE,ACOS({2;0.5}))"
-pristine = "TBD"
+pristine = ["text", "NaN,1.0471975511966"]
 excel = ["error", "#NUM!"]
 class = "nan-render"
 reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
@@ -515,7 +517,7 @@ source = "hunt-x86-nan 89a0330"
 [[deviation]]
 id = "nan-render-03"
 formula = "=CONCAT(ACOS({2}))"
-pristine = "TBD"
+pristine = ["text", "NaN"]
 excel = ["error", "#NUM!"]
 class = "nan-render"
 reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
@@ -525,7 +527,7 @@ source = "hunt-x86-nan 89a0330"
 [[deviation]]
 id = "nan-render-04"
 formula = "=TEXT(ACOS({2}),\"0\")"
-pristine = "TBD"
+pristine = ["text", "0"]
 excel = ["error", "#NUM!"]
 class = "nan-render"
 reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
@@ -535,7 +537,7 @@ source = "hunt-x86-nan 89a0330"
 [[deviation]]
 id = "nan-render-05"
 formula = "=MEDIAN(ACOS({2;1;1}))"
-pristine = "TBD"
+pristine = ["number", "0000000000000000"]
 excel = ["error", "#NUM!"]
 class = "nan-render"
 reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
@@ -545,7 +547,7 @@ source = "hunt-x86-nan 89a0330"
 [[deviation]]
 id = "nan-render-06"
 formula = "=MAX(ACOS({2;0.5}))"
-pristine = "TBD"
+pristine = ["number", "3ff0c152382d7366"]
 excel = ["error", "#NUM!"]
 class = "nan-render"
 reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
@@ -555,7 +557,7 @@ source = "hunt-x86-nan 89a0330"
 [[deviation]]
 id = "nan-render-07"
 formula = "=RANK.EQ(1,ACOS({2;0.5}))"
-pristine = "TBD"
+pristine = ["error", "#N/A"]
 excel = ["error", "#NUM!"]
 class = "nan-render"
 reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
@@ -565,7 +567,7 @@ source = "hunt-x86-nan 89a0330"
 [[deviation]]
 id = "nan-render-08"
 formula = "=COUNT(ACOS({2;0.5}))"
-pristine = "TBD"
+pristine = ["number", "0000000000000000"]
 excel = ["number", "3ff0000000000000"]
 class = "nan-render"
 reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
@@ -575,7 +577,7 @@ source = "hunt-x86-nan 89a0330"
 [[deviation]]
 id = "nan-render-09"
 formula = "=ISERROR(ACOS({2}))"
-pristine = "TBD"
+pristine = ["boolean", false]
 excel = ["boolean", true]
 class = "nan-render"
 reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
@@ -585,7 +587,7 @@ source = "hunt-x86-nan 89a0330"
 [[deviation]]
 id = "nan-render-10"
 formula = "=ISNUMBER(ACOS({2}))"
-pristine = "TBD"
+pristine = ["boolean", true]
 excel = ["boolean", false]
 class = "nan-render"
 reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
@@ -595,7 +597,7 @@ source = "hunt-x86-nan 89a0330"
 [[deviation]]
 id = "nan-render-11"
 formula = "=IFERROR(ACOS({2}),\"e\")"
-pristine = "TBD"
+pristine = ["error", "#NUM!"]
 excel = ["text", "e"]
 class = "nan-render"
 reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
@@ -605,7 +607,7 @@ source = "hunt-x86-nan 89a0330"
 [[deviation]]
 id = "signed-zero-unique"
 formula = "=ROWS(UNIQUE(VSTACK(0,ROUND(-0.1,0))))"
-pristine = "TBD"
+pristine = ["number", "4000000000000000"]
 excel = ["number", "3ff0000000000000"]
 class = "signed-zero"
 reason = "UNIQUE (CellKey) and MODE (find_modes) key numbers by f64::to_bits, so -0 and 0 are two values there. Excel has one zero."
@@ -615,7 +617,7 @@ source = "hunt-x86-nan 9acbcef"
 [[deviation]]
 id = "signed-zero-mode"
 formula = "=MODE.SNGL(0,ROUND(-0.1,0),3,3)"
-pristine = "TBD"
+pristine = ["number", "4008000000000000"]
 excel = ["number", "0000000000000000"]
 class = "signed-zero"
 reason = "UNIQUE (CellKey) and MODE (find_modes) key numbers by f64::to_bits, so -0 and 0 are two values there. Excel has one zero."
@@ -625,7 +627,9 @@ source = "hunt-x86-nan 9acbcef"
 [[deviation]]
 id = "nan-bits-mode"
 formula = "=MODE.SNGL(ACOS({2}),ABS(ACOS({2})),3,3)"
-pristine = "TBD"
+pristine = "split"
+pristine_native = ["error", "#NUM!"]
+pristine_wasm = ["number", "4008000000000000"]
 excel = ["error", "#NUM!"]
 class = "nan-bits"
 reason = "MODE keys the NaN by its bits, which differ between x86 and ARM, so replay on another CPU changes the value. Excel: the #NUM! argument propagates."
@@ -636,7 +640,7 @@ source = "hunt-x86-nan fcf6d03"
 id = "offset-negative-width-1"
 formula = "=SUM(OFFSET(B1,0,0,1,-1))"
 cells = { B1 = "2" }
-pristine = "TBD"
+pristine = ["error", "#VALUE!"]
 excel = ["number", "4000000000000000"]
 class = "excel-function"
 reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
@@ -647,7 +651,7 @@ source = "hunt-xlsx 451241b (CHIS-85 F5)"
 id = "offset-negative-width-2"
 formula = "=SUM(OFFSET(C1,0,0,1,-2))"
 cells = { B1 = "2", C1 = "3" }
-pristine = "TBD"
+pristine = ["error", "#VALUE!"]
 excel = ["number", "4014000000000000"]
 class = "excel-function"
 reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
@@ -658,7 +662,7 @@ source = "hunt-xlsx 451241b (CHIS-85 F5)"
 id = "offset-negative-height-2"
 formula = "=SUM(OFFSET(B2,0,0,-2,1))"
 cells = { B1 = "2", B2 = "3" }
-pristine = "TBD"
+pristine = ["error", "#VALUE!"]
 excel = ["number", "4014000000000000"]
 class = "excel-function"
 reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
@@ -669,7 +673,7 @@ source = "hunt-xlsx 451241b (CHIS-85 F5)"
 id = "offset-negative-both"
 formula = "=SUM(OFFSET(C2,0,0,-2,-2))"
 cells = { B1 = "1", C1 = "2", B2 = "3", C2 = "4" }
-pristine = "TBD"
+pristine = ["error", "#VALUE!"]
 excel = ["number", "4024000000000000"]
 class = "excel-function"
 reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
@@ -679,7 +683,7 @@ source = "hunt-xlsx 451241b (CHIS-85 F5)"
 [[deviation]]
 id = "precision-multinomial-1"
 formula = "=MULTINOMIAL(25,25)"
-pristine = "TBD"
+pristine = ["number", "42dcbe10d2b95e40"]
 excel = ["number", "42dcbe10d2b95e00"]
 class = "precision"
 reason = "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a)."
@@ -689,7 +693,7 @@ source = "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked 
 [[deviation]]
 id = "precision-multinomial-2"
 formula = "=MULTINOMIAL(17,38)"
-pristine = "TBD"
+pristine = ["number", "42cf092550b7df80"]
 excel = ["number", "42cf092550b7de80"]
 class = "precision"
 reason = "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a)."
@@ -699,7 +703,7 @@ source = "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked 
 [[deviation]]
 id = "precision-multinomial-3"
 formula = "=MULTINOMIAL(19,33)"
-pristine = "TBD"
+pristine = ["number", "42d15cc256daf2c0"]
 excel = ["number", "42d15cc256daf300"]
 class = "precision"
 reason = "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a)."

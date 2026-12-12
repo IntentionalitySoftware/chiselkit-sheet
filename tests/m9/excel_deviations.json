@@ -1,0 +1,1220 @@
+{
+ "deviation": [
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),MEDIAN(a))",
+   "id": "nan-sort-median",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0ec5f93"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,-1,0,0,-2,x,0,0,0,0,0,0),LARGE(a,1))",
+   "id": "nan-sort-large",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0ec5f93"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),SMALL(a,1))",
+   "id": "nan-sort-small",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0ec5f93"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),PERCENTILE.INC(a,0.5))",
+   "id": "nan-sort-percentile-inc",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0ec5f93"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),QUARTILE.INC(a,1))",
+   "id": "nan-sort-quartile-inc",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0ec5f93"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),PERCENTRANK.EXC(a,1))",
+   "id": "nan-sort-percentrank-exc",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0ec5f93"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),TRIMMEAN(a,0.1))",
+   "id": "nan-sort-trimmean",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0ec5f93"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [
+    [
+     "number",
+     "4036000000000000"
+    ]
+   ],
+   "formula": "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),ROWS(FREQUENCY(1,a)))",
+   "id": "nan-sort-frequency",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it. FREQUENCY over error bins is #NUM! pending an Excel check; 22 rows is also accepted.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0ec5f93"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "number",
+    "4035000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),ROWS(SORT(a)))",
+   "id": "nan-sort-sort",
+   "oracle_input": "=21.0",
+   "pristine": "trap",
+   "reason": "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it. SORT keeps all 21 rows; errors sort last.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0ec5f93"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "number",
+    "4035000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),ROWS(SORTBY(a,a)))",
+   "id": "nan-sort-sortby",
+   "oracle_input": "=21.0",
+   "pristine": "trap",
+   "reason": "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it. SORTBY keeps all 21 rows.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0ec5f93"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=F.TEST(ACOS({2,1,3}),{1,2,3})",
+   "id": "nan-statrs-f-test",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs beta_reg unwraps Err on a NaN statistic (panic). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 36d9b20"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=PERCENTRANK.INC(ACOS({2,0.5}),1)",
+   "id": "nan-percentrank-inc-underflow",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A leading NaN makes partition_point return 0 and sorted[k - 1] underflows (panic). Excel: #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 2e882e7"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=BETA.INV(ACOS({2}),2,3)",
+   "id": "nan-scalar-beta-inv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 11acf68"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=NORM.S.INV(ACOS({2}))",
+   "id": "nan-scalar-norm-s-inv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 662db31"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=NORM.INV(ACOS({2}),0,1)",
+   "id": "nan-scalar-norm-inv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 662db31"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=CONFIDENCE.NORM(ACOS({2}),1,10)",
+   "id": "nan-scalar-confidence-norm",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 662db31"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=T.INV(ACOS({2}),2)",
+   "id": "nan-scalar-t-inv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan a014301"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=T.INV.2T(ACOS({2}),2)",
+   "id": "nan-scalar-t-inv-2t",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan a014301"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=CONFIDENCE.T(ACOS({2}),1,10)",
+   "id": "nan-scalar-confidence-t",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan a014301"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=F.INV.RT(ACOS({2}),2,3)",
+   "id": "nan-scalar-f-inv-rt",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan a63532a"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=LOGNORM.INV(ACOS({2}),2,3)",
+   "id": "nan-scalar-lognorm-inv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 507fd4e"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=LOGINV(ACOS({2}),2,3)",
+   "id": "nan-scalar-loginv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 507fd4e"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=BETA.DIST(ACOS({2}),2,3,TRUE)",
+   "id": "nan-scalar-beta-dist",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan c449a87"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=DAY(-1E16)",
+   "id": "date-serial-day",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 7c239df"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=MONTH(-1E16)",
+   "id": "date-serial-month",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 7c239df"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=YEAR(-1E16)",
+   "id": "date-serial-year",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 7c239df"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=WEEKDAY(-1E16)",
+   "id": "date-serial-weekday",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 7c239df"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=EDATE(-1E16,1)",
+   "id": "date-serial-edate",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 7c239df"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=EOMONTH(-1E16,1)",
+   "id": "date-serial-eomonth",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 7c239df"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=DISC(-1E16,45000,97,100)",
+   "id": "date-serial-disc",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan (CHIS-83, chrono serial traps)"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=INTRATE(-1E16,45000,1000,1010)",
+   "id": "date-serial-intrate",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan (CHIS-83, chrono serial traps)"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=PRICEDISC(-1E16,45000,0.05,100)",
+   "id": "date-serial-pricedisc",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan (CHIS-83, chrono serial traps)"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=RECEIVED(-1E16,45000,1000,0.05)",
+   "id": "date-serial-received",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan (CHIS-83, chrono serial traps)"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=YIELDDISC(-1E16,45000,97,100)",
+   "id": "date-serial-yielddisc",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan (CHIS-83, chrono serial traps)"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#VALUE!"
+   ],
+   "excel_also": [],
+   "formula": "=DOLLAR(2,1E5)",
+   "id": "width-dollar",
+   "oracle_input": "=#VALUE!",
+   "pristine": "trap",
+   "reason": "format! width beyond u16 panics. Excel's DOLLAR and FIXED refuse more than 127 decimals with #VALUE!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0d8eb31"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#VALUE!"
+   ],
+   "excel_also": [],
+   "formula": "=FIXED(2,1E5)",
+   "id": "width-fixed",
+   "oracle_input": "=#VALUE!",
+   "pristine": "trap",
+   "reason": "format! width beyond u16 panics. Excel's DOLLAR and FIXED refuse more than 127 decimals with #VALUE!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0d8eb31"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "number",
+    "000730d67819e8d2"
+   ],
+   "excel_also": [
+    [
+     "number",
+     "0000000000000000"
+    ]
+   ],
+   "formula": "=F.DIST.RT(1E308,2,2)",
+   "id": "statrs-f-dist-rt",
+   "oracle_input": "=1e-308",
+   "pristine": "trap",
+   "reason": "statrs beta_reg unwrap reached by a finite argument. For 2 and 2 degrees of freedom the tail is 1/(1+x), about 1E-308; Excel may flush that subnormal to 0, which is also accepted pending an Excel check.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0beed9b"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "number",
+    "3ff0000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=F.DIST(1E308,2,2,TRUE)",
+   "id": "statrs-f-dist",
+   "oracle_input": "=1.0",
+   "pristine": "trap",
+   "reason": "statrs beta_reg unwrap reached by a finite argument. The CDF x/(1+x) is 1.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan (CHIS-83, F.DIST beta_reg)"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=POISSON.DIST(2,{1E308}*10,TRUE)",
+   "id": "statrs-poisson-inf-mean",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs gamma unwrap on an infinite array mean. Excel: the overflowing element is #NUM!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan d78b31d"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#VALUE!"
+   ],
+   "excel_also": [],
+   "formula": "=CHOOSEROWS(2,-1E308)",
+   "id": "index-chooserows",
+   "oracle_input": "=#VALUE!",
+   "pristine": "trap",
+   "reason": "A saturated negative index overflows its absolute value and indexes out of bounds (panic). Excel: #VALUE!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 450e647"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#VALUE!"
+   ],
+   "excel_also": [],
+   "formula": "=CHOOSECOLS(2,-1E308)",
+   "id": "index-choosecols",
+   "oracle_input": "=#VALUE!",
+   "pristine": "trap",
+   "reason": "A saturated negative index overflows its absolute value and indexes out of bounds (panic). Excel: #VALUE!.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 450e647"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#VALUE!"
+   ],
+   "excel_also": [
+    [
+     "error",
+     "#NUM!"
+    ]
+   ],
+   "formula": "=EXPAND(2,1E9)",
+   "id": "alloc-expand",
+   "oracle_input": "=#VALUE!",
+   "pristine": "trap",
+   "reason": "The result is allocated before its size is checked (1E9 rows is 24 GB) and the allocator aborts. Excel refuses with an error; #VALUE! is expected and #NUM! is also accepted pending an Excel check. The answer must be a bounded, typed refusal.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan ef0e0f5"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#VALUE!"
+   ],
+   "excel_also": [
+    [
+     "error",
+     "#NUM!"
+    ]
+   ],
+   "formula": "=WRAPROWS(SEQUENCE(1,3),1E9)",
+   "id": "alloc-wraprows",
+   "oracle_input": "=#VALUE!",
+   "pristine": "trap",
+   "reason": "The result is allocated before its size is checked (1E9 rows is 24 GB) and the allocator aborts. Excel refuses with an error; #VALUE! is expected and #NUM! is also accepted pending an Excel check. The answer must be a bounded, typed refusal.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0adb3e8"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#VALUE!"
+   ],
+   "excel_also": [
+    [
+     "error",
+     "#NUM!"
+    ]
+   ],
+   "formula": "=WRAPCOLS(SEQUENCE(1,3),1E9)",
+   "id": "alloc-wrapcols",
+   "oracle_input": "=#VALUE!",
+   "pristine": "trap",
+   "reason": "The result is allocated before its size is checked (1E9 rows is 24 GB) and the allocator aborts. Excel refuses with an error; #VALUE! is expected and #NUM! is also accepted pending an Excel check. The answer must be a bounded, typed refusal.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 0adb3e8"
+  },
+  {
+   "cells": {},
+   "class": "hang",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=MULTINOMIAL(1E308,2)",
+   "id": "hang-multinomial",
+   "oracle_input": "=#NUM!",
+   "pristine": "hang",
+   "reason": "Past 2^53 the f64 loop counter stops advancing (or the argument saturates to u64::MAX), so one cell never finishes. Excel returns #NUM! at once (FACT is #NUM! above 170).",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 8f25458"
+  },
+  {
+   "cells": {},
+   "class": "hang",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=FACT(1E308)",
+   "id": "hang-fact",
+   "oracle_input": "=#NUM!",
+   "pristine": "hang",
+   "reason": "Past 2^53 the f64 loop counter stops advancing (or the argument saturates to u64::MAX), so one cell never finishes. Excel returns #NUM! at once (FACT is #NUM! above 170).",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan e9fe9ca"
+  },
+  {
+   "cells": {},
+   "class": "hang",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=FACTDOUBLE(1E308)",
+   "id": "hang-factdouble",
+   "oracle_input": "=#NUM!",
+   "pristine": "hang",
+   "reason": "Past 2^53 the f64 loop counter stops advancing (or the argument saturates to u64::MAX), so one cell never finishes. Excel returns #NUM! at once (FACT is #NUM! above 170).",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan e9fe9ca"
+  },
+  {
+   "cells": {},
+   "class": "hang",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [
+    [
+     "error",
+     "#NUM!"
+    ]
+   ],
+   "formula": "=BESSELJ(2,1E16)",
+   "id": "hang-besselj",
+   "oracle_input": "=0.0",
+   "pristine": "hang",
+   "reason": "The order saturates to i32::MAX and the recurrence runs once per order, about 17 s for one cell. J_n(2) underflows to 0 for a huge order; #NUM! is also accepted pending an Excel check.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan d6f5e2c"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=ACOS({2})&\"\"",
+   "id": "nan-render-01",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "text",
+    "NaN"
+   ],
+   "reason": "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 89a0330"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=TEXTJOIN(\",\",TRUE,ACOS({2;0.5}))",
+   "id": "nan-render-02",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "text",
+    "NaN,1.0471975511966"
+   ],
+   "reason": "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 89a0330"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=CONCAT(ACOS({2}))",
+   "id": "nan-render-03",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "text",
+    "NaN"
+   ],
+   "reason": "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 89a0330"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=TEXT(ACOS({2}),\"0\")",
+   "id": "nan-render-04",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "text",
+    "0"
+   ],
+   "reason": "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 89a0330"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=MEDIAN(ACOS({2;1;1}))",
+   "id": "nan-render-05",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "number",
+    "0000000000000000"
+   ],
+   "reason": "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 89a0330"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=MAX(ACOS({2;0.5}))",
+   "id": "nan-render-06",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "number",
+    "3ff0c152382d7366"
+   ],
+   "reason": "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 89a0330"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=RANK.EQ(1,ACOS({2;0.5}))",
+   "id": "nan-render-07",
+   "oracle_input": "=#NUM!",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 89a0330"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "number",
+    "3ff0000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=COUNT(ACOS({2;0.5}))",
+   "id": "nan-render-08",
+   "oracle_input": "=1.0",
+   "pristine": [
+    "number",
+    "0000000000000000"
+   ],
+   "reason": "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 89a0330"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "boolean",
+    true
+   ],
+   "excel_also": [],
+   "formula": "=ISERROR(ACOS({2}))",
+   "id": "nan-render-09",
+   "oracle_input": "=TRUE",
+   "pristine": [
+    "boolean",
+    false
+   ],
+   "reason": "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 89a0330"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "boolean",
+    false
+   ],
+   "excel_also": [],
+   "formula": "=ISNUMBER(ACOS({2}))",
+   "id": "nan-render-10",
+   "oracle_input": "=FALSE",
+   "pristine": [
+    "boolean",
+    true
+   ],
+   "reason": "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 89a0330"
+  },
+  {
+   "cells": {},
+   "class": "nan-render",
+   "excel": [
+    "text",
+    "e"
+   ],
+   "excel_also": [],
+   "formula": "=IFERROR(ACOS({2}),\"e\")",
+   "id": "nan-render-11",
+   "oracle_input": "=\"e\"",
+   "pristine": [
+    "error",
+    "#NUM!"
+   ],
+   "reason": "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 89a0330"
+  },
+  {
+   "cells": {},
+   "class": "signed-zero",
+   "excel": [
+    "number",
+    "3ff0000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=ROWS(UNIQUE(VSTACK(0,ROUND(-0.1,0))))",
+   "id": "signed-zero-unique",
+   "oracle_input": "=1.0",
+   "pristine": [
+    "number",
+    "4000000000000000"
+   ],
+   "reason": "UNIQUE (CellKey) and MODE (find_modes) key numbers by f64::to_bits, so -0 and 0 are two values there. Excel has one zero.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 9acbcef"
+  },
+  {
+   "cells": {},
+   "class": "signed-zero",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=MODE.SNGL(0,ROUND(-0.1,0),3,3)",
+   "id": "signed-zero-mode",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "4008000000000000"
+   ],
+   "reason": "UNIQUE (CellKey) and MODE (find_modes) key numbers by f64::to_bits, so -0 and 0 are two values there. Excel has one zero.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan 9acbcef"
+  },
+  {
+   "cells": {},
+   "class": "nan-bits",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=MODE.SNGL(ACOS({2}),ABS(ACOS({2})),3,3)",
+   "id": "nan-bits-mode",
+   "oracle_input": "=#NUM!",
+   "pristine": "split",
+   "pristine_native": [
+    "error",
+    "#NUM!"
+   ],
+   "pristine_wasm": [
+    "number",
+    "4008000000000000"
+   ],
+   "reason": "MODE keys the NaN by its bits, which differ between x86 and ARM, so replay on another CPU changes the value. Excel: the #NUM! argument propagates.",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan fcf6d03"
+  },
+  {
+   "cells": {
+    "B1": "2"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "4000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=SUM(OFFSET(B1,0,0,1,-1))",
+   "id": "offset-negative-width-1",
+   "oracle_input": "=2.0",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells).",
+   "ruling": "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented",
+   "source": "hunt-xlsx 451241b (CHIS-85 F5)"
+  },
+  {
+   "cells": {
+    "B1": "2",
+    "C1": "3"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "4014000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=SUM(OFFSET(C1,0,0,1,-2))",
+   "id": "offset-negative-width-2",
+   "oracle_input": "=5.0",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells).",
+   "ruling": "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented",
+   "source": "hunt-xlsx 451241b (CHIS-85 F5)"
+  },
+  {
+   "cells": {
+    "B1": "2",
+    "B2": "3"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "4014000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=SUM(OFFSET(B2,0,0,-2,1))",
+   "id": "offset-negative-height-2",
+   "oracle_input": "=5.0",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells).",
+   "ruling": "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented",
+   "source": "hunt-xlsx 451241b (CHIS-85 F5)"
+  },
+  {
+   "cells": {
+    "B1": "1",
+    "B2": "3",
+    "C1": "2",
+    "C2": "4"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "4024000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=SUM(OFFSET(C2,0,0,-2,-2))",
+   "id": "offset-negative-both",
+   "oracle_input": "=10.0",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells).",
+   "ruling": "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented",
+   "source": "hunt-xlsx 451241b (CHIS-85 F5)"
+  },
+  {
+   "cells": {},
+   "class": "precision",
+   "excel": [
+    "number",
+    "42dcbe10d2b95e00"
+   ],
+   "excel_also": [],
+   "formula": "=MULTINOMIAL(25,25)",
+   "id": "precision-multinomial-1",
+   "oracle_input": "=126410606437752.0",
+   "pristine": [
+    "number",
+    "42dcbe10d2b95e40"
+   ],
+   "reason": "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a).",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked against COMBIN"
+  },
+  {
+   "cells": {},
+   "class": "precision",
+   "excel": [
+    "number",
+    "42cf092550b7de80"
+   ],
+   "excel_also": [],
+   "formula": "=MULTINOMIAL(17,38)",
+   "id": "precision-multinomial-2",
+   "oracle_input": "=68248282427325.0",
+   "pristine": [
+    "number",
+    "42cf092550b7df80"
+   ],
+   "reason": "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a).",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked against COMBIN"
+  },
+  {
+   "cells": {},
+   "class": "precision",
+   "excel": [
+    "number",
+    "42d15cc256daf300"
+   ],
+   "excel_also": [],
+   "formula": "=MULTINOMIAL(19,33)",
+   "id": "precision-multinomial-3",
+   "oracle_input": "=76360380541900.0",
+   "pristine": [
+    "number",
+    "42d15cc256daf2c0"
+   ],
+   "reason": "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a).",
+   "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
+   "source": "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked against COMBIN"
+  }
+ ],
+ "version": 1
+}
