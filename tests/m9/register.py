@@ -174,10 +174,55 @@ def canonical(doc):
     return json.dumps(out, indent=1, sort_keys=True, ensure_ascii=True) + "\n"
 
 
-def check_json(doc):
+def check_json(doc, have=None):
     want = canonical(doc)
-    have = JSON.read_text(encoding="utf-8") if JSON.exists() else None
+    if have is None:
+        have = JSON.read_text(encoding="utf-8") if JSON.exists() else None
     require(have == want, f"{JSON.relative_to(HERE.parents[1])} is stale; run python3 -B tests/m9/register.py --write")
+
+
+def selftest(doc):
+    """Schema negative controls: each single-defect copy of the register must be refused."""
+    import copy
+
+    def first(**change):
+        bad = copy.deepcopy(doc)
+        for key, value in change.items():
+            if value is None:
+                bad["deviation"][0].pop(key, None)
+            else:
+                bad["deviation"][0][key] = value
+        return bad
+
+    dup = copy.deepcopy(doc)
+    dup["deviation"].append(copy.deepcopy(dup["deviation"][0]))
+    formula = copy.deepcopy(doc)
+    formula["deviation"][1]["formula"] = formula["deviation"][0]["formula"]
+    extra = copy.deepcopy(doc)
+    extra["note"] = "x"
+    e0 = doc["deviation"][0]
+    cases = {
+        "unknown key": first(comment="x"), "missing ruling": first(ruling=None),
+        "empty ruling": first(ruling=" "), "duplicate id": dup, "duplicate formula": formula,
+        "unknown class": first(**{"class": "vibes"}), "bad excel": first(excel=["number", "1"]),
+        "bad excel_also": first(excel_also=[["error", "#OOPS!"]]), "blank excel": first(excel=["blank"]),
+        "TBD pristine": first(pristine="TBD"), "pristine meets Excel": first(pristine=e0["excel"]),
+        "untrimmed formula": first(formula=" " + e0["formula"]), "unknown top-level key": extra,
+        "context in A1": first(cells={"A1": "1"}),
+    }
+    for name, bad in cases.items():
+        try:
+            validate(bad)
+        except RegisterError:
+            continue
+        raise RegisterError(f"schema control accepted: {name}")
+    drift = json.loads(canonical(doc))
+    drift["deviation"][0]["oracle_input"] = "=0"
+    try:
+        check_json(doc, json.dumps(drift, indent=1, sort_keys=True, ensure_ascii=True) + "\n")
+    except RegisterError:
+        return len(cases) + 1
+    raise RegisterError("schema control accepted: a drifted JSON sibling")
 
 
 def main(argv):
@@ -187,7 +232,9 @@ def main(argv):
     elif argv[1:]:
         raise SystemExit("usage: register.py [--write]")
     check_json(doc)
-    print(f"M9 register schema OK: {len(entries)} deviations, JSON sibling in sync")
+    controls = selftest(doc)
+    print(f"M9 register schema OK: {len(entries)} deviations, JSON sibling in sync, "
+          f"{controls} schema controls refused")
 
 
 if __name__ == "__main__":
