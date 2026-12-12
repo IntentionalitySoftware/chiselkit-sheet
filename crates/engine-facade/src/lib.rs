@@ -531,6 +531,13 @@ impl Facade {
         &self.tools
     }
 
+    pub fn is_mutation(&self, name: &str) -> bool {
+        self.spec
+            .tools
+            .iter()
+            .any(|t| t.name == name && !t.is_read())
+    }
+
     /// Every committed transaction, the load first.
     pub fn journal(&self) -> &[RowDelta] {
         &self.journal
@@ -676,6 +683,17 @@ fn tool_entry(tool: &ToolDef) -> Value {
     });
     if let Some(title) = &tool.title {
         entry["title"] = json!(title);
+    }
+    if !tool.is_read() {
+        let schema = &mut entry["inputSchema"];
+        let help = "Optional request_id for exactly-once writes: put a positive safe integer in \
+                    tools/call.params._meta[\"chiselkit.dev/requestId\"], not in arguments. \
+                    Keep it for retries to the same workbook; use a new ID for each new operation. \
+                    Without it, each successful call is a fresh write.";
+        schema["description"] = match schema["description"].as_str() {
+            Some(authored) => json!(format!("{authored}\n\n{help}")),
+            None => json!(help),
+        };
     }
     entry
 }
