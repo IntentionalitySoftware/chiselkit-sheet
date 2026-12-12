@@ -20,7 +20,8 @@ HERE = Path(__file__).resolve().parent
 TOML = HERE / "excel_deviations.toml"
 JSON = HERE / "excel_deviations.json"
 
-CLASSES = {"crash", "hang", "nan-render", "nan-bits", "signed-zero", "precision", "excel-function"}
+CLASSES = {"crash", "hang", "nan-render", "nan-bits", "signed-zero", "precision", "excel-function",
+           "cancellation"}
 OUTCOMES = ("trap", "hang")
 ERRORS = {"#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#SPILL!",
           "#CALC!", "#CIRC!", "#ERROR!", "#N/IMPL!"}

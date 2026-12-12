@@ -1,3 +1,5 @@
+#[path = "../../../register.rs"]
+mod register;
 #[path = "../../wire.rs"]
 mod wire;
 
@@ -40,6 +42,7 @@ fn main() {
             .unwrap();
     }
     let mut raw = BTreeMap::new();
+    let mut rule = register::Cancellation::default();
     for step in scenario.steps {
         if !step.rejected_after.is_empty() {
             assert!(
@@ -52,7 +55,7 @@ fn main() {
             );
         }
         for (id, row, col, input) in step.cells {
-            book.set_user_input(indexes[&id], row, col, input.clone())
+            rule.set_input(&mut book, indexes[&id], row, col, &input)
                 .unwrap();
             if input.is_empty() {
                 raw.remove(&(id, row, col));
@@ -60,7 +63,7 @@ fn main() {
                 raw.insert((id, row, col), input);
             }
         }
-        book.evaluate();
+        rule.evaluate(&mut book);
         let mut addrs: BTreeSet<_> = raw.keys().copied().collect();
         addrs.extend(
             book.get_all_cells()

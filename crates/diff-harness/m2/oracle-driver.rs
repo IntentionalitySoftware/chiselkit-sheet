@@ -28,7 +28,11 @@ fn book() -> Model<'static> {
     Model::new_empty("Book1", "en", "UTC", "en").unwrap()
 }
 
-fn apply(model: &mut Model, req: &Request) -> Result<(), String> {
+fn apply(
+    model: &mut Model,
+    rule: &mut register::Cancellation,
+    req: &Request,
+) -> Result<(), String> {
     if req.seed > i64::MAX as u64 {
         return Err("seed outside protocol range".into());
     }
@@ -59,12 +63,11 @@ fn apply(model: &mut Model, req: &Request) -> Result<(), String> {
                     .iter()
                     .position(|&id| id == sheet_id)
                     .ok_or("unknown sheet")?;
-                let input = register::oracle_input(&input).map_or(input, str::to_owned);
-                model.set_user_input(i as u32, row, col, input)?;
+                rule.set_input(model, i as u32, row, col, &input)?;
             }
         }
     }
-    model.evaluate();
+    rule.evaluate_with(model, entropy_state, reset_entropy);
     Ok(())
 }
 
@@ -86,6 +89,7 @@ fn read(model: &Model, index: u32, r: i32, c: i32) -> Value {
 
 fn main() {
     let mut model = book();
+    let mut rule = register::Cancellation::default();
     let mut committed = Vec::new();
     let mut raw = BTreeMap::<Addr, String>::new();
     let (probes, records) = wire::stream();
@@ -93,15 +97,16 @@ fn main() {
         let req: Request = serde_json::from_value(record).unwrap();
         if req.reject {
             let mut tentative = book();
+            let mut tentative_rule = register::Cancellation::default();
             for accepted in &committed {
-                apply(&mut tentative, accepted).unwrap();
+                apply(&mut tentative, &mut tentative_rule, accepted).unwrap();
             }
             assert!(
-                apply(&mut tentative, &req).is_err(),
+                apply(&mut tentative, &mut tentative_rule, &req).is_err(),
                 "invalid fixture was accepted by oracle"
             );
         } else {
-            apply(&mut model, &req).unwrap();
+            apply(&mut model, &mut rule, &req).unwrap();
             let ops: Vec<Op> = serde_json::from_value(req.ops.clone()).unwrap();
             for op in ops {
                 if let Op::Set {
