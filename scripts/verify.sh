@@ -3,12 +3,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
 profiles=(debug release)
+scope=all
+case ${1:-} in
+    --m4-only|--through-m3) scope=${1#--}; shift ;;
+esac
 if (( $# )); then
     if [[ $# != 2 || $1 != --profile || ! $2 =~ ^(debug|release)$ ]]; then
-        echo 'Usage: scripts/verify.sh [--profile debug|release]' >&2
+        echo 'Usage: scripts/verify.sh [--m4-only|--through-m3] [--profile debug|release]' >&2
         exit 2
     fi
     profiles=("$2")
+    export M4_PROFILE="$2"
 fi
 
 echo '==> Checking oracle contents'
@@ -24,6 +29,54 @@ echo '==> Checking commit boundaries'
 scripts/check-boundaries.sh
 
 export CARGO_TARGET_DIR="$PWD/target"
+run_m4() {
+    echo '==> Checking M4 labels, semantic addressability, oracle parity and token budgets'
+    export M4_SEED="${M4_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
+    cargo test --release -p engine-core --lib || return 1
+    python3 -B -m unittest discover -s tests/m4 || return 1
+    local campaign=0 spills=0 detection=0 patches=0 layouts=0 names=0 novel=0
+    python3 -B tests/m4/gate.py || campaign=$?
+    ((campaign == 0 || campaign == 3)) || return "$campaign"
+    local profile=${M4_PROFILE:-release}
+    python3 -B tests/m4/red_spill_diff.py --already-built || spills=$?
+    python3 -B tests/m4/red_detection.py --already-built --seed "$M4_SEED" || detection=$?
+    cargo test --profile "${profile/debug/dev}" --manifest-path crates/diff-harness/m4/candidate/Cargo.toml \
+        --test red_patches || patches=$?
+    echo "M4 red team $profile: spill-diff=$spills detection=$detection patches=$patches"
+    python3 -B tests/m4/round2_detection.py --already-built --seed "$M4_SEED" || layouts=$?
+    cargo test --profile "${profile/debug/dev}" --manifest-path crates/diff-harness/m4/candidate/Cargo.toml \
+        --test round2_names || names=$?
+    echo "M4 round 2 $profile: layouts=$layouts names=$names"
+    local test failures=0
+    for test in extents headers statements freight; do
+        python3 -B "tests/m4/round3_$test.py" --already-built --seed "$M4_SEED" || ((failures+=1))
+    done
+    echo "M4 round 3 $profile: $failures/4 suites failed"
+    local reducers=0
+    if [[ ${M4_DEEP:-0} == 1 ]]; then
+        for test in red_detection round2_detection round3_statements; do
+            python3 -B "tests/m4/$test.py" --already-built --seed "$M4_SEED" --small || ((reducers+=1))
+        done
+        for stops in 9 10; do
+            python3 -B tests/m4/round3_freight.py --already-built --seed "$M4_SEED" --stops "$stops" || ((reducers+=1))
+        done
+        echo "M4 locked reducers $profile: $reducers/5 suites failed"
+    fi
+    python3 -B tests/m4/advisory.py --already-built --seed "$M4_SEED" || novel=$?
+    local round4=0
+    for test in headers statements; do
+        python3 -B "tests/m4/round4_$test.py" --already-built --seed "$M4_SEED" || ((round4+=1))
+    done
+    cargo test --profile "${profile/debug/dev}" --manifest-path crates/diff-harness/m4/candidate/Cargo.toml \
+        --test round4_patch || ((round4+=1))
+    echo "M4 round 4 $profile: $round4/3 suites failed"
+    echo "M4 $profile: original=$campaign novel-safety=$novel"
+    ((campaign == 0 && spills == 0 && detection == 0 && patches == 0 && layouts == 0 && names == 0 && failures == 0 && reducers == 0 && novel == 0 && round4 == 0))
+}
+if [[ $scope == m4-only ]]; then
+    run_m4
+    exit
+fi
 if [[ ${profiles[0]} == debug ]]; then
     echo '==> Running pinned upstream base suite'
     cargo test --quiet --locked --manifest-path oracle/ironcalc-upstream/Cargo.toml -p ironcalc_base
@@ -94,4 +147,8 @@ for profile in "${profiles[@]}"; do
     echo "M3 round 3 $profile: context=$context metadata=$metadata isolation=$isolation"
     if (( context || metadata || isolation )); then failed=1; fi
 done
-exit "$failed"
+if [[ $scope == through-m3 ]]; then exit "$failed"; fi
+m4=0
+run_m4 || m4=$?
+echo "Semantic gates: M3=$failed M4=$m4"
+((failed == 0 && m4 == 0))

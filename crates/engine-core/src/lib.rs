@@ -6,13 +6,16 @@
 //! recalculates the whole workbook, and the diff is derived by comparing
 //! every cell's typed value before and after the batch.
 
+#[cfg(test)]
+mod coverage;
 mod integrity;
 mod journal;
 mod lineage;
 mod probe;
+mod semantic;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use engine_base::{
     cell::CellValue as RawValue, host_entropy, mock_time, types::CellType, DefinedNameEntry, Model,
@@ -21,6 +24,7 @@ use serde::ser::{SerializeStruct, Serializer};
 use serde::Serialize;
 
 pub use journal::{formula_hash, CellChange, Edit, MutationDiff, RowDelta};
+pub use semantic::count_tokens;
 
 use lineage::{FxMap, Graph, Values};
 
@@ -230,6 +234,10 @@ pub struct Workbook {
     /// The direct-read graph of the current committed state, built by the
     /// first `trace_cell` or `verify_integrity` after a commit.
     lineage: OnceLock<Arc<Graph>>,
+    /// The workbook-scoped names of the schema, verbatim and immutable.
+    names: Vec<(String, String)>,
+    /// The handles of the last successful `describe_model`.
+    handles: Mutex<Option<Arc<semantic::Catalogue>>>,
 }
 
 /// The batch clock and entropy stream, installed on this thread for one
@@ -283,6 +291,8 @@ impl Workbook {
             last_tx: FxMap::default(),
             overrides: BTreeSet::new(),
             lineage: OnceLock::new(),
+            names: Vec::new(),
+            handles: Mutex::new(None),
         })
     }
 
@@ -314,6 +324,7 @@ impl Workbook {
             book.model
                 .new_defined_name(DefinedNameEntry::new(name, expression))?;
         }
+        book.names = names.to_vec();
         Ok(book)
     }
 

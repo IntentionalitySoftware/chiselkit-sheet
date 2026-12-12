@@ -1,0 +1,62 @@
+{
+  "inputs":[
+    ["StatutoryTax",2,4,2],
+    ["OpeningCash",2,5,2],
+    ["OpeningDebt",2,6,2],
+    ["CaseIndex",2,7,2],
+    ["DeskQuote",2,8,2],
+    ["Receivables / Opening",6,5,2],
+    ["Net PPE / Opening",6,6,2]
+  ],
+  "kpis":[
+    ["Consolidated sales",1,3,2],
+    ["Consolidated net income",1,4,2],
+    ["Selected scenario for first exposure",1,5,2],
+    ["Linked desk quote",1,6,2],
+    ["Net income",5,3,2],
+    ["Add back depreciation",5,4,2],
+    ["Increase in receivables",5,5,2],
+    ["Cash from operations",5,6,2],
+    ["Cash used for investing",5,7,2],
+    ["Change in unrestricted cash",5,8,2],
+    ["Cash reconciliation check",5,9,2],
+    ["Cash / Opening",6,4,2],
+    ["Cash / Closing",6,4,3],
+    ["Receivables / Closing",6,5,3],
+    ["Net PPE / Closing",6,6,3],
+    ["Total assets / Opening",6,7,2],
+    ["Total assets / Closing",6,7,3],
+    ["Debt / Opening",6,9,2],
+    ["Debt / Closing",6,9,3],
+    ["Equity / Opening",6,10,2],
+    ["Equity / Closing",6,10,3],
+    ["Liabilities plus equity / Opening",6,11,2],
+    ["Liabilities plus equity / Closing",6,11,3],
+    ["Balance check / Opening",6,12,2],
+    ["Balance check / Closing",6,12,3]
+  ],
+  "tables":[
+    [2,3,1,8,["Workbook name","Current setting"]],
+    [3,3,1,1003,["Legal entity","Sales","Operating expense","Depreciation","Interest expense","Pretax income","Current tax","Net income","Fixed asset additions","Change in A/R","Operating cash flow","Investing cash flow","Change in cash","Change in net PPE"]],
+    [4,3,1,19,["Effective tax rate","0.150","0.165","0.180","0.195","0.210","0.225","0.240","0.255","0.270","0.285","0.300","0.315"]],
+    [6,3,1,12,["Account","Opening","Closing"]]
+  ],
+  "templates":[
+    [3,4,6,1003,6,"=B4-C4-D4-E4"],
+    [3,4,7,1003,7,"=MAX(0,F4*StatutoryTax)"],
+    [3,4,8,1003,8,"=F4-G4"],
+    [3,4,11,1003,11,"=H4+D4-J4"],
+    [3,4,12,1003,12,"=-I4"],
+    [3,4,13,1003,13,"=K4+L4"],
+    [3,4,14,1003,14,"=I4-D4"],
+    [4,4,2,19,13,"=Affiliates!$F4-MAX(0,Affiliates!$F4*B$3)"],
+    [6,7,2,7,3,"=B4+B5+B6"],
+    [6,11,2,11,3,"=B9+B10"],
+    [6,12,2,12,3,"=B7-B11"]
+  ],
+  "triple":[
+    [2,6,2,"492200000"],
+    [2,7,2,"6"],
+    [2,8,2,"TaxCases!K9"]
+  ]
+}

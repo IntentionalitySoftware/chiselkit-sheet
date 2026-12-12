@@ -1,0 +1,11 @@
+[package]
+name = "m4-tokens"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde_json = "1"
+tiktoken-rs = "=0.12.1"

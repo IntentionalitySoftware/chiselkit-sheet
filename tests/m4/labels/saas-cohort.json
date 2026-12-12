@@ -1,0 +1,35 @@
+{
+  "inputs":[
+    ["AcquisitionCost",2,4,2],
+    ["CohortAge",2,5,2],
+    ["GrossMargin",2,6,2],
+    ["CaseIndex",2,7,2],
+    ["DeskQuote",2,8,2]
+  ],
+  "kpis":[
+    ["Logos acquired",1,3,2],
+    ["Age-normalized retained ARR",1,4,2],
+    ["Selected scenario for first exposure",1,5,2],
+    ["Linked desk quote",1,6,2]
+  ],
+  "tables":[
+    [2,3,1,8,["Workbook name","Current setting"]],
+    [3,3,1,1003,["Acquisition cohort","Initial logos","Opening ARPA","Monthly logo churn","Monthly account expansion","Opening MRR","Acquisition spend","Retained logos","Retained ARPA","Retained MRR","Retained ARR","CAC payback months"]],
+    [4,3,1,19,["Months since acquisition","3","6","9","12","15","18","21","24","27","30","33","36"]]
+  ],
+  "templates":[
+    [3,4,6,1003,6,"=B4*C4"],
+    [3,4,7,1003,7,"=B4*AcquisitionCost"],
+    [3,4,8,1003,8,"=B4*(1-D4)^CohortAge"],
+    [3,4,9,1003,9,"=C4*(1+E4)^CohortAge"],
+    [3,4,10,1003,10,"=H4*I4"],
+    [3,4,11,1003,11,"=J4*12"],
+    [3,4,12,1003,12,"=G4/(F4*GrossMargin)"],
+    [4,4,2,19,13,"=Vintages!$F4*((1-Vintages!$D4)*(1+Vintages!$E4))^B$3"]
+  ],
+  "triple":[
+    [2,4,2,"1926"],
+    [2,7,2,"6"],
+    [2,8,2,"AgeCurves!K9"]
+  ]
+}
