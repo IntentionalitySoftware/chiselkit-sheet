@@ -6,7 +6,7 @@ use engine_base::expressions::token::TokenType;
 use engine_base::expressions::utils::number_to_column;
 use engine_base::language::get_language;
 use engine_base::locale::get_locale;
-use engine_base::types::{Cell, Workbook as ImportedWorkbook, Worksheet};
+use engine_base::types::{Cell, NamedFunction, Workbook as ImportedWorkbook, Worksheet};
 use engine_base::Model;
 
 use crate::semantic::{name_area, Area};
@@ -15,6 +15,18 @@ use crate::{
 };
 
 const MAX_READ: u64 = 10_000;
+
+pub enum Definition<'a> {
+    Formula(&'a str),
+    Lambda(&'a NamedFunction),
+}
+
+pub struct SessionName<'a> {
+    pub name: &'a str,
+    pub scope: Option<u32>,
+    pub hidden: bool,
+    pub definition: Definition<'a>,
+}
 
 #[derive(Clone, Copy)]
 enum Extent {
@@ -195,21 +207,50 @@ impl Workbook {
         &self.model
     }
 
+    pub fn session_names(&self) -> impl Iterator<Item = SessionName<'_>> {
+        let file = &self.model.workbook;
+        let ordinary = file.defined_names.iter().map(|n| SessionName {
+            name: &n.name,
+            scope: n.sheet_id,
+            hidden: n.hidden,
+            definition: Definition::Formula(&n.formula),
+        });
+        let functions = file.named_functions.iter().map(|f| SessionName {
+            name: &f.name,
+            scope: f.sheet_id,
+            hidden: f.hidden,
+            definition: Definition::Lambda(f),
+        });
+        ordinary.chain(functions)
+    }
+
+    /// A qualified lookup prefers the local scope, then the workbook. Bare
+    /// host references have no formula context to disambiguate scopes. Both
+    /// the parser's lowercase lookup and evaluation's uppercased keys must
+    /// identify the same unique definition before a write can be authorized.
     fn resolve_name(&self, name: &str, scope: Option<u32>) -> Result<(Area, Extent), &'static str> {
         let file = &self.model.workbook;
+        let lower = name.to_lowercase();
         let upper = name.to_uppercase();
-        let mut names = file
-            .defined_names
-            .iter()
-            .filter(|n| n.name.to_uppercase() == upper && (scope.is_none() || scope == n.sheet_id));
-        let Some(n) = names.next() else {
-            if file
-                .named_functions
-                .iter()
-                .any(|f| f.name.to_uppercase() == upper && (scope.is_none() || scope == f.sheet_id))
-            {
-                return Err("NonRangeName");
+        let matches = |key: &str| {
+            let parsed = key.to_lowercase();
+            parsed == lower || parsed.to_uppercase() == upper || key.to_uppercase() == upper
+        };
+        let selected = scope.filter(|id| {
+            self.session_names()
+                .any(|n| n.scope == Some(*id) && matches(n.name))
+        });
+        let mut names = self
+            .session_names()
+            .filter(|n| (scope.is_none() || n.scope == selected) && matches(n.name));
+        let mut tables = file.tables.keys().filter(|key| matches(key));
+        if selected.is_none() && tables.next().is_some() {
+            if tables.next().is_some() || names.next().is_some() {
+                return Err("AmbiguousName");
             }
+            return Err("NonRangeName");
+        }
+        let Some(n) = names.next() else {
             let letters = name.bytes().take_while(u8::is_ascii_alphabetic).count();
             let digits = &name[letters..];
             if (1..=3).contains(&letters)
@@ -220,11 +261,15 @@ impl Workbook {
             }
             return Err("MissingName");
         };
-        if names.next().is_some() {
+        if names.next().is_some() || n.name.to_lowercase() != lower || lower.to_uppercase() != upper
+        {
             return Err("AmbiguousName");
         }
-        let area = name_area(&n.formula, &file.get_worksheet_names()).ok_or("NonRangeName")?;
-        Ok((area, Extent::of(&n.formula)))
+        let Definition::Formula(formula) = n.definition else {
+            return Err("NonRangeName");
+        };
+        let area = name_area(formula, &file.get_worksheet_names()).ok_or("NonRangeName")?;
+        Ok((area, Extent::of(formula)))
     }
 
     pub fn resolve_reference(&self, reference: &str) -> Result<Reference<'_>, &'static str> {
@@ -363,5 +408,26 @@ mod tests {
         assert_eq!(size("5:5"), Ok((1, 0)));
         assert_eq!(size("$C$1:$C$1048576"), Err("ReadLimitExceeded"));
         assert_eq!(size("A1:XFD1048576"), Err("ReadLimitExceeded"));
+    }
+
+    #[test]
+    fn different_parser_keys_with_the_same_evaluation_key_are_not_writable() {
+        let mut file = Workbook::new().unwrap().model.workbook;
+        for (name, row) in [("Straße", 1), ("Strasse", 2)] {
+            file.defined_names.push(engine_base::types::DefinedName {
+                name: name.into(),
+                formula: format!("Sheet1!$A${row}"),
+                sheet_id: None,
+                hidden: false,
+                comment: String::new(),
+            });
+        }
+        let book = Workbook::from_import(file, 0, 0).unwrap();
+        for reference in ["Straße", "STRASSE", "Sheet1!strasse"] {
+            assert_eq!(
+                book.resolve_reference(reference).err(),
+                Some("AmbiguousName")
+            );
+        }
     }
 }

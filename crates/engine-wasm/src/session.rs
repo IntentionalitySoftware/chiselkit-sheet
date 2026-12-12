@@ -3,10 +3,13 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
-use engine_core::{MutationDiff, Workbook};
+use engine_core::{session::Definition, MutationDiff, Workbook};
 use ironcalc::{export::save_xlsx_to_writer, import::load_from_xlsx_bytes};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+
+#[cfg(test)]
+mod binding_property;
 
 pub const SESSION_ABI: u32 = 1;
 const REPLAY_VERSION: u32 = 1;
@@ -93,15 +96,16 @@ impl Sessions {
         let payload = match op {
             "inspect" => {
                 let names: Vec<_> = book
-                    .model()
-                    .workbook
-                    .defined_names
-                    .iter()
+                    .session_names()
                     .map(|n| {
+                        let definition = match n.definition {
+                            Definition::Formula(formula) => formula.to_owned(),
+                            Definition::Lambda(f) => ironcalc::export::lambda_definition(f),
+                        };
                         json!({
                             "name": n.name,
-                            "scope": n.sheet_id,
-                            "definition": n.formula,
+                            "scope": n.scope,
+                            "definition": definition,
                             "hidden": n.hidden,
                         })
                     })

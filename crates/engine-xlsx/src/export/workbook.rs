@@ -33,10 +33,27 @@ use std::collections::HashMap;
 
 use ironcalc_base::expressions::parser::{new_parser_english, stringify::to_excel_string};
 use ironcalc_base::expressions::types::CellReferenceRC;
-use ironcalc_base::types::{DateSystem, SheetState, Workbook};
+use ironcalc_base::types::{DateSystem, NamedFunction, SheetState, Workbook};
 
 use super::escape::escape_xml;
 use super::xml_constants::XML_DECLARATION;
+
+/// Reassemble the definition split into parameters and a body on import.
+pub fn lambda_definition(function: &NamedFunction) -> String {
+    let mut args: Vec<_> = function
+        .parameters
+        .iter()
+        .map(|p| {
+            if p.optional {
+                format!("[{}]", p.name)
+            } else {
+                p.name.clone()
+            }
+        })
+        .collect();
+    args.push(function.formula.clone());
+    format!("LAMBDA({})", args.join(","))
+}
 
 pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> String {
     // sheets
@@ -129,19 +146,7 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
         } else {
             "".to_string()
         };
-        let mut lambda_args: Vec<String> = function
-            .parameters
-            .iter()
-            .map(|p| {
-                if p.optional {
-                    format!("[{}]", p.name)
-                } else {
-                    p.name.clone()
-                }
-            })
-            .collect();
-        lambda_args.push(function.formula.clone());
-        let lambda = format!("LAMBDA({})", lambda_args.join(","));
+        let lambda = lambda_definition(function);
         let node = parser.parse(&lambda, &parse_context);
         let formula = to_excel_string(&node, &parse_context);
         let formula = escape_xml(&formula);
