@@ -1,0 +1,35 @@
+// node tests/m8/extreme-trap.mjs target/m5/wasm/tier3_xlsx.wasm
+// Finite (or array-produced infinite) arguments that make the engine panic,
+// which aborts the whole WASM instance with an `unreachable` trap. Excel
+// answers each with an error value. Every case gets its own instance.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { sessions } from "./abi.mjs";
+
+const module = new WebAssembly.Module(readFileSync(process.argv[2]));
+const NUM = ["error", "#NUM!"];
+const VALUE = ["error", "#VALUE!"];
+const cases = [
+  // serial_to_ymd adds the serial as chrono TimeDelta::days, which panics out
+  // of range. Also DAY, MONTH, YEAR, WEEKDAY, WEEKNUM, ISOWEEKNUM, EDATE,
+  // EOMONTH, DATEDIF, DAYS360, NETWORKDAYS, WORKDAY, YEARFRAC, ACCRINTM, TBILL*.
+  ["formatter/dates.rs serial_to_ymd via chrono lib.rs:730", "=DAY(-1E16)", NUM],
+];
+
+const failures = [];
+for (const [site, input, want] of cases) {
+  const send = sessions(module);
+  const call = (op, fields) => send({ request: JSON.stringify({ op, ...fields }), file: [] }).result.ok;
+  let got;
+  try {
+    const host = { clock_ms: "0", seed: "1" };
+    const { handle } = call("create", host);
+    call("apply", { handle, edits: [{ ref: "A1", input }], ...host });
+    got = call("read", { handle, ref: "A1", limit: 1, formulas: false }).values[0][0];
+    assert.deepEqual(got, want);
+  } catch (error) {
+    failures.push(`${site}: ${input} -> ${got ? JSON.stringify(got) : String(error).split("\n")[0]}`);
+  }
+}
+assert.deepEqual(failures, []);
+console.log(`extreme-trap: ${cases.length} cases OK`);
