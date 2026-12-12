@@ -272,7 +272,28 @@ def one_cell():
     return data, {"sheets": [[91, "Cost plan"]], "names": names}
 
 
+def shadowed_input(peer):
+    local = ('<definedName name="GrowthRate" localSheetId="1" hidden="1">'
+             '_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)</definedName>')
+    data = xlsx.rewrite(FIXTURES / "revenue-v1.xlsx", [
+        (xlsx.BOOK, "</definedNames>", local + "</definedNames>"),
+    ]).getvalue()
+    book = start(peer, data)
+    peer.call("apply", handle=book, edits=edits(("A3", "99"), ("GrowthRate", "8%")),
+              error="AmbiguousName", **FIRST)
+    read(peer, book, "Assumptions!A3", [[BLANK]])
+    read(peer, book, "Assumptions!B1", [[num(.05)]])
+    peer.call("resolve", handle=book, ref="growthrate", error="AmbiguousName")
+    peer.call("resolve", handle=book, ref="Summary!GrowthRate", error="NonRangeName")
+    names = peer.call("inspect", handle=book)["names"]
+    matches = [n for n in names if n["name"] == "GrowthRate"]
+    assert len(matches) == 2 and all(n["definition"] for n in matches), matches
+    assert {(n["scope"], n["hidden"]) for n in matches} == {(None, False), (2, True)}, matches
+    close(peer, book)
+
+
 def refusals(peer):
+    shadowed_input(peer)
     data, catalog = one_cell()
     book = start(peer, data)
     other = start(peer)
