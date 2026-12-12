@@ -106,4 +106,16 @@ git commit -qm 'test(m7): model workbook'
 bash scripts/check-boundaries.sh
 git commit --amend -qm 'feat(m7): change model'
 reject 'gate-owned path spec/Workbook.tla'
+git switch -qc release-docs main
+touch README.md LICENSE NOTICE
+git add README.md LICENSE NOTICE
+git commit -qm 'docs(release): add release files'
+bash scripts/check-boundaries.sh
+echo change >> crates/engine-core/engine
+git commit -qam 'docs(release): edit engine'
+reject 'builder-owned path crates/engine-core/engine'
+git reset -q --hard HEAD^
+echo change >> README.md
+git commit -qam 'fix(release): edit README'
+reject 'release-owned path README.md'
 echo 'Boundary checker fixtures OK'
