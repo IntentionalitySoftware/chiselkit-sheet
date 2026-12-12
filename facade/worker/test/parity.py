@@ -13,6 +13,7 @@ must record its seed's exact decimal text.
 """
 
 import json
+import struct
 import os
 import select
 import shutil
@@ -168,6 +169,37 @@ RAND_SPEC = {"tools": [
     {**tool("read_sample", {}, {}), "outputs": RAND_OUTPUTS},
     {**tool("read_units", {}, {}), "outputs": {"units": RAND_OUTPUTS["units"]}},
 ]}
+
+ZONES = ["America/Vancouver", "Africa/Casablanca", "America/New_York", "Australia/Lord_Howe",
+         "Pacific/Chatham", "America/Santiago", "Europe/London", "Asia/Kolkata", "America/Sao_Paulo"]
+ZONE_BOOK = {
+    "sheets": [[1, "Sheet1"]],
+    "names": [["Units", "Sheet1!$D$40"]],
+    "cells": [cell for i, zone in enumerate(ZONES, 1)
+              for cell in ([1, i, 1, f"{zone} now"], [1, i, 2, f'=NOW("{zone}")'])]
+             + [[1, 30, 1, "Units"], [1, 30, 2, "=D40"], [1, 40, 4, "1"]],
+}
+ZONE_OUTPUTS = {f"zone_{i}": ["k", 1, f"{zone} now"] for i, zone in enumerate(ZONES, 1)}
+ZONE_SPEC = {"tools": [
+    {**tool("set_units", {"units": {"type": "number"}}, {"units": ["n", "Units", 0, 0]}),
+     "outputs": {"units": ["k", 1, "Units"]}},
+    {**tool("read_zones", {}, {}), "outputs": ZONE_OUTPUTS},
+    {**tool("read_units", {}, {}), "outputs": {"units": ["k", 1, "Units"]}},
+]}
+# UTC instants (ms): Vancouver's first permanent UTC-07 winter, Casablanca around Ramadan 2027 and
+# after its last expanded transition, and New York past 2099 on its final rules, either side of
+# the 2100 transitions.
+ZONE_INSTANTS = {
+    "2026-12-01T07:30Z": 1796110200000,
+    "2027-01-15T12:00Z": 1800014400000,
+    "2027-02-20T12:00Z": 1803124800000,
+    "2088-06-15T12:00Z": 3738139200000,
+    "2100-03-14T06:59Z": 4108690740000,
+    "2100-03-14T07:00Z": 4108690800000,
+    "2100-07-01T12:00Z": 4118126400000,
+    "2100-11-07T05:59Z": 4129250340000,
+    "2100-11-07T06:00Z": 4129250400000,
+}
 
 
 class Stdio:
@@ -343,6 +375,37 @@ def wide_seeds():
     return rows
 
 
+def zone_sweep():
+    """NOW("<zone>") at each load instant is byte-identical over stdio and workerd."""
+    import datetime
+    for label, ms in ZONE_INSTANTS.items():
+        assert datetime.datetime.fromtimestamp(ms / 1000, datetime.UTC).strftime("%Y-%m-%dT%H:%MZ") == label, label
+    values = {}
+    for label, ms in ZONE_INSTANTS.items():
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            generate(directory, ZONE_BOOK, ZONE_SPEC, {})
+            text = ('{"audit":true,"load":{"clock_ms":%d,"seed":1},"edit":{"clock_ms":%d,"seed":2}}' % (ms, ms))
+            answers = run_both(directory, text, [INIT, request(2, "tools/call", {"name": "read_zones", "arguments": {}})])
+            out = json.loads(answers[1])["result"]["structuredContent"]
+            values[label] = {zone: out[f"zone_{i}"] for i, zone in enumerate(ZONES, 1)}
+    def local_minutes(label, zone):
+        kind, bits = values[label][zone]
+        assert kind == "number", (label, zone, values[label][zone])
+        serial = struct.unpack(">d", bytes.fromhex(bits))[0]
+        return round(serial * 1440)
+    def offset_hours(label, zone):
+        utc = ZONE_INSTANTS[label] // 60000 + 25569 * 1440
+        return (local_minutes(label, zone) - utc) / 60
+    assert offset_hours("2026-12-01T07:30Z", "America/Vancouver") == -7, "Vancouver keeps UTC-07 (2026e)"
+    assert offset_hours("2100-03-14T06:59Z", "America/New_York") == -5
+    assert offset_hours("2100-03-14T07:00Z", "America/New_York") == -4
+    assert offset_hours("2100-07-01T12:00Z", "America/New_York") == -4
+    assert offset_hours("2100-11-07T05:59Z", "America/New_York") == -4
+    assert offset_hours("2100-11-07T06:00Z", "America/New_York") == -5
+    return len(ZONE_INSTANTS) * len(ZONES)
+
+
 def main():
     with tempfile.TemporaryDirectory() as name:
         directory = Path(name)
@@ -370,9 +433,11 @@ def main():
         stdio_journal, do_journal = stdio_journal_and_db(directory)
         assert stdio_journal == do_journal, "journals differ"
     wide_rows = wide_seeds()
+    zone_values = zone_sweep()
     print(f"parity OK: {compared} messages ({answered} answered) byte-identical over stdio and workerd; "
           f"{len(do_journal)} journal rows identical; seeds 2^53+1 and 2^63-1 exact across load, edit, restart "
-          f"and replay, 2^63, 2^64-1 and 2^64 refused identically ({wide_rows} journal rows)")
+          f"and replay, 2^63, 2^64-1 and 2^64 refused identically ({wide_rows} journal rows); "
+          f"{zone_values} NOW(zone) values identical across {len(ZONES)} zones and {len(ZONE_INSTANTS)} instants to 2100")
     return 0
 
 

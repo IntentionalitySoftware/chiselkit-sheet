@@ -1,14 +1,15 @@
 //! The `chrono_tz` surface engine-base's `tz/os_tz.rs` uses: `Tz` (parse and
 //! `TimeZone`) and `TZ_VARIANTS`.
 //!
-//! Natively a zone name means what it means to pristine native IronCalc:
-//! an exact-case IANA name of chrono-tz 0.10's database.
+//! Every target resolves zones from one tz database, `engine-tzdata`, the
+//! IANA release the pristine wasm oracle's ICU embeds (`IANA_TZDB_VERSION`),
+//! through one lookup (`icu::resolve`) and one offset path, so native and
+//! wasm hosts give a name the same zone and the same offsets at every
+//! instant.
 //!
-//! Pristine IronCalc on wasm32 resolves the name with `Intl.DateTimeFormat`
-//! instead, that is with ICU. The import-free wasm build accepts exactly what
-//! that accepts, from embedded data and with no host call (`icu`), and gives
-//! it the offsets of `engine-tzdata`, the IANA release that ICU embeds
-//! (`WASM_IANA_TZDB_VERSION`):
+//! Pinned pristine IronCalc on wasm32 is the oracle for zones: it resolves a
+//! name with `Intl.DateTimeFormat`, that is with ICU. Every target accepts
+//! exactly what that accepts, from embedded data with no host call:
 //!
 //! * every IANA name in any ASCII case;
 //! * ICU's legacy IDs: the Java three-letter aliases (`PST`, `IST`, ...), two
@@ -24,16 +25,15 @@ use chrono::{
     TimeZone,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use chrono_tz::TZ_VARIANTS;
-#[cfg(target_arch = "wasm32")]
 pub use engine_tzdata::TZ_VARIANTS;
 
-/// The IANA tzdb release of the zone data wasm32 builds embed, read from the
+/// The IANA tzdb release every target's zone data comes from, read from the
 /// `tz/NEWS` that data is generated from.
-pub const WASM_IANA_TZDB_VERSION: &str = engine_tzdata::IANA_TZDB_VERSION;
+pub const IANA_TZDB_VERSION: &str = engine_tzdata::IANA_TZDB_VERSION;
 
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+/// The same release, under its M5 name.
+pub const WASM_IANA_TZDB_VERSION: &str = IANA_TZDB_VERSION;
+
 mod icu;
 
 /// A time zone: an IANA zone, or (on wasm32) one of ICU's own.
@@ -42,10 +42,7 @@ pub struct Tz(Zone);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Zone {
-    /// An IANA zone of chrono-tz 0.10, as pristine native IronCalc reads it.
-    #[cfg(not(target_arch = "wasm32"))]
-    Native(chrono_tz::Tz),
-    /// An IANA zone of the release ICU embeds.
+    /// An IANA zone of `engine-tzdata`.
     Iana(engine_tzdata::Tz),
     /// A UTC offset in seconds.
     Fixed(i32),
@@ -70,11 +67,9 @@ impl FromStr for Tz {
     type Err = ParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        #[cfg(target_arch = "wasm32")]
-        let zone = icu::resolve(s);
-        #[cfg(not(target_arch = "wasm32"))]
-        let zone = s.parse::<chrono_tz::Tz>().ok().map(Zone::Native);
-        zone.map(Tz).ok_or_else(|| ParseError(s.to_string()))
+        icu::resolve(s)
+            .map(Tz)
+            .ok_or_else(|| ParseError(s.to_string()))
     }
 }
 
@@ -82,8 +77,6 @@ impl Tz {
     /// The offset from UTC at the instant `utc`.
     fn offset_at(self, utc: &NaiveDateTime) -> FixedOffset {
         let seconds = match self.0 {
-            #[cfg(not(target_arch = "wasm32"))]
-            Zone::Native(tz) => return tz.offset_from_utc_datetime(utc).fix(),
             Zone::Iana(tz) => return tz.offset_from_utc_datetime(utc).fix(),
             Zone::Fixed(seconds) => seconds,
             Zone::SystemV { standard, daylight } => {
@@ -151,10 +144,6 @@ impl TimeZone for Tz {
 
     fn offset_from_local_date(&self, local: &NaiveDate) -> LocalResult<TzOffset> {
         match self.0 {
-            #[cfg(not(target_arch = "wasm32"))]
-            Zone::Native(tz) => tz
-                .offset_from_local_date(local)
-                .map(|offset| TzOffset(*self, offset.fix())),
             Zone::Iana(tz) => tz
                 .offset_from_local_date(local)
                 .map(|offset| TzOffset(*self, offset.fix())),
@@ -163,19 +152,10 @@ impl TimeZone for Tz {
     }
 
     fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<TzOffset> {
-        match self.0 {
-            #[cfg(not(target_arch = "wasm32"))]
-            Zone::Native(tz) => {
-                return tz
-                    .offset_from_local_datetime(local)
-                    .map(|offset| TzOffset(*self, offset.fix()))
-            }
-            Zone::Iana(tz) => {
-                return tz
-                    .offset_from_local_datetime(local)
-                    .map(|offset| TzOffset(*self, offset.fix()))
-            }
-            _ => {}
+        if let Zone::Iana(tz) = self.0 {
+            return tz
+                .offset_from_local_datetime(local)
+                .map(|offset| TzOffset(*self, offset.fix()));
         }
         // The offsets that map some instant to this local time.
         let mut found: Vec<FixedOffset> = Vec::new();
@@ -222,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn icu_spellings_parse_only_on_wasm() {
+    fn icu_spellings_parse_on_every_target() {
         for name in [
             "asia/kolkata",
             "PST",
@@ -230,38 +210,26 @@ mod tests {
             "US/Pacific-New",
             "SystemV/EST5EDT",
         ] {
-            assert_eq!(
-                name.parse::<Tz>().is_ok(),
-                cfg!(target_arch = "wasm32"),
-                "{name}"
-            );
+            assert!(name.parse::<Tz>().is_ok(), "{name}");
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn offsets_match_chrono_tz() {
-        let tz: Tz = "Australia/Lord_Howe".parse().unwrap();
-        let utc = chrono::DateTime::from_timestamp(1712345678, 0).unwrap();
-        let ours = utc.with_timezone(&tz).naive_local();
-        let theirs = utc
-            .with_timezone(&chrono_tz::Australia::Lord_Howe)
-            .naive_local();
-        assert_eq!(ours, theirs);
-    }
-
-    #[test]
-    fn wasm_zones_use_the_release_icu_embeds() {
-        assert_eq!(WASM_IANA_TZDB_VERSION, "2026e");
+    fn every_target_uses_the_release_icu_embeds() {
+        assert_eq!(IANA_TZDB_VERSION, "2026e");
+        assert_eq!(WASM_IANA_TZDB_VERSION, IANA_TZDB_VERSION);
         // 2026-12-01T07:30:00Z: 00:30 on 1 December in Vancouver under 2026e
-        // (Node 24.22.3, ICU 78.3), 23:30 on 30 November under 2025b.
-        let vancouver = icu::resolve("America/Vancouver").unwrap();
-        assert_eq!(offset(vancouver, 1_796_110_200), -7 * 3600);
-        #[cfg(not(target_arch = "wasm32"))]
-        assert_eq!(
-            offset(Zone::Native(chrono_tz::America::Vancouver), 1_796_110_200),
-            -8 * 3600
-        );
+        // (Node 24.22.3, ICU 78.3), 23:30 on 30 November under 2025b. The
+        // name goes through the same parse on every target.
+        let vancouver: Tz = "America/Vancouver".parse().unwrap();
+        assert_eq!(offset(vancouver.0, 1_796_110_200), -7 * 3600);
+        // 2100-07-01T12:00:00Z, past the expanded transitions: New York keeps
+        // its final rule (EDT); Casablanca resolves the same in any case.
+        let new_york: Tz = "America/New_York".parse().unwrap();
+        assert_eq!(offset(new_york.0, 4_118_126_400), -4 * 3600);
+        let casablanca: Tz = "Africa/Casablanca".parse().unwrap();
+        let lowercase: Tz = "africa/casablanca".parse().unwrap();
+        assert_eq!(casablanca, lowercase);
     }
 
     #[test]
