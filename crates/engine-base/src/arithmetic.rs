@@ -29,6 +29,16 @@ pub(crate) fn bcast_idx(len: usize, i: usize) -> Option<usize> {
 /// the other side is an error too, the one on the left comes first.
 static MISSING: ArrayNode = ArrayNode::Error(Error::NA);
 
+/// M9: an element that overflows (`{1E308}*10`) is #NUM! as it is produced,
+/// like the result of a single cell.
+fn finite_node(x: f64) -> ArrayNode {
+    if x.is_finite() {
+        ArrayNode::Number(x)
+    } else {
+        ArrayNode::Error(Error::NUM)
+    }
+}
+
 /// Unify how we map booleans/strings to f64
 fn to_f64(value: &ArrayNode) -> Result<f64, Error> {
     match value {
@@ -168,7 +178,7 @@ impl<'a> Model<'a> {
                     for node in row {
                         match to_f64(&node) {
                             Ok(f2) => match op(f1, f2) {
-                                Ok(x) => data_row.push(ArrayNode::Number(x)),
+                                Ok(x) => data_row.push(finite_node(x)),
                                 Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
                                 Err(Error::VALUE) => data_row.push(ArrayNode::Error(Error::VALUE)),
                                 Err(e) => data_row.push(ArrayNode::Error(e)),
@@ -191,7 +201,7 @@ impl<'a> Model<'a> {
                     for node in row {
                         match to_f64(&node) {
                             Ok(f1) => match op(f1, f2) {
-                                Ok(x) => data_row.push(ArrayNode::Number(x)),
+                                Ok(x) => data_row.push(finite_node(x)),
                                 Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
                                 Err(Error::VALUE) => data_row.push(ArrayNode::Error(Error::VALUE)),
                                 Err(e) => data_row.push(ArrayNode::Error(e)),
@@ -231,7 +241,7 @@ impl<'a> Model<'a> {
 
                         match (to_f64(v1), to_f64(v2)) {
                             (Ok(f1), Ok(f2)) => match op(f1, f2) {
-                                Ok(x) => data_row.push(ArrayNode::Number(x)),
+                                Ok(x) => data_row.push(finite_node(x)),
                                 Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
                                 Err(Error::VALUE) => data_row.push(ArrayNode::Error(Error::VALUE)),
                                 Err(e) => data_row.push(ArrayNode::Error(e)),
