@@ -6,7 +6,6 @@ use ironcalc_base::expressions::parser::{
 use std::{
     collections::HashMap,
     io::{BufReader, Read},
-    num::ParseIntError,
 };
 
 use super::xml::XmlNode;
@@ -15,14 +14,13 @@ use ironcalc_base::{
         parser::{stringify::to_rc_format, DefinedNameS},
         token::{get_error_by_english_name, Error},
         types::CellReferenceRC,
-        utils::{column_to_number, is_valid_column_number, is_valid_row, parse_reference_a1},
+        utils::{is_valid_column_number, is_valid_row, parse_reference_a1},
     },
     types::{
         ArrayKind, Cell, Col, Color, Comment, DefinedName, Dxf, FormulaValue, Link, MergedCell,
         SheetState, SpillValue, Table, Theme, Worksheet,
     },
 };
-use thiserror::Error;
 
 use crate::error::XlsxError;
 
@@ -373,49 +371,13 @@ fn load_comments<R: Read + std::io::Seek>(
     Ok(comments)
 }
 
-#[derive(Error, Debug, PartialEq)]
-enum ParseReferenceError {
-    #[error("RowError: {0}")]
-    RowError(ParseIntError),
-    #[error("ColumnError: {0}")]
-    ColumnError(String),
-}
-
-// This parses Sheet1!AS23 into sheet, column and row
-// FIXME: This is buggy. Does not check that is a valid sheet name
-// There is a similar named function in ironcalc_base. We probably should fix both at the same time.
-// NB: Maybe use regexes for this?
-fn parse_reference(s: &str) -> Result<CellReferenceRC, ParseReferenceError> {
-    let mut sheet_name = "".to_string();
-    let mut column = "".to_string();
-    let mut row = "".to_string();
-    let mut state = "sheet"; // "sheet", "col", "row"
-    for ch in s.chars() {
-        match state {
-            "sheet" => {
-                if ch == '!' {
-                    state = "col"
-                } else {
-                    sheet_name.push(ch);
-                }
-            }
-            "col" => {
-                if ch.is_ascii_alphabetic() {
-                    column.push(ch);
-                } else {
-                    state = "row";
-                    row.push(ch);
-                }
-            }
-            _ => {
-                row.push(ch);
-            }
-        }
-    }
+fn parse_reference(s: &str) -> Result<CellReferenceRC, String> {
+    let (sheet, cell) = s.rsplit_once('!').ok_or("Missing sheet separator")?;
+    let (row, column) = parse_cell_reference(cell)?;
     Ok(CellReferenceRC {
-        sheet: sheet_name,
-        row: row.parse::<i32>().map_err(ParseReferenceError::RowError)?,
-        column: column_to_number(&column).map_err(ParseReferenceError::ColumnError)?,
+        sheet: sheet.to_owned(),
+        row,
+        column,
     })
 }
 
@@ -437,8 +399,7 @@ pub(super) fn from_a1_to_rc(
     is_array_formula: bool,
 ) -> Result<String, XlsxError> {
     engine_core::capability::admit_nesting(&formula).map_err(XlsxError::Workbook)?;
-    let cell_reference =
-        parse_reference(&context).map_err(|error| XlsxError::Xml(error.to_string()))?;
+    let cell_reference = parse_reference(&context).map_err(XlsxError::Xml)?;
     let mut t = parser.parse(&formula, &cell_reference);
     if !is_array_formula {
         add_implicit_intersection(&mut t, true);
@@ -746,7 +707,7 @@ fn load_hyperlinks(
         // Although it is normally a single cell, the ref can be a range like "B2:C3"
         let (row_start, column_start, row_end, column_end) =
             parse_range(cell_ref).map_err(XlsxError::Xml)?;
-        let tooltip = node.attribute("tooltip").map(str::to_string);
+        let tooltip = node.attribute("tooltip").map(decode_xlsx_escapes);
         let rel_id = node.attribute_ns(
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
             "id",
@@ -761,14 +722,14 @@ fn load_hyperlinks(
                 // An external link may also point to a location inside the target
                 // document. We keep it as a fragment of the target.
                 let target = match node.attribute("location") {
-                    Some(location) => format!("{target}#{location}"),
+                    Some(location) => format!("{target}#{}", decode_xlsx_escapes(location)),
                     None => target,
                 };
                 Link::External { target, tooltip }
             }
             None => {
                 let location = match node.attribute("location") {
-                    Some(location) if !location.is_empty() => location.to_string(),
+                    Some(location) if !location.is_empty() => decode_xlsx_escapes(location),
                     // a hyperlink with neither r:id nor location is malformed, skip it
                     _ => continue,
                 };

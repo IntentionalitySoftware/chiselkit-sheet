@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::shared_strings::decode_xlsx_escapes;
 use super::xml::XmlNode;
 use ironcalc_base::cf_types::{
     icon_set_icons, CfRule, Cfvo, ColorScaleThreshold, ConditionalFormatting, Icon, IconThreshold,
@@ -684,7 +685,7 @@ pub(super) fn load_conditional_formatting(
                         Some(op) => op,
                         None => continue,
                     };
-                    let value = cf_rule.attribute("text").unwrap_or("").to_string();
+                    let value = decode_xlsx_escapes(cf_rule.attribute("text").unwrap_or(""));
                     CfRule::Text {
                         operator,
                         value,

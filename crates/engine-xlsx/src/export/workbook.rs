@@ -35,7 +35,7 @@ use ironcalc_base::expressions::parser::{new_parser_english, stringify::to_excel
 use ironcalc_base::expressions::types::CellReferenceRC;
 use ironcalc_base::types::{DateSystem, NamedFunction, SheetState, Workbook};
 
-use super::escape::escape_xml;
+use super::escape::{escape_xml, escape_xml_only};
 use super::xml_constants::XML_DECLARATION;
 
 /// Reassemble the definition split into parameters and a body on import.
@@ -118,7 +118,7 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
             .unwrap_or(&defined_name.formula);
         let node = parser.parse(formula_body, &parse_context);
         let formula = to_excel_string(&node, &parse_context);
-        let formula = escape_xml(&formula);
+        let formula = escape_xml_only(&formula);
         let hidden = if defined_name.hidden {
             " hidden=\"1\""
         } else {
@@ -149,7 +149,7 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
         let lambda = lambda_definition(function);
         let node = parser.parse(&lambda, &parse_context);
         let formula = to_excel_string(&node, &parse_context);
-        let formula = escape_xml(&formula);
+        let formula = escape_xml_only(&formula);
         let comment = if function.description.is_empty() {
             "".to_string()
         } else {

@@ -4,6 +4,7 @@ use ironcalc_base::{
     types::{DateSystem, Workbook},
 };
 
+use super::escape::escape_xml_only;
 use crate::error::XlsxError;
 
 /// Name of the custom document property that records the date system
@@ -67,9 +68,9 @@ pub(crate) fn get_app_xml(_: &Workbook) -> String {
 pub(crate) fn get_core_xml(workbook: &Workbook, milliseconds: i64) -> Result<String, XlsxError> {
     // contains the name of the creator, last modified and date
     let metadata = &workbook.metadata;
-    let creator = metadata.creator.to_string();
+    let creator = escape_xml_only(&metadata.creator);
     let last_modified_by = IRONCALC_USER.to_string();
-    let created = metadata.created.to_string();
+    let created = escape_xml_only(&metadata.created);
     // FIXME add now
 
     let seconds = milliseconds / 1000;

@@ -6,6 +6,7 @@ use ironcalc_base::types::{
 };
 use std::io::BufReader;
 
+use super::shared_strings::decode_xlsx_escapes;
 use super::xml::XmlNode;
 
 use crate::error::XlsxError;
@@ -108,7 +109,7 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
     if num_fmts_nodes.len() == 1 {
         for num_fmt in num_fmts_nodes[0].children() {
             let num_fmt_id = get_number(num_fmt, "numFmtId");
-            let format_code = num_fmt.attribute("formatCode").unwrap_or("").to_string();
+            let format_code = decode_xlsx_escapes(num_fmt.attribute("formatCode").unwrap_or(""));
             num_fmts.push(NumFmt {
                 num_fmt_id,
                 format_code,
@@ -161,7 +162,7 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
                 }
                 // ECMA-376 §18.8.29 (`name`): the `val` attribute is the font's typeface.
                 "name" => {
-                    name = feature.attribute("val").unwrap_or("Inter").to_string();
+                    name = decode_xlsx_escapes(feature.attribute("val").unwrap_or("Inter"));
                 }
                 "family" => {
                     family = feature
@@ -297,7 +298,7 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
         .children()
         .find(|n| n.has_tag_name("cellStyles"));
     for cell_style in cell_style_nodes.iter().flat_map(|n| n.children()) {
-        let name = get_attribute(cell_style, "name")?.to_string();
+        let name = decode_xlsx_escapes(get_attribute(cell_style, "name")?);
         let xf_id = get_number(cell_style, "xfId");
         let builtin_id = get_number(cell_style, "builtinId");
         // NB: A builtin style could be hidden (this is removed in the UI)
@@ -574,7 +575,7 @@ pub(super) fn parse_dxf(
             }
             "numFmt" => {
                 let num_fmt_id = get_number(child, "numFmtId");
-                let format_code = child.attribute("formatCode").unwrap_or("").to_string();
+                let format_code = decode_xlsx_escapes(child.attribute("formatCode").unwrap_or(""));
                 num_fmt = Some(NumFmt {
                     num_fmt_id,
                     format_code,
