@@ -50,6 +50,25 @@ impl Complex {
     }
 }
 
+/// M9: 1/cosh(x+iy) (or 1/sinh(x+iy) when `of_sinh`) where cosh² x overflows
+/// (|x| > ~355). With k = 2e^-|x|, cosh x = a/k and sinh x = b/k, where
+/// a = 1 + e^-2|x| and b = ±(1 - e^-2|x|). The reciprocal is then k times a ratio
+/// of terms near 1, which is finite and tends to 0, as in LibreOffice.
+fn large_reciprocal(x: f64, y: f64, of_sinh: bool) -> (f64, f64) {
+    let e = (-2.0 * x.abs()).exp();
+    let k = 2.0 * (-x.abs()).exp();
+    let a = 1.0 + e;
+    let b = (1.0 - e).copysign(x);
+    let (c, s) = (y.cos(), y.sin());
+    let (re, im) = if of_sinh {
+        (b * c, -a * s)
+    } else {
+        (a * c, -b * s)
+    };
+    let t = re * re + im * im;
+    (k * re / t, k * im / t)
+}
+
 impl fmt::Display for Complex {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let x = to_precision(self.x, 15);
@@ -424,6 +443,10 @@ impl<'a> Model<'a> {
         let y_sin = y.sin();
 
         let t = x_sinh * x_sinh * y_cos * y_cos + x_cosh * x_cosh * y_sin * y_sin;
+        if !t.is_finite() {
+            let (x, y) = large_reciprocal(x, y, true);
+            return Complex { x, y, suffix }.into_result(cell);
+        }
 
         let complex = Complex {
             x: x_sinh * y_cos / t,
@@ -653,6 +676,10 @@ impl<'a> Model<'a> {
         let y_sin = y.sin();
 
         let t = x_cosh * x_cosh * y_cos * y_cos + x_sinh * x_sinh * y_sin * y_sin;
+        if !t.is_finite() {
+            let (x, y) = large_reciprocal(x, y, false);
+            return Complex { x, y, suffix }.into_result(cell);
+        }
 
         let complex = Complex {
             x: x_cosh * y_cos / t,
