@@ -141,7 +141,10 @@ impl<'a> Model<'a> {
             // Case 1: Both are numbers
             // -----------------------------------------------------
             (NumberOrArray::Number(f1), NumberOrArray::Number(f2)) => match op(f1, f2) {
-                Ok(x) => CalcResult::Number(x),
+                Ok(x) => {
+                    self.last_sum = Some((cell, f1, f2, x));
+                    CalcResult::Number(x)
+                }
                 Err(Error::DIV) => CalcResult::Error {
                     error: Error::DIV,
                     origin: cell,

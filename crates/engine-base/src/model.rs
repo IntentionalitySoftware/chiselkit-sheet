@@ -166,6 +166,25 @@ fn top_left_of_array(array: &[Vec<ArrayNode>], cell: CellReferenceIndex) -> Calc
     }
 }
 
+/// LibreOffice's `rtl::math::approxEqual` (sal/rtl/math.cxx): equal to about
+/// 15 significant digits, but never two different integers.
+fn approx_equal(a: f64, b: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    if a == 0.0 || b == 0.0 || a.is_sign_negative() != b.is_sign_negative() {
+        return false;
+    }
+    let d = (a - b).abs();
+    let m = a.abs().min(b.abs());
+    let threshold = (m * 2f64.powi(-48)).max(10f64.powi(m.log10().floor() as i32) * 5E-15);
+    if d >= threshold {
+        return false;
+    }
+    let integer = |x: f64| x.abs() < 2f64.powi(53) && x.fract() == 0.0;
+    !(integer(a) && integer(b))
+}
+
 fn array_node_to_formula_value(node: ArrayNode) -> FormulaValue {
     match node {
         ArrayNode::Boolean(b) => FormulaValue::Boolean(b),
@@ -258,6 +277,11 @@ pub struct Model<'a> {
     /// (`parse_formulas`), extended when a formula is added. See
     /// `shared_formula_index`.
     pub(crate) shared_formula_lookup: Vec<SharedFormulaLookup>,
+    /// M9: the operands and result of the last number-by-number `+` or `-`
+    /// and the formula cell it ran for, so that the cell's stored value can
+    /// apply Excel's cancellation to zero when that sum is its final
+    /// operation (`final_sum_value`).
+    pub(crate) last_sum: Option<(CellReferenceIndex, f64, f64, f64)>,
 }
 
 /// Formula text to index in `Worksheet::shared_formulas`, for one sheet.
@@ -1246,6 +1270,39 @@ impl<'a> Model<'a> {
     /// If the formula is an array formula it will update the spill area.
     ///    If the array is smaller than the spill area it will fill the remaining cells with #N/A error
     ///    If the array is just one element it will fill the original range with that element
+    /// M9 (CHIS-85 F6, m9.md §8): Excel's cancellation to zero. When the
+    /// final operation of the formula at `cell_reference` is a binary `+` or
+    /// `-` of two numbers that cancels below Excel's ~15 significant digits,
+    /// the cell's value is +0. The threshold is LibreOffice's
+    /// `rtl::math::approxSub`/`approxAdd`.
+    #[inline(never)]
+    fn final_sum_value(&self, cell_reference: CellReferenceIndex, formula: i32, value: f64) -> f64 {
+        let Some((at, a, b, result)) = self.last_sum else {
+            return value;
+        };
+        if at != cell_reference || result.to_bits() != value.to_bits() {
+            return value;
+        }
+        let root = self
+            .parsed_formulas
+            .get(cell_reference.sheet as usize)
+            .and_then(|formulas| formulas.get(formula as usize));
+        let cancels = match root.map(|(node, _)| node.as_ref()) {
+            Some(Node::OpSumKind {
+                kind: OpSum::Minus, ..
+            }) => ((a < 0.0 && b < 0.0) || (a > 0.0 && b > 0.0)) && approx_equal(a, b),
+            Some(Node::OpSumKind {
+                kind: OpSum::Add, ..
+            }) => ((a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)) && approx_equal(a, -b),
+            _ => false,
+        };
+        if cancels {
+            0.0
+        } else {
+            value
+        }
+    }
+
     pub(crate) fn set_cells_with_result(
         &mut self,
         cell_reference: CellReferenceIndex,
@@ -1397,7 +1454,7 @@ impl<'a> Model<'a> {
                         },
                     );
                 }
-                FormulaValue::Number(*value)
+                FormulaValue::Number(self.final_sum_value(cell_reference, formula, *value))
             }
             CalcResult::String(value) => FormulaValue::Text(value.clone()),
             CalcResult::Boolean(value) => FormulaValue::Boolean(*value),
@@ -2132,6 +2189,7 @@ impl<'a> Model<'a> {
             workbook,
             parsed_formulas,
             shared_formula_lookup: Vec::new(),
+            last_sum: None,
             shared_strings,
             parsed_defined_names: HashMap::new(),
             parsed_named_functions: HashMap::new(),
