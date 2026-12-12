@@ -1,5 +1,7 @@
 //! M1's native differential gate. Both gates run exactly the same scenarios.
 
+#[cfg(test)]
+mod cancellation;
 mod cases;
 mod oracle;
 #[path = "../register.rs"]

@@ -59,7 +59,7 @@ fn apply(model: &mut Model, req: &Request) -> Result<(), String> {
                     .iter()
                     .position(|&id| id == sheet_id)
                     .ok_or("unknown sheet")?;
-                let input = register::oracle_input(&input).map_or(input, str::to_owned);
+                let input = register::oracle_formula(&input).into_owned();
                 model.set_user_input(i as u32, row, col, input)?;
             }
         }

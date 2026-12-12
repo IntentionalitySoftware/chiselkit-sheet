@@ -1,3 +1,5 @@
+#[path = "../../../register.rs"]
+mod register;
 #[path = "../../wire.rs"]
 mod wire;
 
@@ -52,8 +54,13 @@ fn main() {
             );
         }
         for (id, row, col, input) in step.cells {
-            book.set_user_input(indexes[&id], row, col, input.clone())
-                .unwrap();
+            book.set_user_input(
+                indexes[&id],
+                row,
+                col,
+                register::oracle_formula(&input).into_owned(),
+            )
+            .unwrap();
             if input.is_empty() {
                 raw.remove(&(id, row, col));
             } else {

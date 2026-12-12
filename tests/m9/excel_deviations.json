@@ -1214,6 +1214,215 @@
    "reason": "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a).",
    "ruling": "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)",
    "source": "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked against COMBIN"
+  },
+  {
+   "cells": {},
+   "class": "cancellation",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=0.5-0.4-0.1",
+   "id": "cancel-final-sub-repro",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "bc80000000000000"
+   ],
+   "reason": "The CHIS-85 F6 repro. The final operation subtracts 0.1 from 0.09999999999999998: same sign, equal to 15 digits. Excel and LibreOffice answer 0; IronCalc keeps the residue -2.78e-17. Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
+   "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
+   "source": "hunt-xlsx 3f2e4bf (tests/hunt/xlsx.py test_final_subtraction_cancels_to_zero)"
+  },
+  {
+   "cells": {},
+   "class": "cancellation",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=(0.5-0.4-0.1)",
+   "id": "cancel-final-sub-parenthesized",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "bc80000000000000"
+   ],
+   "reason": "Whole-formula parentheses are transparent: the final operation is still the subtraction (the KB 78113 example is written this way). Excel 0, LibreOffice 0, IronCalc -2.78e-17. Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
+   "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
+   "source": "hunt-xlsx 3f2e4bf; Microsoft KB 78113"
+  },
+  {
+   "cells": {},
+   "class": "cancellation",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=0.1+0.2-0.3",
+   "id": "cancel-final-sub-after-add",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "3c90000000000000"
+   ],
+   "reason": "0.30000000000000004 - 0.3: the final subtraction cancels below 15 digits. Excel 0, LibreOffice 0, IronCalc 5.55e-17. Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
+   "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
+   "source": "CHIS-85 F6 class (gatekeeper boundary set)"
+  },
+  {
+   "cells": {},
+   "class": "cancellation",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=-0.5+0.4+0.1",
+   "id": "cancel-final-add-opposite-signs",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "3c80000000000000"
+   ],
+   "reason": "The final addition of -0.09999999999999998 and 0.1 (opposite signs, equal magnitude to 15 digits) cancels. Excel 0, LibreOffice 0, IronCalc 2.78e-17. Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
+   "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
+   "source": "CHIS-85 F6 class (gatekeeper boundary set)"
+  },
+  {
+   "cells": {},
+   "class": "cancellation",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=0.5+(-0.4)+(-0.1)",
+   "id": "cancel-final-add-negated-operands",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "bc80000000000000"
+   ],
+   "reason": "The + spelling of the repro: the final addition of 0.09999999999999998 and -0.1 cancels. Excel 0, LibreOffice 0, IronCalc -2.78e-17. SUM(0.5,-0.4,-0.1) is not a final operator and keeps the residue (tests/m9/cancellation.py). Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
+   "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
+   "source": "CHIS-85 F6 class (gatekeeper boundary set)"
+  },
+  {
+   "cells": {},
+   "class": "cancellation",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=-0.1-0.2+0.3",
+   "id": "cancel-final-add-negative-left",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "bc90000000000000"
+   ],
+   "reason": "Negative left operand: -0.30000000000000004 + 0.3 cancels. Excel 0, LibreOffice 0, IronCalc -5.55e-17. Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
+   "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
+   "source": "CHIS-85 F6 class (gatekeeper boundary set)"
+  },
+  {
+   "cells": {},
+   "class": "cancellation",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=-0.3-(-0.1-0.2)",
+   "id": "cancel-final-sub-negative-operands",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "3c90000000000000"
+   ],
+   "reason": "Both operands negative: -0.3 - -0.30000000000000004 cancels. Excel 0, LibreOffice 0, IronCalc 5.55e-17. Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
+   "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
+   "source": "CHIS-85 F6 class (gatekeeper boundary set)"
+  },
+  {
+   "cells": {},
+   "class": "cancellation",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=\"0.3\"-(0.1+0.2)",
+   "id": "cancel-final-sub-text-operand",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "bc90000000000000"
+   ],
+   "reason": "A text operand is coerced to a number first; the final subtraction then cancels. Excel 0, LibreOffice 0, IronCalc -5.55e-17. Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
+   "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
+   "source": "CHIS-85 F6 class (gatekeeper boundary set)"
+  },
+  {
+   "cells": {},
+   "class": "cancellation",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=TRUE-(0.7+0.2+0.1)",
+   "id": "cancel-final-sub-boolean-operand",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "3ca0000000000000"
+   ],
+   "reason": "TRUE is 1 and 0.7+0.2+0.1 is 0.9999999999999999; the final subtraction cancels. Excel 0, LibreOffice 0, IronCalc 1.11e-16. Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
+   "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
+   "source": "CHIS-85 F6 class (gatekeeper boundary set)"
+  },
+  {
+   "cells": {},
+   "class": "cancellation",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=1E15*(0.1+0.2)-3E14",
+   "id": "cancel-final-sub-large",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "3fb0000000000000"
+   ],
+   "reason": "300000000000000.06 - 3E14: the residue 0.0625 is below the 15th significant digit of the operands. Excel 0 (both display as 300000000000000), LibreOffice 0, IronCalc 0.0625. Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
+   "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
+   "source": "CHIS-85 F6 class (gatekeeper boundary set)"
+  },
+  {
+   "cells": {},
+   "class": "cancellation",
+   "excel": [
+    "number",
+    "0000000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=(0.1+0.2)*1E-300-3E-301",
+   "id": "cancel-final-sub-tiny",
+   "oracle_input": "=0.0",
+   "pristine": [
+    "number",
+    "0000000000800000"
+   ],
+   "reason": "The rule is relative: operands near 1E-300 cancel to a subnormal residue in IronCalc (4.14e-317). Excel 0, LibreOffice 0. Rule (docs/contracts/m9.md \u00a78): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0.",
+   "ruling": "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)",
+   "source": "CHIS-85 F6 class (gatekeeper boundary set)"
   }
  ],
  "version": 1

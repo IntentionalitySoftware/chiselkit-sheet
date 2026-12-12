@@ -1,3 +1,6 @@
+#[path = "../../../register.rs"]
+mod register;
+
 use ironcalc_base::{cell::CellValue, mock_time, types::CellType, DefinedNameEntry, Model};
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -86,8 +89,13 @@ fn run(scenario: Scenario, mut out: impl Write) {
             if step != 0 {
                 direct.insert(addr);
             }
-            book.set_user_input(indexes[&id], row, col, input.clone())
-                .unwrap();
+            book.set_user_input(
+                indexes[&id],
+                row,
+                col,
+                register::oracle_formula(&input).into_owned(),
+            )
+            .unwrap();
             if input.is_empty() {
                 raw.remove(&addr);
             } else {

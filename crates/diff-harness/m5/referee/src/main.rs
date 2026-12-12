@@ -38,7 +38,7 @@ fn oracle(q: Value) -> Value {
                     i,
                     op["row"].as_i64().unwrap() as i32,
                     op["col"].as_i64().unwrap() as i32,
-                    register::oracle_input(input).unwrap_or(input).into(),
+                    register::oracle_formula(input).into_owned(),
                 )
                 .unwrap();
             }

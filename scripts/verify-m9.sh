@@ -28,18 +28,20 @@ done
 echo '==> M9 evaluator pins, deviation register and oracle-side controls'
 python3 -B scripts/check-m2-evaluator.py
 python3 -B tests/m9/register_check.py --oracle-only
+python3 -B tests/m9/cancellation.py --oracle-only
 python3 -B tests/m9/fuzz.py controls
-echo 'M9 controls OK (register oracle values, unlisted and unimplemented deviation controls, fuzz detectors)'
+echo 'M9 controls OK (register oracle values, unlisted and unimplemented deviation controls, cancellation rewrite, fuzz detectors)'
 if (( oracle_only )); then exit 0; fi
 
 echo '==> Starting M9 candidate steps'
 python3 -B tests/m9/build.py
-register=0; invariants=0; fuzzing=0; plain=0; worker=0
+register=0; cancellation=0; invariants=0; fuzzing=0; plain=0; worker=0
 python3 -B tests/m9/register_check.py || register=$?
+python3 -B tests/m9/cancellation.py --no-wiring || cancellation=$?
 python3 -B tests/m9/invariants.py || invariants=$?
 python3 -B tests/m9/fuzz.py candidate --no-build "${fuzz[@]}" || fuzzing=$?
 python3 -B tests/m9/worker_trap.py || worker=$?
 python3 -B tests/m9/plain.py || plain=$?
-echo "M9 candidate exit codes: register=$register invariants=$invariants fuzz=$fuzzing worker=$worker plain=$plain"
-((register == 0 && invariants == 0 && fuzzing == 0 && plain == 0 && worker == 0))
+echo "M9 candidate exit codes: register=$register cancellation=$cancellation invariants=$invariants fuzz=$fuzzing worker=$worker plain=$plain"
+((register == 0 && cancellation == 0 && invariants == 0 && fuzzing == 0 && plain == 0 && worker == 0))
 echo 'M9 gate OK'
