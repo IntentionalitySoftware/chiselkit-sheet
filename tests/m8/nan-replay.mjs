@@ -12,7 +12,7 @@ function call(op, fields) {
   return result.ok;
 }
 function read(handle) {
-  return call("read", { handle, ref: "A1:A2", limit: 2, formulas: false }).values;
+  return call("read", { handle, ref: "A1:B2", limit: 4, formulas: false }).values;
 }
 
 if (runner === "--restore") {
@@ -21,16 +21,17 @@ if (runner === "--restore") {
 } else {
   const host = { clock_ms: "0", seed: "41" };
   const { handle, base } = call("create", host);
-  const edits = [1, 2].map(n => ({
-    ref: `A${n}`, input: `=LET(x,ACOS({${n}}),ROWS(UNIQUE(VSTACK(x,ABS(x)))))`,
-  }));
+  const edits = [1, 2].flatMap(n => [
+    { ref: `A${n}`, input: `=LET(x,ACOS({${n}}),ROWS(UNIQUE(VSTACK(x,ABS(x)))))` },
+    { ref: `B${n}`, input: `=MODE.SNGL(ACOS({${n}}),ABS(ACOS({${n}})),3,3)` },
+  ]);
   const { delta } = call("apply", { handle, edits, ...host });
   const live = read(handle);
   const replay = JSON.parse(execFileSync(runner, [...args, script, wasm, "--restore"], {
     input: JSON.stringify({ base, deltas: [delta] }),
   }));
   assert.notEqual(process.arch, replay.arch);
-  assert.deepEqual(live[0], [["number", "3ff0000000000000"]]);
+  assert.deepEqual(live[0], [["number", "3ff0000000000000"], ["number", "0000000000000000"]]);
   assert.deepEqual(replay.values[0], live[0]);
   assert.deepEqual(replay.values[1], live[1]);
 }
