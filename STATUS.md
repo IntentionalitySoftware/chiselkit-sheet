@@ -790,26 +790,34 @@ XLSX import moves named LAMBDAs into IronCalc's `named_functions` store. Looking
 
 `cargo test --release -p engine-wasm -p engine-core --no-default-features --features engine-wasm/xlsx_io --lib session::` checks 2,736 generated cases spanning local and workbook names, mixed case, visibility, fixed/computed/function definitions and table collisions. Each successful write must hit the cell observed by an independent IronCalc model; refused batches must leave the target cells and a preceding write untouched. A separate regression covers names whose parser keys differ but whose evaluator keys coincide.
 
+### Verification round 2 — XLSX strings
+
+An exported `="SKU_x0041_"` used to reopen as `="SKU_x005F_x0041_"`. A comparison against the corresponding text cell then became FALSE, even though its exported cache still said TRUE. Formula source (including defined-name and LAMBDA bodies) now uses XML entities only. Spreadsheet strings such as shared text, string caches and sheet-name attributes additionally escape `_xHHHH_` lookalikes and XML-forbidden characters. Import decodes them exactly once. A control immediately after `_x0041` must not supply the underscore that turns the preceding text into an escape. A sheet name containing `!` no longer splits the formula context at the wrong separator.
+
+After the M8 gate, run `python3 -Bu crates/engine-wasm/tests/export_roundtrip.py` with the same tool `PATH`. Seeds `8002` (default) and `EXPORT_SEED=904785012` each passed 319 rows per host, before and after SQLite restart. The test checks exact formulas, types and values in the session and the gate’s independent OOXML reader, including a second reopen with deliberately stale caches. It uses the gate evaluator on literal fragments and adds doubled-quote, text-escape and reference/equality checks for this corpus. It also covers array formulas, names, inline text, XML specials, whitespace, non-BMP characters and a 32,767-character input. `cargo test --release -p engine-xlsx --lib` passed 68 tests, including all 65,536 four-hex escape patterns.
+
+Tab, LF and CR survive in formula literals. Other XML 1.0-forbidden controls, U+FFFE and U+FFFF can be cell text or computed values (for example, via `=A1`). If the formula **source itself** contains such a scalar, export returns `ExportFailed` without changing the session rather than writing invalid XML or a different expression. Unpaired surrogates are not Unicode scalars and are rejected in JSON. Escaped UTF-16 pairs in spreadsheet text decode together; an isolated surrogate escape retains its spelling.
+
 ### Measurements and verification
 
-Tested clean revision `adc000c86edaff689bffbabf85c8a93374a8d07c` (M7 included), Linux x86_64, 4 vCPU, Rust 1.99.0, Binaryen 132, Node 24.22.3 / Brotli 1.2.1, workerd 1.20261209.1. `M8_SEED=845720343 scripts/verify.sh --m8-only` exited 0: the Rust public API, Node and the local SQLite Durable Object passed revenue, replacement, cold restore, failed append, refusal including the scoped LAMBDA regression, read bounds, handle lifetime, precedence and lookup checks. The production `target/m5/wasm/tier3_xlsx.wasm` used by **both** WASM hosts had SHA-256 `8616e3428fc3736c438bd2ed64486eb6109145415ad9b21a29dd74a71fcccfec`. This identifies that build, not every rebuild: `INFO("release")` embeds `git describe` (`adc000c` here), so even a documentation commit or dirty tree can change the bytes.
+Tested clean revision `f40c02d51debadeb6820f8242b5574d9fe250270` (M7 included), Linux x86_64, 4 vCPU, Rust 1.99.0, Binaryen 132, Node 24.22.3 / Brotli 1.2.1, workerd 1.20261209.1. `M8_SEED=633812409 scripts/verify.sh --m8-only` exited 0: the Rust public API, Node and the local SQLite Durable Object passed revenue, replacement, cold restore, failed append, refusal including the scoped LAMBDA regression, read bounds, handle lifetime, precedence, literal formula export and lookup checks. The production `target/m5/wasm/tier3_xlsx.wasm` used by **both** WASM hosts had SHA-256 `b207a7019a564338b4faeec91be22181fba6c178477260c42c6abc037afb00bc`. This identifies that build, not every rebuild: `INFO("release")` embeds `git describe` (`f40c02d` here), so even a documentation commit or dirty tree can change the bytes.
 
 | Optimized artifact | Raw bytes | Brotli bytes | Ceiling | Imports |
 | --- | ---: | ---: | ---: | ---: |
 | `tier0_calc` | 802,243 | 234,498 | 248,000 | 0 |
 | `tier1_table` | 966,044 | 274,368 | 291,000 | 0 |
 | `tier2_finance` | 1,056,589 | 291,195 | 327,000 | 0 |
-| `tier3_full` | 2,479,794 | 464,733 | 497,000 | 0 |
-| `tier3_full,xlsx_io` | 3,201,873 | 672,269 | 688,000 | 0 |
+| `tier3_full` | 2,479,794 | 464,603 | 497,000 | 0 |
+| `tier3_full,xlsx_io` | 3,202,794 | 673,328 | 688,000 | 0 |
 
 The 300 exact VLOOKUPs all matched. Open plus recalculation, including transport, one warm-up then five alternating samples per fixture:
 
 | Host | Bounded median (ms) | Whole-column median (ms) |
 | --- | ---: | ---: |
-| Native release | 51.611 | 54.339 |
-| Node | 76.338 | 95.896 |
-| workerd | 69.335 | 113.211 |
+| Native release | 33.908 | 36.855 |
+| Node | 69.859 | 76.568 |
+| workerd | 61.040 | 73.368 |
 
-Native cumulative allocations across open, read and edit were 24,225,298 B bounded and 19,484,251 B whole-column, with no requests ≥1 MiB. Fresh WASM memory grew by 393,216 B for either file. The timing is descriptive; the gate bounds allocation and memory growth. The sparse search still scans stored cells and evaluates the populated key column in order, not a persistent lookup index.
+Native cumulative allocations across open, read and edit were 24,219,898 B bounded and 19,478,851 B whole-column, with no requests ≥1 MiB. Fresh WASM memory grew by 393,216 B for either file. The timing is descriptive; the gate bounds allocation and memory growth. The sparse search still scans stored cells and evaluates the populated key column in order, not a persistent lookup index.
 
-The standalone example also passed the direct Cargo build from a clean source export of `adc000c`. On that revision `scripts/verify.sh --m6-only` passed and `scripts/verify.sh --m7-only` returned `model=0 controls=0 candidate=0`; the closed MCP surface and keyed receipt/retry behavior are separate from sessions.
+The standalone example also passed the direct Cargo build from a clean source export of `f40c02d`. On that revision `scripts/verify.sh --m6-only` passed and `scripts/verify.sh --m7-only` returned `model=0 controls=0 candidate=0`; the closed MCP surface and keyed receipt/retry behavior are separate from sessions.
