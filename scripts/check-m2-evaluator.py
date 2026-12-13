@@ -247,7 +247,7 @@ M9B_PATCHES: dict[Path, tuple[str, str]] = {
         "8f2c369de9db5b9b8eea9cff290bc1eaa7edfdbe6a8668d177acf5cacb479a7e"),
 }
 M9B_NEW_FILES: dict[Path, str] = {
-    Path("whole_columns.rs"): "7c69a917bae482e4f4354791b15b800bdb95707b2c2569e1b08520880b32b669",
+    Path("whole_columns.rs"): "a0453f1351e68e10bc929cb8eddce6fd75b786e874025c0952cac88cfecfda27",
 }
 TIER_DISPATCH = b"        crate::tiers::tier_dispatch!(self, kind, args, cell);\n"
 DISPATCH_POINT = b"        match kind {\n            Function::And => self.fn_and(args, cell),"
