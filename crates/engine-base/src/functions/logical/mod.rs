@@ -165,7 +165,7 @@ impl<'a> Model<'a> {
         let (true_rows, true_cols) = if_arg_dims(&true_arg);
         let (false_rows, false_cols) = false_arg.as_ref().map_or((1, 1), if_arg_dims);
         let max_rows = broadcast_rows3(
-            cond_rows, cond_cols, true_rows, true_cols, false_rows, false_cols, cell,
+            cond_rows, cond_cols, true_rows, true_cols, false_rows, false_cols,
         );
         let max_cols = cond_cols.max(true_cols).max(false_cols);
 
@@ -255,7 +255,7 @@ impl<'a> Model<'a> {
         let value_rows = value_array.len();
         let value_cols = value_array.first().map_or(0, |r| r.len());
         let (fb_rows, fb_cols) = if_arg_dims(&fallback_arg);
-        let max_rows = broadcast_rows(value_rows, value_cols, fb_rows, fb_cols, cell);
+        let max_rows = broadcast_rows(value_rows, value_cols, fb_rows, fb_cols);
         let max_cols = value_cols.max(fb_cols);
 
         let mut output: Vec<Vec<ArrayNode>> = broadcast_vec(max_rows, max_cols);

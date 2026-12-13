@@ -257,7 +257,7 @@ pub(super) fn broadcast_text(
         let (r, c) = operand.dims();
         rows = rows.max(r);
         cols = cols.max(c);
-        let r = full_rows(r, cell);
+        let r = full_rows(r);
         full = full.max(r);
         largest = largest.max(r as u64 * c as u64);
     }

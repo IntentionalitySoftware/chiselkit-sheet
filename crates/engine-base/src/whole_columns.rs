@@ -6,9 +6,8 @@
 //! evaluated over the used rows and one row more, and that last row stands
 //! for all the rows below it: the value is pristine's, element for element,
 //! without the array of 1,048,576 rows. While that evaluation runs, an array
-//! of the cut's height built for the formula's cell counts as a whole column
-//! in the operators' 1E6-element limit (`full_rows`), so `A:A*1:1` is
-//! refused as it always was.
+//! of the cut's height counts as a whole column in the operators' 1E6-element
+//! limit (`full_rows`), so `A:A*1:1` is refused as it always was.
 //!
 //! The functions that take such an expression as an argument (SUM, COUNT,
 //! AVERAGE, MIN, MAX, SUMPRODUCT, and XLOOKUP for its lookup and return
@@ -25,23 +24,22 @@ use crate::functions::Function;
 use crate::model::Model;
 
 thread_local! {
-    /// The formula cell whose expression is being evaluated over a cut, and
-    /// the cut's height.
-    static CUT: Cell<Option<(CellReferenceIndex, usize)>> = const { Cell::new(None) };
+    /// The height of the cut being evaluated, if any.
+    static CUT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-/// The rows an array of `rows` rows built for `cell` stands for in the
-/// operators' size limit: a whole column if it has the height of the cut
-/// being evaluated for `cell`, its own rows otherwise.
-pub(crate) fn full_rows(rows: usize, cell: CellReferenceIndex) -> usize {
+/// The rows an array of `rows` rows stands for in the operators' size limit:
+/// a whole column if it has the height of the cut being evaluated, its own
+/// rows otherwise.
+pub(crate) fn full_rows(rows: usize) -> usize {
     match CUT.with(Cell::get) {
-        Some((at, cut)) if at == cell && rows == cut => LAST_ROW as usize,
+        Some(cut) if rows == cut => LAST_ROW as usize,
         _ => rows,
     }
 }
 
 /// Puts back the cut that was current before, when dropped.
-struct Restore(Option<(CellReferenceIndex, usize)>);
+struct Restore(Option<usize>);
 
 impl Drop for Restore {
     fn drop(&mut self) {
@@ -246,9 +244,24 @@ impl Model<'_> {
         for &(sheet, column1, column2) in &found.columns {
             self.record_seen_empty_range(sheet, cut as i32 + 1, column1, LAST_ROW, column2);
         }
+        // The cells of the cut are evaluated first, so that no other formula
+        // runs while arrays of the cut's height stand for whole columns.
+        for &(sheet, column1, column2) in &found.columns {
+            let left = CellReferenceIndex {
+                sheet,
+                row: 1,
+                column: column1,
+            };
+            let right = CellReferenceIndex {
+                sheet,
+                row: cut as i32,
+                column: column2,
+            };
+            self.evaluate_range(left, right);
+        }
         let node = self.cut_node(node, cell, cut)?;
         let result = {
-            let _restore = Restore(CUT.with(|current| current.replace(Some((cell, cut)))));
+            let _restore = Restore(CUT.with(|current| current.replace(Some(cut))));
             self.evaluate_node_in_context(&node, cell)
         };
         let height = LAST_ROW as usize;
