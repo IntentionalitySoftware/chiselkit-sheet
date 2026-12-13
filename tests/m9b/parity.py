@@ -148,6 +148,27 @@ FIXED = [
     ("cut-height-leaf", "col", [*FIVE, *[(f"D{i}", str(i)) for i in range(1, 11)], ("E1", "1"), ("F1", "2"),
                                 ("C9", "=SUM(D1:D11*E1:F1)")],
      ["=SUM(A:A*C9)", "=SUMPRODUCT(A:A*C9)", "=MAX(A:A-C9)"], False),
+    # A dormant loop through the arm a scalar IF does not take (m9.md §7: only executed reads
+    # pin #CIRC!): pristine never reads C1/C2, so H1/K1 compute (CHIS-89 re-pin review of dd2992b,
+    # whose pre-evaluation read every arm).
+    ("dormant-arm-loop", "col", [*FIVE, ("D1", "TRUE"), ("C1", "=H1+1"), ("C2", "=K1+1"), ("C3", "=N1+1")],
+     ["=SUM(IF(D1,A:A*2,C1))", "=SUM(IF(D1,A:A,SUM(C2)))", "=SUMPRODUCT(IF(NOT(D1),C3,A:A))"], False),
+    # The same for the other lazy functions: IFERROR/IFNA's fallback is read only for an error or an
+    # array value; IFS, SWITCH and CHOOSE read only the arm they pick.
+    ("dormant-arms-lazy-functions", "col",
+     [*FIVE, ("D1", "TRUE"), ("D2", "7"), ("C1", "=H1+1"), ("C2", "=K1+1"), ("C3", "=N1+1"), ("C4", "=Q1+1"),
+      ("C5", "=T1+1")],
+     ["=SUM(IFERROR(D2,A:A+C1))", "=SUM(IFNA(D2,A:A*C2))", "=SUM(IFS(D1,A:A*2,TRUE,C3))",
+      "=SUM(SWITCH(2,1,C4,2,A:A))", "=SUM(CHOOSE(1,A:A*2,C5))"], False),
+    # Several leaves are errors: the error pristine meets first is the answer.
+    ("first-error", "col", [*FIVE, ("B1", "=1/0"), ("C1", "=NA()"), ("D1", "TRUE"), ("D2", "=\"x\"+1")],
+     ["=SUM(A:A*B1+C1)", "=SUM(A:A*SUM(C1)+SUM(B1))", "=SUM(C1-A:A*B1)", "=SUMPRODUCT(IF(D1,B1,A:A)+C1)",
+      "=SUM(A:A+IFERROR(C1,B1))", "=SUM(D2*A:A+B1)", "=MAX(IFNA(B1,A:A)+C1)"], False),
+    # INDIRECT and OFFSET leaves, alone and inside single-valued functions.
+    ("dynamic-leaves", "col", [*FIVE, ("B1", "3"), ("B2", "4"), ("D3", "2")],
+     ["=SUM(A:A*SUM(INDIRECT(\"B1:B2\")))", "=SUM(A:A*INDIRECT(\"B1\"))", "=SUM(A:A*SUM(OFFSET(B1,0,0,2,1)))",
+      "=SUMPRODUCT(A:A*INDIRECT(\"B\"&D3))", "=SUM(A:A*SUM(INDIRECT(\"A:A\")))",
+      "=SUM(INDIRECT(\"A:A\")*2)"], False),
     ("row-sum", "row", ROW5, ["=SUM(1:1*2)", "=SUMPRODUCT((1:1>2)*1:1)", "=SUM($1:$1*Sheet1!1:1)"], False),
     ("row-virtual", "row", ROW5, ["=COUNTIF(1:1*1,0)", "=COLUMNS(1:1*1)", "=AVERAGE(1:1*1)",
                                   "=SUM(--(1:1=\"\"))"], True),

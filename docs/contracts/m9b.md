@@ -79,6 +79,33 @@ within the 10,000-cell read limit.
 * **Naive clip.** Each book is evaluated again in pristine with every whole-column or whole-row reference cut to the data's used range. That is the bounded path that ignores the virtual blank rows. It must disagree with pristine on every fixed book marked `virtual` and on at least 25% of the generated books. At lock it disagrees on about 30% of generated books.
 * **Grader.** Pristine graded against itself passes, and one changed cell fails.
 
+### Evaluation order: lazy arms, first error, dynamic leaves, keyed draws
+
+A bounded path must read only what pristine reads, in pristine's order. The fixed books
+check this against pristine:
+
+* `dormant-arm-loop` and `dormant-arms-lazy-functions`: a loop through an arm that IF, IFERROR,
+  IFNA, IFS, SWITCH or CHOOSE does not take stays dormant. Under m9.md §7 only executed reads
+  pin `#CIRC!`, so the formula computes.
+* `first-error`: when several leaves are errors, the answer is the error pristine meets first.
+* `dynamic-leaves`: INDIRECT and OFFSET leaves, alone and inside single-valued functions.
+* `cut-height-leaf`: a scalar leaf whose own formula has a column-times-row broadcast exactly the
+  cut's height still computes.
+
+Pristine's RAND is unseeded, so `tests/m9b/keyed.py` grades volatile functions against the
+candidate's own bounded twin instead. The twin is the same formula over `A1:A5`, and every pair
+is one where the blank rows cannot change the value. The check runs on native and WASM in the
+session's keyed-draw mode. It covers:
+
+* RAND, RANDBETWEEN and NOW in taken and dormant arms of IF, IFERROR, CHOOSE, SWITCH and IFS;
+* draws inlined once, in tree order;
+* pre-evaluations that would be abandoned and redone, such as IFERROR or IFNA over an empty cell;
+* INDIRECT and OFFSET leaves, with follow-up edits that must recompute both forms alike (their
+  dependency edges).
+
+Its controls require that a draw shifted by one is detected, and that a follow-up edit reaches
+INDIRECT's precedent.
+
 ## 2. Memory bound (`tests/m9b/memory.py`)
 
 Linear memory is measured on two hosts. WASM memory only grows, so each reading is the instance's high-water mark.
@@ -160,7 +187,7 @@ scripts/verify.sh --m9b-oracle-only   # controls only
 1. the pin check;
 2. both oracle phases;
 3. `tests/m9/build.py`;
-4. the three candidate steps: parity, memory, then the XLOOKUP register entries. Each reports its own failures before the gate exits non-zero.
+4. the four candidate steps: parity, keyed draws, memory, then the XLOOKUP register entries. Each reports its own failures before the gate exits non-zero.
 
 The full `scripts/verify.sh` runs M9b after M9. In CI, the `whole-column` job
 runs on the self-hosted `[self-hosted, linux, ARM64, chiselkit-heavy]` runners

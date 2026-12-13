@@ -33,10 +33,11 @@ if (( oracle_only )); then exit 0; fi
 
 echo '==> Starting M9b candidate steps'
 python3 -B tests/m9/build.py
-parity=0; memory=0; xlookup=0
+parity=0; memory=0; xlookup=0; keyed=0
 python3 -B tests/m9b/parity.py --no-build || parity=$?
+python3 -B tests/m9b/keyed.py || keyed=$?
 python3 -B tests/m9b/memory.py || memory=$?
 python3 -B tests/m9/register_check.py --only xlookup-computed- || xlookup=$?
-echo "M9b candidate exit codes: parity=$parity memory=$memory xlookup_register=$xlookup"
-((parity == 0 && memory == 0 && xlookup == 0))
+echo "M9b candidate exit codes: parity=$parity keyed=$keyed memory=$memory xlookup_register=$xlookup"
+((parity == 0 && keyed == 0 && memory == 0 && xlookup == 0))
 echo 'M9b gate OK'
