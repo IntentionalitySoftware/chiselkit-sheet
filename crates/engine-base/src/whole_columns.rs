@@ -1,5 +1,5 @@
 //! M9b (docs/contracts/m9b.md): whole columns inside operators and
-//! element-wise functions, as in \`SUM(A:A*2)\` or \`SUMPRODUCT((A:A="x")*B:B)\`.
+//! element-wise functions, as in `SUM(A:A*2)` or `SUMPRODUCT((A:A="x")*B:B)`.
 //!
 //! Every row of a column below the sheet's used area is empty, so every row
 //! of an element-wise expression over it is the same there. The expression is
@@ -7,13 +7,13 @@
 //! for all the rows below it: the value is pristine's, element for element,
 //! without the array of 1,048,576 rows. While that evaluation runs, an array
 //! of the cut's height built for the formula's cell counts as a whole column
-//! in the operators' 1E6-element limit (\`full_rows\`), so \`A:A*1:1\` is
+//! in the operators' 1E6-element limit (`full_rows`), so `A:A*1:1` is
 //! refused as it always was.
 //!
 //! The functions that take such an expression as an argument (SUM, COUNT,
-//! AVERAGE, MIN, MAX, SUMPRODUCT) walk the rows with \`Lines::iter\`, the last
-//! one repeated down to the sheet's last row. Anything else evaluates as
-//! before.
+//! AVERAGE, MIN, MAX, SUMPRODUCT, and XLOOKUP for its lookup and return
+//! arrays) walk the rows with `Lines::iter`, the last one repeated down to
+//! the sheet's last row. Anything else evaluates as before.
 
 use std::cell::Cell;
 
@@ -30,9 +30,9 @@ thread_local! {
     static CUT: Cell<Option<(CellReferenceIndex, usize)>> = const { Cell::new(None) };
 }
 
-/// The rows an array of \`rows\` rows built for \`cell\` stands for in the
+/// The rows an array of `rows` rows built for `cell` stands for in the
 /// operators' size limit: a whole column if it has the height of the cut
-/// being evaluated for \`cell\`, its own rows otherwise.
+/// being evaluated for `cell`, its own rows otherwise.
 pub(crate) fn full_rows(rows: usize, cell: CellReferenceIndex) -> usize {
     match CUT.with(Cell::get) {
         Some((at, cut)) if at == cell && rows == cut => LAST_ROW as usize,
@@ -130,7 +130,7 @@ fn single_valued(kind: &Function) -> bool {
     )
 }
 
-/// The area a range node refers to from \`cell\`, as the evaluation finds it:
+/// The area a range node refers to from `cell`, as the evaluation finds it:
 /// (sheet, row1, column1, row2, column2).
 fn area(node: &Node, cell: CellReferenceIndex) -> Option<(u32, i32, i32, i32, i32)> {
     let Node::RangeKind {
@@ -160,7 +160,7 @@ fn is_whole_column((_, r1, c1, r2, c2): (u32, i32, i32, i32, i32)) -> bool {
     r1 == 1 && r2 == LAST_ROW && !(c1 == 1 && c2 == LAST_COLUMN)
 }
 
-/// Whether \`node\` is an element-wise expression this module evaluates over
+/// Whether `node` is an element-wise expression this module evaluates over
 /// a cut, recording what it reads.
 fn scan(node: &Node, cell: CellReferenceIndex, scan_: &mut Scan) -> bool {
     use Node::*;
@@ -207,8 +207,8 @@ fn scan(node: &Node, cell: CellReferenceIndex, scan_: &mut Scan) -> bool {
 
 impl Model<'_> {
     /// An argument that is an element-wise expression over whole columns,
-    /// evaluated over the sheet's used rows and one more; \`None\` for any
-    /// other argument, which the caller evaluates as before. \`bare\` takes a
+    /// evaluated over the sheet's used rows and one more; `None` for any
+    /// other argument, which the caller evaluates as before. `bare` takes a
     /// whole column on its own too (SUMPRODUCT reads it as an array).
     #[inline(never)]
     pub(crate) fn whole_columns(
@@ -266,7 +266,7 @@ impl Model<'_> {
         })
     }
 
-    /// \`node\` with every whole column cut to its first \`cut\` rows, and every
+    /// `node` with every whole column cut to its first `cut` rows, and every
     /// single-valued function replaced by its value, computed now.
     fn cut_node(&mut self, node: &Node, cell: CellReferenceIndex, cut: usize) -> Option<Node> {
         use Node::*;
