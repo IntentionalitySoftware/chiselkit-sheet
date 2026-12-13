@@ -9,7 +9,7 @@
 
 use engine_core::RowDelta;
 use engine_facade::{Facade as Runtime, FacadeError};
-use engine_facade_mcp::{CallHost, Endpoint, HostConfig, HostInputs};
+use engine_facade_mcp::{CallHost, Endpoint, HostConfig, HostInputs, ResultTooLarge};
 use wasm_bindgen::prelude::*;
 
 fn refuse(error: FacadeError) -> JsValue {
@@ -81,6 +81,10 @@ impl CallHost for EditHost<'_> {
 
     fn applied(&self, id: u64, result: &str) {
         self.io.applied(id as f64, result);
+    }
+
+    fn too_large(&self, refusal: ResultTooLarge) -> JsValue {
+        JsValue::from_str(&refusal.to_json())
     }
 
     fn edit_inputs(&self) -> Result<(i64, u64), JsValue> {
@@ -175,8 +179,9 @@ impl Facade {
             if mode != 2 && runtime.state_digest() != recorded && !host.migrate.engine {
                 return Err(refuse(FacadeError {
                     code: "EngineMismatch",
-                    message: "this engine cannot reproduce the recorded value digest of the workbook"
-                        .into(),
+                    message:
+                        "this engine cannot reproduce the recorded value digest of the workbook"
+                            .into(),
                 }));
             }
         }
