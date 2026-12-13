@@ -160,7 +160,7 @@ def sweep(registry, work):
             break
         fatal = tagged(stdout, "M9-FATAL")
         fatal = fatal[0] if fatal else unreported(code, stderr, progress)
-        cleared = gap(fatal, "sweep") or large(fatal)
+        cleared = large(fatal) or gap(fatal, "sweep")
         if not cleared:
             failures.append(fatal)
         if fatal.get("case") is None:
@@ -208,7 +208,7 @@ def dims(work):
             break
         fatal = tagged(stdout, "M9-FATAL")
         fatal = fatal[0] if fatal else unreported(code, stderr, progress)
-        if not (gap(fatal, "dims") or large(fatal)):
+        if not (large(fatal) or gap(fatal, "dims")):
             failures.append(fatal)
         if fatal.get("case") is None:
             print(f"M9 fuzz dims: unattributed death {fatal}")
@@ -255,7 +255,7 @@ def random(seed, cases, seconds, jobs, work):
                 fail = [unreported(code, stderr, progress)]
             total += (fail[0].get("case") or 0) + 1
         failures += fail
-    failures = [f for f in failures if not gap(f, "random") and not large(f)]
+    failures = [f for f in failures if not large(f) and not gap(f, "random")]
     for f in failures:
         print(f"  FAIL random {f['fn']}: {f['formula']} -> {f['kind']} {f['detail']}")
     print(f"M9 fuzz random: {total} cases in {jobs} job(s), {len(failures)} failure(s), {time.time() - t:.1f}s")
