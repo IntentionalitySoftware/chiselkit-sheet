@@ -288,11 +288,22 @@ SHEET_ROWS = 1_048_576
 # Noggin 2026-12-13: an inverse distribution's shape or degrees-of-freedom parameter of 1E6 or
 # more is not a realistic model input either, 1,048,576 included (BETAINV(0.5,0.5,1E9) hangs
 # pristine and the fork). The probability, location, scale and bounds arguments are not shape.
+# Noggin 2026-12-13: a probability argument to an inverse distribution strictly between 0 and
+# 1E-15, or between 1-1E-15 and 1, is not a realistic input either (BETAINV(1E-100,1E3,1E-3)
+# hangs pristine and the fork; T.INV(1E-100,2) is inaccurate in both and splits across targets).
+# This class lists hangs, mismatches and non-finite values only: a trap there stays gated, as a
+# crash loses the workbook (the register's T.INV/BETA.INV/F.INV entries at 1E-308 and 1E-300).
+# 0, 1 and out-of-range probabilities stay realistic (a mistyped argument must answer #NUM!).
+PROBABILITY_ARGS = {"T.INV": 0, "T.INV.2T": 0, "TINV": 0, "CHISQ.INV": 0, "CHISQ.INV.RT": 0, "CHIINV": 0,
+                    "F.INV": 0, "F.INV.RT": 0, "FINV": 0, "BETA.INV": 0, "BETAINV": 0, "GAMMA.INV": 0,
+                    "GAMMAINV": 0, "NORM.INV": 0, "NORMINV": 0, "NORM.S.INV": 0, "NORMSINV": 0,
+                    "LOGNORM.INV": 0, "LOGINV": 0, "BINOM.INV": 2, "CRITBINOM": 2}
+TRAP_KINDS = ("trap", "panic", "crash", "alloc", "abort")
 SHAPE_ARGS = {"T.INV": (1,), "T.INV.2T": (1,), "TINV": (1,), "CHISQ.INV": (1,), "CHISQ.INV.RT": (1,),
               "CHIINV": (1,), "F.INV": (1, 2), "F.INV.RT": (1, 2), "FINV": (1, 2), "BETA.INV": (1, 2),
               "BETAINV": (1, 2), "GAMMA.INV": (1,), "GAMMAINV": (1,)}
-CALL = re.compile(r"(?<![A-Za-z_.0-9])(" + "|".join(sorted(map(re.escape, SHAPE_ARGS), key=len, reverse=True))
-                  + r")\(", re.I)
+CALL = re.compile(r"(?<![A-Za-z_.0-9])(" + "|".join(sorted(map(re.escape, {**SHAPE_ARGS, **PROBABILITY_ARGS}),
+                                                         key=len, reverse=True)) + r")\(", re.I)
 
 
 def call_args(formula, open_paren):
@@ -317,22 +328,30 @@ def call_args(formula, open_paren):
     return args
 
 
-def absurd_shape(formula):
+def literal_arg(args, k):
+    text = args[k].strip().lstrip("+") if k < len(args) else ""
+    return float(text) if LITERAL.fullmatch(text) else None
+
+
+def absurd_shape(formula, probability):
     for m in CALL.finditer(formula):
-        args = call_args(formula, m.end() - 1)
-        for k in SHAPE_ARGS[m[1].upper()]:
-            text = args[k].strip().lstrip("+") if k < len(args) else ""
-            if LITERAL.fullmatch(text) and float(text) >= 1e6:
+        name, args = m[1].upper(), call_args(formula, m.end() - 1)
+        if any((x := literal_arg(args, k)) is not None and x >= 1e6 for k in SHAPE_ARGS.get(name, ())):
+            return True
+        if probability and name in PROBABILITY_ARGS:
+            p = literal_arg(args, PROBABILITY_ARGS[name])
+            if p is not None and (0 < p < 1e-15 or 1 - 1e-15 < p < 1):
                 return True
     return False
 
 
-def absurd(formula):
+def absurd(formula, kind=None):
+    """Whether a failure of `kind` on `formula` needs absurd arguments (listed as a gap)."""
     for text in LITERAL.findall(formula):
         x = float(text)
         if x >= 1e15 or (x >= 1e6 and x != SHEET_ROWS):
             return True
-    return absurd_shape(formula)
+    return absurd_shape(formula, probability=not any(k in (kind or "") for k in TRAP_KINDS))
 
 
 def grade(results, session, jobs):
@@ -370,8 +389,8 @@ def grade(results, session, jobs):
             failures.append({**row, "kind": "mismatch-vs-pristine",
                              "detail": f"candidate native {json.dumps(got['native'])} wasm {json.dumps(got['wasm'])}; "
                                        f"pristine native {json.dumps(p['native'])} wasm {json.dumps(p['wasm'])}"})
-    gated = [f for f in failures if not absurd(f["formula"])]
-    listed += [{**f, "tag": "gap"} for f in failures if absurd(f["formula"])]
+    gated = [f for f in failures if not absurd(f["formula"], f["kind"])]
+    listed += [{**f, "tag": "gap"} for f in failures if absurd(f["formula"], f["kind"])]
     return gated, listed
 
 
@@ -578,11 +597,21 @@ def controls(jobs):
                           ("=WRAPCOLS(SEQUENCE(8),524288)", False), ("=SUM(DA1:DA9)", False),
                           ("=BETAINV(0.5,0.5,1E9)", True), ("=SKEW.P(BETAINV(0.5,0.5,1048576))", True),
                           ("=T.INV(0.5,1048576)", True), ("=F.INV(0.5,2,+1048576)", True),
-                          ("=T.INV(0.5,999999)", False), ("=T.INV(1E-308,2)", False),
+                          ("=T.INV(0.5,999999)", False), ("=T.INV(1E-308,2)", True),
                           ("=NORM.INV(0.5,1048576,1)", False), ("=BETA.INV(0.5,2,3,0,1048576)", False),
-                          ("=T.INV(1048576,2)", False), ("=T.INV(0.5,SEQUENCE(1048576))", False)):
+                          ("=T.INV(1048576,2)", False), ("=T.INV(0.5,SEQUENCE(1048576))", False),
+                          ("=T.INV(1E-100,1E3)", True), ("=BETAINV(0.9999999999999999,1E3,1E-3)", True),
+                          ("=NORM.S.INV(1E-16)", True), ("=BINOM.INV(10,0.5,1E-20)", True),
+                          ("=T.INV(0.001,1E3)", False), ("=T.INV(1E-15,2)", False), ("=T.INV(0,2)", False),
+                          ("=T.INV(1,2)", False), ("=T.INV(-1E-100,2)", False), ("=BINOM.INV(1E-20,0.5,0.5)", False)):
         if absurd(formula) != want:
             problems.append(f"absurd({formula}) is {not want}")
+    for formula, kind, want in (("=T.INV(1E-308,2)", "native-trap", False), ("=T.INV(1E-308,2)", "panic", False),
+                                ("=T.INV(1E-100,1E3)", "hang", True), ("=T.INV(1E-100,2)", "mismatch", True),
+                                ("=BETAINV(1E-9,1E3,1E-3)", "native-hang", False),
+                                ("=BETAINV(0.5,0.5,1E9)", "wasm-trap", True)):
+        if absurd(formula, kind) != want:
+            problems.append(f"absurd({formula}, {kind}) is {not want}")
     for problem in problems:
         print(f"control wasm-leg FAILED: {problem}", flush=True)
     print(f"M9 fuzz WASM-leg controls {'OK' if not problems else 'FAILED'} ({time.monotonic() - t0:.1f}s)", flush=True)

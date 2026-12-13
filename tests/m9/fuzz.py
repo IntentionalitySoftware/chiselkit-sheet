@@ -101,8 +101,9 @@ def gap(failure, label):
     """David 2026-12-13 (CREW.md), extended to the native phases by Noggin 2026-12-13: a failure
     whose formula needs absurd arguments (fuzz_wasm.absurd: a number of 1E15 or more, a dimension
     or count of 1E6 or more other than 1,048,576, an inverse distribution's shape or degrees of
-    freedom of 1E6 or more) is listed as a known gap, not gated. Realistic arguments stay gated."""
-    if not fuzz_wasm.absurd(failure.get("formula") or ""):
+    freedom of 1E6 or more, or, except for a trap, its probability within 1E-15 of 0 or 1) is
+    listed as a known gap, not gated. Realistic arguments stay gated."""
+    if not fuzz_wasm.absurd(failure.get("formula") or "", failure.get("kind")):
         return False
     print(f"  LISTED {label} gap {failure.get('fn')}: {failure['formula'][:160]} -> {failure.get('kind')} "
           f"{str(failure.get('detail', ''))[:200]}", flush=True)
@@ -113,9 +114,13 @@ def gap_controls():
     """A hang on an absurd formula is listed while the same hang on a realistic one is gated."""
     hang = lambda formula: {"fn": "C", "formula": formula, "kind": "hang", "detail": "control"}
     cases = (("=BETAINV(0.5,0.5,1E9)", True), ("=TINV(0.5,9007199254740992)", True),
-             ("=T.INV(0.5,1048576)", True), ("=SEQUENCE(1000,1001)", False), ("=T.INV(1E-308,2)", False),
+             ("=T.INV(0.5,1048576)", True), ("=T.INV(1E-100,1E3)", True), ("=BETA.INV(1E-100,1E3,1E-3)", True),
+             ("=SEQUENCE(1000,1001)", False), ("=T.INV(0.001,1E3)", False),
              ("=SEQUENCE(1048576,4096)", False), ("?", False))
     problems = [f"{formula}: listed={not want}" for formula, want in cases if gap(hang(formula), "control") != want]
+    for kind in ("panic", "crash (exit 134)"):
+        if gap({"fn": "T.INV", "formula": "=T.INV(1E-308,2)", "kind": kind, "detail": "control"}, "control"):
+            problems.append(f"=T.INV(1E-308,2): a {kind} at an absurd probability is listed")
     for problem in problems:
         print(f"control native gap FAILED: {problem}", flush=True)
     print(f"M9 fuzz native gap controls {'OK' if not problems else 'FAILED'}", flush=True)
