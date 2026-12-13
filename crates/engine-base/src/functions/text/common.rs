@@ -1,7 +1,9 @@
 use crate::{
-    arithmetic::{array_of_errors, bcast_idx},
+    arithmetic::{array_of_errors, bcast_idx, broadcast_refusal},
     calc_result::CalcResult,
-    cast::{array_node_to_string, calc_result_to_array_node, StringOrArray},
+    cast::{
+        array_node_to_string, calc_result_to_array_node, capped_node, capped_text, StringOrArray,
+    },
     expressions::{
         parser::{ArrayNode, Node},
         token::Error,
@@ -249,10 +251,15 @@ pub(super) fn broadcast_text(
 ) -> CalcResult {
     let mut rows = 1;
     let mut cols = 1;
+    let mut largest = 1;
     for operand in operands {
         let (r, c) = operand.dims();
         rows = rows.max(r);
         cols = cols.max(c);
+        largest = largest.max(r as u64 * c as u64);
+    }
+    if let Some(error) = broadcast_refusal(rows as u64 * cols as u64, largest, cell) {
+        return error;
     }
 
     // All scalars: return a single value.
@@ -264,7 +271,7 @@ pub(super) fn broadcast_text(
             }
         }
         return match compute(0, 0) {
-            Ok(ArrayNode::String(s)) => CalcResult::String(s),
+            Ok(ArrayNode::String(s)) => capped_text(s, cell),
             Ok(ArrayNode::Number(n)) => CalcResult::Number(n),
             Ok(ArrayNode::Boolean(b)) => CalcResult::Boolean(b),
             Ok(ArrayNode::Empty) => CalcResult::String(String::new()),
@@ -276,7 +283,7 @@ pub(super) fn broadcast_text(
     for i in 0..rows {
         let mut data_row = Vec::with_capacity(cols);
         for j in 0..cols {
-            data_row.push(compute(i, j).unwrap_or_else(ArrayNode::Error));
+            data_row.push(capped_node(compute(i, j).unwrap_or_else(ArrayNode::Error)));
         }
         result.push(data_row);
     }
@@ -414,7 +421,7 @@ impl<'a> Model<'a> {
                 }
             };
         }
-        CalcResult::String(result)
+        capped_text(result, cell)
     }
     pub(crate) fn fn_text(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         use crate::expressions::parser::ArrayNode;
@@ -454,7 +461,7 @@ impl<'a> Model<'a> {
                                 if d.error.is_some() {
                                     ArrayNode::Error(Error::VALUE)
                                 } else {
-                                    ArrayNode::String(d.text)
+                                    capped_node(ArrayNode::String(d.text))
                                 }
                             }
                             ArrayNode::Empty => {
@@ -462,7 +469,7 @@ impl<'a> Model<'a> {
                                 if d.error.is_some() {
                                     ArrayNode::Error(Error::VALUE)
                                 } else {
-                                    ArrayNode::String(d.text)
+                                    capped_node(ArrayNode::String(d.text))
                                 }
                             }
                             ArrayNode::Boolean(b) => ArrayNode::Boolean(b),
@@ -510,7 +517,7 @@ impl<'a> Model<'a> {
                         message: "Invalid format code".to_string(),
                     };
                 }
-                CalcResult::String(d.text)
+                capped_text(d.text, cell)
             }
         }
     }
@@ -656,7 +663,7 @@ impl<'a> Model<'a> {
         }
         match self.get_string_or_array(&args[0], cell) {
             Ok(StringOrArray::String(s)) => match f(&s) {
-                Ok(s) => CalcResult::String(s),
+                Ok(s) => capped_text(s, cell),
                 Err(error) => CalcResult::new_error(error, cell, String::new()),
             },
             Ok(StringOrArray::Array(arr)) => CalcResult::Array(
@@ -664,7 +671,7 @@ impl<'a> Model<'a> {
                     .map(|row| {
                         row.iter()
                             .map(|n| match array_node_to_string(n).and_then(|s| f(&s)) {
-                                Ok(s) => ArrayNode::String(s),
+                                Ok(s) => capped_node(ArrayNode::String(s)),
                                 Err(e) => ArrayNode::Error(e),
                             })
                             .collect()
@@ -1170,7 +1177,7 @@ impl<'a> Model<'a> {
             values.retain(|v| !v.is_empty());
         }
         let result = values.join(&delimiter);
-        CalcResult::String(result)
+        capped_text(result, cell)
     }
 
     // SUBSTITUTE(text, old_text, new_text, [instance_num])
@@ -1228,7 +1235,7 @@ impl<'a> Model<'a> {
             };
             text_array.push(text)
         }
-        CalcResult::String(text_array.join(""))
+        capped_text(text_array.join(""), cell)
     }
 
     // EXACT(text1, text2)
@@ -1319,6 +1326,6 @@ impl<'a> Model<'a> {
                 _ => "".to_string(),
             },
         };
-        CalcResult::String(text)
+        capped_text(text, cell)
     }
 }

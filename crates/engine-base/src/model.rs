@@ -1459,6 +1459,14 @@ impl<'a> Model<'a> {
                 }
                 FormulaValue::Number(self.final_sum_value(cell_reference, formula, *value))
             }
+            CalcResult::String(value) if crate::cast::text_too_long(value) => {
+                // M9: whatever made it, no cell holds more than Excel's 32,767 characters
+                return self.set_cells_with_result(
+                    cell_reference,
+                    cell,
+                    &crate::cast::capped_text(value.clone(), cell_reference),
+                );
+            }
             CalcResult::String(value) => FormulaValue::Text(value.clone()),
             CalcResult::Boolean(value) => FormulaValue::Boolean(*value),
             CalcResult::Error {
