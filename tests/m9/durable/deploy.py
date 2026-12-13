@@ -40,7 +40,12 @@ def main():
             failures.check(f"text binding {name} <= {TEXT_BINDING_LIMIT} bytes",
                            (directory / name).stat().st_size <= TEXT_BINDING_LIMIT)
         state = directory / "state"
-        expected = {slug: sorted(t["name"] for t in case["spec"]["tools"]) for slug, case in cases.items()}
+        # M6: the facade lists exactly the declared tools and `trace_cell`.
+        expected = {slug: sorted([*(t["name"] for t in case["spec"]["tools"]), "trace_cell"])
+                    for slug, case in cases.items()}
+        for slug, names in expected.items():
+            assert sorted([*names, "unexpected_tool"]) != names and [n for n in names if n != "trace_cell"] != names, \
+                f"{slug}: the tools/list control must refuse an extra or a missing tool"
         answers = {}
         try:
             with server(directory, state, config="deploy.capnp") as url:
