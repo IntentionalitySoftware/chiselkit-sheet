@@ -183,13 +183,13 @@ pub fn sweep(
     let mut case = 0u64;
     for name in names {
         for tuple in &tuples {
-            for (open, close) in gen::SWEEP_WRAPPERS {
+            for wrapper in gen::SWEEP_WRAPPERS {
                 let this = case;
                 case += 1;
                 if this < start || skip.contains(name) {
                     continue;
                 }
-                let formula = format!("={open}{name}({}){close}", tuple.join(","));
+                let formula = gen::sweep_formula(name, tuple, *wrapper);
                 let verdict = run_case(engine, "sweep", this, name, &formula);
                 result.exercised.insert(name.clone());
                 result.stats.add(&verdict);
@@ -211,6 +211,39 @@ pub fn sweep(
         }
     }
     result
+}
+
+/// The dimension cases (gen::dimension_cases) from case `start`, in their fixed
+/// order. Failures are collected, not fatal, as in the sweep.
+pub fn dimensions(engine: &mut dyn Engine, start: u64, print: bool) -> (Stats, Vec<Failure>) {
+    let cases = gen::dimension_cases();
+    if print {
+        println!(
+            "M9-DIMS-PLAN {}",
+            json!({"total_cases":cases.len(),"start":start})
+        );
+    }
+    let mut stats = Stats::default();
+    let mut failures = Vec::new();
+    for (case, (name, formula)) in cases.into_iter().enumerate().skip(start as usize) {
+        let verdict = run_case(engine, "dims", case as u64, name, &formula);
+        stats.add(&verdict);
+        if let Verdict::Fail { kind, detail } = verdict {
+            let failure = Failure {
+                phase: "dims",
+                case: case as u64,
+                function: name.to_string(),
+                formula,
+                kind,
+                detail,
+            };
+            if print {
+                println!("M9-FAIL {}", failure.json());
+            }
+            failures.push(failure);
+        }
+    }
+    (stats, failures)
 }
 
 pub struct RandomResult {

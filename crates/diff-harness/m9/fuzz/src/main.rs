@@ -2,13 +2,17 @@
 //!
 //! m9-fuzz controls                 oracle-side controls on mock engines
 //! m9-fuzz candidate [options]      the production session API of the current fork
-//!   --phase sweep|random|all  (default all)
-//!   --start K --skip F,G      resume the sweep after a fatal case (driver use)
+//!   --phase sweep|dims|random|all  (default all)
+//!   --start K --skip F,G      resume the sweep (or dims) after a fatal case (driver use)
 //!   --cases N --seconds T     random budget (default M9_FUZZ_CASES or 20000)
 //!   --seed S                  default M9_SEED or 9009
 //!   --keep-going 1            random phase reports every failure unshrunk (diagnostics)
 //! m9-fuzz eval FORMULA...         check single formulas (diagnostics)
 //! m9-fuzz registry                 print the registry names (JSON)
+//! m9-fuzz session                  print the session shape (context cells, reads) as JSON
+//! m9-fuzz cases --phase sweep|dims|random [--seed S] [--cases N]
+//!                                  print the generated cases as JSON lines
+//!                                  {"phase","case","fn","formula"} (the WASM leg)
 //! Env: M9_FUZZ_BOUND_MS (default 2000), M9_FUZZ_AS_BYTES (default 4 GiB),
 //! M9_FUZZ_PROGRESS (file holding the running case, for drivers).
 //! Exit: 0 pass, 1 failures, 3 hang, 4 allocation abort.
@@ -63,6 +67,11 @@ fn main() {
         "controls" => controls::run(),
         "control-child" => controls::child(args.get(1).map(String::as_str).unwrap_or("")),
         "candidate" => candidate(&args[1..]),
+        "cases" => cases(&args[1..]),
+        "session" => {
+            println!("{}", engine::session_json());
+            0
+        }
         "eval" => {
             guard::start_watchdog(bound());
             let mut engine = engine::Production::default();
@@ -77,14 +86,14 @@ fn main() {
             code
         }
         _ => {
-            eprintln!("usage: m9-fuzz controls | candidate [--phase sweep|random|all] [--start K] [--skip F,G] [--cases N] [--seconds T] [--seed S] | registry");
+            eprintln!("usage: m9-fuzz controls | cases --phase sweep|dims|random [--seed S] [--cases N] | candidate [--phase sweep|dims|random|all] [--start K] [--skip F,G] [--cases N] [--seconds T] [--seed S] | registry");
             2
         }
     };
     std::process::exit(code);
 }
 
-fn candidate(args: &[String]) -> i32 {
+fn options<'a>(args: &'a [String], allowed: &[&str]) -> BTreeMap<&'a str, &'a str> {
     let mut options: BTreeMap<&str, &str> = BTreeMap::new();
     let mut it = args.iter();
     while let Some(key) = it.next() {
@@ -92,21 +101,94 @@ fn candidate(args: &[String]) -> i32 {
             .strip_prefix("--")
             .unwrap_or_else(|| panic!("bad argument {key}"));
         let value = it.next().unwrap_or_else(|| panic!("--{key} needs a value"));
-        assert!(
-            [
-                "phase",
-                "start",
-                "skip",
-                "cases",
-                "seconds",
-                "seed",
-                "keep-going"
-            ]
-            .contains(&key),
-            "unknown option --{key}"
-        );
+        assert!(allowed.contains(&key), "unknown option --{key}");
         options.insert(key, value);
     }
+    options
+}
+
+/// Print the generated cases, one JSON line each, for drivers that evaluate them
+/// on another target: the sweep in its case order, the dimension cases, or `cases`
+/// random formulas drawn from the proptest strategy with `seed`.
+fn cases(args: &[String]) -> i32 {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
+    use std::io::Write;
+    let options = options(args, &["phase", "seed", "cases"]);
+    let names = registry();
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let mut emit = |phase: &str, case: u64, function: &str, formula: &str| {
+        let line = serde_json::json!({"phase":phase,"case":case,"fn":function,"formula":formula});
+        writeln!(out, "{line}").unwrap();
+    };
+    match options.get("phase").copied().unwrap_or("") {
+        "sweep" => {
+            let mut case = 0;
+            for name in &names {
+                for tuple in gen::sweep_tuples() {
+                    for wrapper in gen::SWEEP_WRAPPERS {
+                        emit(
+                            "sweep",
+                            case,
+                            name,
+                            &gen::sweep_formula(name, &tuple, *wrapper),
+                        );
+                        case += 1;
+                    }
+                }
+            }
+        }
+        "dims" => {
+            for (case, (name, formula)) in gen::dimension_cases().into_iter().enumerate() {
+                emit("dims", case as u64, name, &formula);
+            }
+        }
+        "random" => {
+            let seed: u64 = options
+                .get("seed")
+                .map_or(env_u64("M9_SEED", 9009), |s| s.parse().unwrap());
+            let count: u64 = options.get("cases").map_or(1000, |s| s.parse().unwrap());
+            let strategy = gen::formula(names.len());
+            let mut runner = TestRunner::new(Config {
+                rng_seed: RngSeed::Fixed(seed),
+                failure_persistence: None,
+                ..Config::default()
+            });
+            for case in 0..count {
+                let expr = strategy.new_tree(&mut runner).unwrap().current();
+                assert!(gen::depth(&expr) <= 3);
+                let function = match &expr {
+                    gen::Expr::Call(i, _) => names[*i].as_str(),
+                    _ => "",
+                };
+                let formula = format!(
+                    "={}",
+                    gen::Shown {
+                        expr: &expr,
+                        names: &names
+                    }
+                );
+                emit("random", case, function, &formula);
+            }
+        }
+        other => panic!("cases --phase sweep|dims|random, not {other:?}"),
+    }
+    0
+}
+
+fn candidate(args: &[String]) -> i32 {
+    let options = options(
+        args,
+        &[
+            "phase",
+            "start",
+            "skip",
+            "cases",
+            "seconds",
+            "seed",
+            "keep-going",
+        ],
+    );
     let get = |key: &str, default: u64| {
         options
             .get(key)
@@ -173,6 +255,22 @@ fn candidate(args: &[String]) -> i32 {
             );
         }
         failed |= !result.failures.is_empty();
+    }
+    if phase == "dims" || phase == "all" {
+        let began = Instant::now();
+        let (stats, failures) = check::dimensions(&mut engine, get("start", 0), true);
+        let summary = serde_json::json!({
+            "cases": stats.cases, "evaluated": stats.evaluated, "refused": stats.refused,
+            "failures": failures.len(), "seconds": began.elapsed().as_secs_f64(),
+        });
+        println!("M9-DIMS {summary}");
+        for f in &failures {
+            println!(
+                "dims failure {}: {} -> {} {}",
+                f.function, f.formula, f.kind, f.detail
+            );
+        }
+        failed |= !failures.is_empty();
     }
     if phase == "random" || phase == "all" {
         let seed = get("seed", env_u64("M9_SEED", 9009));

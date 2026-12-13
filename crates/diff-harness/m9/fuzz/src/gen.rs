@@ -115,6 +115,78 @@ pub fn sweep_tuples() -> Vec<Vec<&'static str>> {
 /// or infinity hidden in a number surfaces as text.
 pub const SWEEP_WRAPPERS: &[(&str, &str)] = &[("", ""), ("", "&\"\"")];
 
+/// One sweep case: a registry function applied to a tuple inside a wrapper.
+pub fn sweep_formula(name: &str, tuple: &[&str], (open, close): (&str, &str)) -> String {
+    format!("={open}{name}({}){close}", tuple.join(","))
+}
+
+/// Result dimensions (rows, columns) whose usize products straddle 2^16,
+/// 2^32 and 2^34 (a product that wraps on wasm32 but not on 64-bit hosts),
+/// the sheet limits (1048576 x 16384) and the 1,000,000-element array limit.
+pub const DIMENSIONS: &[(&str, &str)] = &[
+    ("1048576", "4096"),
+    ("4096", "1048576"),
+    ("524288", "8192"),
+    ("262144", "16384"),
+    ("1048576", "8192"),
+    ("1048576", "12288"),
+    ("1048576", "16384"),
+    ("1000000", "4295"),
+    ("1048576", "4097"),
+    ("65536", "65536"),
+    ("65536", "16384"),
+    ("65537", "65537"),
+    ("16384", "16384"),
+    ("4294967296", "1"),
+    ("1", "4294967296"),
+    ("4294967297", "4294967297"),
+    ("1000", "1000"),
+    ("1000", "1001"),
+    ("1048576", "1"),
+    ("1", "16384"),
+];
+
+/// Array constructors and array consumers sized by {r} rows and {c} columns.
+pub const CONSTRUCTORS: &[(&str, &str)] = &[
+    ("SEQUENCE", "SEQUENCE({r},{c})"),
+    ("SEQUENCE", "SEQUENCE({r},{c},1,0)"),
+    ("RANDARRAY", "RANDARRAY({r},{c})"),
+    ("RANDARRAY", "RANDARRAY({r},{c},1,9,TRUE)"),
+    ("MAKEARRAY", "MAKEARRAY({r},{c},LAMBDA(i,j,i*j))"),
+    ("EXPAND", "EXPAND(1,{r},{c})"),
+    ("EXPAND", "EXPAND({1,2;3,4},{r},{c},0)"),
+    ("WRAPROWS", "WRAPROWS(SEQUENCE(1,8),{r})"),
+    ("WRAPROWS", "WRAPROWS(SEQUENCE(1,8),{c},0)"),
+    ("WRAPCOLS", "WRAPCOLS(SEQUENCE(8),{r})"),
+    ("WRAPCOLS", "WRAPCOLS(SEQUENCE(8),{c},0)"),
+    ("CHOOSEROWS", "CHOOSEROWS(SEQUENCE(3,2),{r},-{r})"),
+    ("CHOOSECOLS", "CHOOSECOLS(SEQUENCE(2,3),{c},-{c})"),
+    ("TAKE", "TAKE(SEQUENCE(3,3),{r},{c})"),
+    ("DROP", "DROP(SEQUENCE(3,3),{r},-{c})"),
+    ("INDEX", "INDEX(SEQUENCE(3,3),{r},{c})"),
+    ("MUNIT", "MUNIT({r})"),
+    ("MUNIT", "MUNIT({c})"),
+    ("ROWS", "ROWS(SEQUENCE({r},{c}))"),
+    ("SUM", "SUM(EXPAND(0,{r},{c},1))"),
+    ("TOCOL", "TOCOL(SEQUENCE({r},{c}))"),
+];
+
+/// The dimension cases: every constructor at every dimension pair, in a fixed
+/// order, each distinct formula once.
+pub fn dimension_cases() -> Vec<(&'static str, String)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut cases = Vec::new();
+    for (name, template) in CONSTRUCTORS {
+        for (rows, cols) in DIMENSIONS {
+            let formula = format!("={}", template.replace("{r}", rows).replace("{c}", cols));
+            if seen.insert(formula.clone()) {
+                cases.push((*name, formula));
+            }
+        }
+    }
+    cases
+}
+
 #[derive(Clone, Debug)]
 pub enum Expr {
     Atom(&'static str),

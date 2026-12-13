@@ -15,9 +15,14 @@ pub const CONTEXT: [(&str, &str); 6] = [
 /// Formula cell, then two reads: the A:CV block trimmed at its last row and row 1
 /// trimmed at its last column. A spill too large for one read falls back to its
 /// first 10,000 cells in that direction.
-const READS: [(&str, &str); 2] = [("A:CV", "A1:CV100"), ("1:1", "A1:NTP1")];
-const LIMIT: u32 = 10_000;
-const CASES_PER_BOOK: u32 = 256;
+pub const READS: [(&str, &str); 2] = [("A:CV", "A1:CV100"), ("1:1", "A1:NTP1")];
+pub const LIMIT: u32 = 10_000;
+pub const CASES_PER_BOOK: u32 = 256;
+
+/// The session shape above, for drivers that replay the cases on another host.
+pub fn session_json() -> Value {
+    json!({"context": CONTEXT, "reads": READS, "limit": LIMIT, "cases_per_book": CASES_PER_BOOK})
+}
 
 pub trait Engine {
     /// Evaluate the formula in A1 and return every session response: the apply
