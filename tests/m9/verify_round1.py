@@ -16,6 +16,7 @@ process, as register_check.py runs an entry (4 GiB, 10 s, the §1 per-call bound
 import argparse
 import os
 import random
+import re
 import struct
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -23,6 +24,9 @@ from concurrent.futures import ThreadPoolExecutor
 import register_check as rc
 
 CAP = 1_000_000
+# The sheet's dimensions: SEQUENCE past them is #VALUE! in pristine and the candidate alike
+# (check_array_size), so a broadcast operand never exceeds them.
+SHEET_ROWS, SHEET_COLS = 1_048_576, 16_384
 EXCEL_STACK = 1024
 
 
@@ -109,6 +113,9 @@ FIXED = [
     # Broadcasts at the cap compute exactly; whole-column operands over sparse columns are
     # bounded by the stored cells and still compute, as in pristine and Excel.
     ("broadcast-at-cap", *broadcast_expected(1000, 1000, "*")[:1], {}, broadcast_expected(1000, 1000, "*")[1]),
+    # A real overrun at the sheet's last column: 62 x 16,384 = 1,015,808 elements.
+    ("broadcast-sheet-edge-overrun", *broadcast_expected(62, SHEET_COLS, ">")[:1], {},
+     broadcast_expected(62, SHEET_COLS, ">")[1]),
     ("whole-column-product", "=SUMPRODUCT((B:B>0)*(C:C))", {"B1": "2", "C1": "3"}, [num(3)]),
     ("whole-columns-times-one", "=SUM((B:K)*1)", {"B1": "2", "C1": "3"}, [num(5)]),
     ("whole-column-unary", "=SUM(-(B:B))", {"B1": "2"}, [num(-2)]),
@@ -129,11 +136,11 @@ def generated(seed, count):
     for i in range(count):
         op = rng.choice("*+->=")
         if rng.random() < 0.5:
-            rows = rng.randrange(1, 2000)
+            rows = rng.randrange(CAP // SHEET_COLS + 2, 2000)
             cols = max(1, CAP // rows + rng.choice((-2, -1, 0, 1, 2)))
         else:
             rows, cols = rng.randrange(1, 3000), rng.randrange(1, 3000)
-        if rows > CAP or cols > CAP or rows * cols > 50 * CAP:
+        if rows > SHEET_ROWS or cols > SHEET_COLS or rows * cols > 50 * CAP:
             continue
         formula, want = broadcast_expected(rows, cols, op)
         cases.append((f"gen-broadcast-{i}-{rows}x{cols}{op}", formula, {}, want))
@@ -156,6 +163,13 @@ def controls():
         assert broadcast(rows, cols, ">")[1] == sum(i > j for i, j in grid)
         assert broadcast(rows, cols, "=")[1] == sum(i == j for i, j in grid)
     assert broadcast_expected(1000, 1001, "*")[1][0] == CAPPED
+    # Generated operands stay within the sheet, and the generator still draws real overruns of
+    # the cap (graded #ERROR! first) as well as broadcasts within it.
+    dims = [tuple(map(int, re.match(r"gen-broadcast-[0-9]+-([0-9]+)x([0-9]+)", c[0]).groups()))
+            for s in range(200) for c in generated(s, 24) if c[0].startswith("gen-broadcast-")]
+    assert all(r <= SHEET_ROWS and c <= SHEET_COLS for r, c in dims), max(dims, key=lambda d: d[1])
+    assert any(r * c > CAP for r, c in dims) and any(r * c <= CAP for r, c in dims)
+    assert broadcast_expected(62, SHEET_COLS, ">")[1][0] == CAPPED
     assert broadcast_expected(1000, 1000, "*")[1] == [num(500500 * 500500)]
     # A grader that accepted a trap, a mismatch between targets or a value outside the list
     # would be no gate: each must fail.
