@@ -10,8 +10,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from common import (HOST, LIMITS, Failures, Observer, Workerd, build, contract, ctx, databases, journal, largest_value,
-                    new_workbook, stage, tables)
+from common import (HOST, LIMITS, Failures, Observer, Workerd, build, contract, ctx, databases, edit, journal,
+                    largest_value, new_workbook, stage, tables)
 
 ACTORS = [{"kind": "person", "id": "user_dana", "label": "Dana"},
           {"kind": "agent", "id": "agent_model", "label": "Model agent"},
@@ -144,8 +144,7 @@ def main():
         def variant(name, change):
             state = root / name
             shutil.copytree(book.state, state)
-            with sqlite3.connect(database(state)) as handle:
-                change(handle)
+            edit(database(state), change)
             return state
 
         # The snapshot is used: a pre-snapshot row is not replayed.

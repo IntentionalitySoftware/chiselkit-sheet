@@ -135,9 +135,13 @@ def main():
             thread.join(timeout=60)
             bridge, server = start()
             try:
+                # The kill may land before the destroy did anything: then the workbook is intact and the
+                # create is an identical retry of the original (§4). It must never be a new, empty one.
                 again = bridge.call("create", ctx(victim), {})
-                failures.check(f"crash {round_}: create after a crashed destroy is WorkbookExists or Deleted",
-                               again.code in ("WorkbookExists", "Deleted"), again.describe())
+                intact = bridge.call("read", ctx(victim), {"ref": "A1"})
+                failures.check(f"crash {round_}: after a crashed destroy the workbook is intact or Deleted",
+                               again.code == "Deleted" or (intact.ok and intact.value.get("values") == [[["text", f"{marker}-1"]]]),
+                               (again.describe(), intact.describe()))
                 retry = bridge.call("destroy", ctx(victim), {})
                 failures.check(f"crash {round_}: the destroy retry succeeds", retry.ok, retry.describe())
                 every_method(bridge, victim, failures, f"crash {round_}: after the retry")

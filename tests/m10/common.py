@@ -16,7 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -432,8 +432,22 @@ def databases(state):
     return sorted(p for p in (state / UNIQUE).glob("*.sqlite") if p.name != "metadata.sqlite")
 
 
+def readonly(path):
+    """A closed-on-exit read-only connection (an open host connection leaves -wal/-shm behind)."""
+    return closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True))
+
+
+def edit(path, change):
+    """Change a stopped object's SQLite from the host, then checkpoint and close, so the file
+    workerd reopens holds the edit and no host -wal/-shm is left beside it."""
+    with closing(sqlite3.connect(path)) as db:
+        change(db)
+        db.commit()
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
 def tables(path):
-    with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as db:
+    with readonly(path) as db:
         names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
                  if not r[0].startswith(("_cf", "sqlite_"))]
         return {n: db.execute(f'SELECT * FROM "{n}"').fetchall() for n in names}
@@ -446,7 +460,7 @@ def populated(path):
 
 def largest_value(path):
     biggest = (0, None)
-    with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as db:
+    with readonly(path) as db:
         for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
             if name.startswith(("_cf", "sqlite_")):
                 continue
@@ -460,7 +474,7 @@ def largest_value(path):
 
 def journal(path):
     """(seq, delta text) rows of one object's journal, in seq order."""
-    with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as db:
+    with readonly(path) as db:
         return db.execute("SELECT seq, delta FROM journal ORDER BY seq").fetchall()
 
 
