@@ -8,9 +8,9 @@ controls: the checker against mock engines (oracle side, must pass), then the WA
 leg against mock session hosts (tests/m9/fuzz_wasm.py controls).
 candidate: the production session API of the current fork: a deterministic
 sweep of every registry function x hostile argument tuples (resumed after each
-hang, allocation abort or crash, skipping that function; a case past the bound whose result
-has 250,000 to 1,000,000 cells is re-run under the 30 s hang ceiling, and when it answers the
-sweep continues with that function), the dimension cases (array
+hang, allocation abort or crash, skipping that function; a case past the bound is re-run alone
+on a fresh session host, under the same bound or, when its result has 250,000 to 1,000,000
+cells, under the 30 s hang ceiling, and when it answers the sweep continues with that function), the dimension cases (array
 constructors sized across the wasm32 usize wrap, resumed after each fatal case), then random proptest
 formulas seeded from M9_SEED in J parallel jobs. --m9-fuzz multiplies the random
 budget by 20, or runs M9_FUZZ_SECONDS of wall clock when that is set.
@@ -96,8 +96,8 @@ def controls(jobs):
 
 
 def large(fatal):
-    """A case killed past the per-call bound, re-run under the large-result hang ceiling
-    (tests/m9/large_results.py): True when it passes there."""
+    """A case killed past the per-call bound, re-run alone (tests/m9/large_results.py: the same
+    bound, or the large-result hang ceiling): True when it passes there."""
     if fatal.get("kind") != "hang" or fatal.get("case") is None or fatal.get("formula") in (None, "?"):
         return False
     import large_results
@@ -220,7 +220,8 @@ def random(seed, cases, seconds, jobs, work):
             if not fail:
                 fail = [unreported(code, stderr, progress)]
             total += (fail[0].get("case") or 0) + 1
-        failures += [f for f in fail if not large(f)]
+        failures += fail
+    failures = [f for f in failures if not large(f)]
     for f in failures:
         print(f"  FAIL random {f['fn']}: {f['formula']} -> {f['kind']} {f['detail']}")
     print(f"M9 fuzz random: {total} cases in {jobs} job(s), {len(failures)} failure(s), {time.time() - t:.1f}s")

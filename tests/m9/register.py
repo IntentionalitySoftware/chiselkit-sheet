@@ -170,6 +170,19 @@ def validate(doc, allow_tbd=False):
     return entries
 
 
+def abnormal(v):
+    """A recorded or measured pristine outcome in the failure class "fails abnormally"."""
+    return v in OUTCOMES
+
+
+def same_pristine(recorded, measured):
+    """Whether a measured pristine outcome matches the record. A trap and a hang are one class,
+    "fails abnormally": on an absurd input whether pristine runs out of address space before the
+    10 s clock or after it depends on the host's load, so timing cannot separate them. A value
+    still matches only itself, and a value never matches a failure."""
+    return recorded == measured or (abnormal(recorded) and abnormal(measured))
+
+
 def pristine_for(e, target, arch=None):
     """Recorded pristine outcome on 'native' or 'wasm', on this host's architecture by default."""
     v = e.get(f"pristine_{target}", e["pristine"])

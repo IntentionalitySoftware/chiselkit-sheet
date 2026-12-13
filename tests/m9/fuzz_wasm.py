@@ -12,8 +12,9 @@ the native peer (target/release/m8-native). Both use the native gate's session s
 Checks per case: the WASM host neither dies (a trap, an abort, an allocation refused
 by the 4 GiB address-space limit) nor runs past its bound (5 s, the apply and the
 reads), and no response holds a non-finite number or NaN/inf text. The native host
-gets the same checks with its 2 s bound. A case past its bound whose result has 250,000
-to 1,000,000 cells is re-run under the 30 s hang ceiling (tests/m9/large_results.py).
+gets the same checks with its 2 s bound. A case past its bound is re-run alone on a fresh
+host once every worker has finished (tests/m9/large_results.py): under the same bound, or
+under the 30 s hang ceiling when its result has 250,000 to 1,000,000 cells.
 Cross-target: when both answer, WASM's outcome (A1's value, or the refusal code of the
 apply) equals native's bit for bit, except that numbers within 2 ulps are listed as drift
 (David 2026-12-13: 1-ulp drift is accepted). Otherwise a disagreement fails when pristine
@@ -238,10 +239,6 @@ def worker(cases, argv, session, results):
     try:
         for case in cases:
             outcome = {t: run_case(hosts, argv, session, t, case["formula"]) for t in TARGETS}
-            for t in TARGETS:
-                if outcome[t][:2] == ("fail", "hang"):
-                    import large_results
-                    outcome[t] = large_results.regrade(case["formula"], session, t, argv)
             if any(hosts.get(t) is None for t in TARGETS):
                 for t in TARGETS:
                     if hosts.get(t) is not None:
@@ -378,6 +375,11 @@ def evaluate(cases, argv, session, jobs):
     merged = [r for out in results for r in out]
     if len(merged) != len(cases):
         raise RuntimeError(f"WASM leg harness: {len(merged)} of {len(cases)} cases ran")
+    import large_results
+    for case, outcome in merged:
+        for t in TARGETS:
+            if outcome[t][:2] == ("fail", "hang"):
+                outcome[t] = large_results.regrade(case["formula"], session, t, argv)
     return merged
 
 
@@ -467,7 +469,8 @@ def controls(jobs):
     """The WASM leg against mock session hosts on the real case list. A real WASM trap, an
     allocation past the address-space limit, a hang past the bound, a NaN, a native trap and
     a WASM/native mismatch where pristine agrees must each fail on the trigger case only, with
-    every later case still run. A 1-ulp difference is listed as drift; a wasm32 cast split that
+    every later case still run. A native host that hangs or answers past the bound fails on its
+    re-run alone too, and one slowed only on its first run (a loaded runner) passes. A 1-ulp difference is listed as drift; a wasm32 cast split that
     pristine has too (MUNIT(4294967296)) and a libm split (SECH(1)) are listed when each target
     answers its own pristine value, and a WASM value off pristine fails; a hang on an absurd
     formula is listed as a gap while the same hang on a realistic one fails. Then the
@@ -479,6 +482,7 @@ def controls(jobs):
         cases.append({"fn": "SECH", "formula": LIBM, "phase": "control", "case": 0})
     session = session_shape()
     problems = []
+    work = tempfile.mkdtemp()
     for trigger in (TRIGGER, AGREE, SPLIT, LIBM):
         if sum(c["formula"] == trigger for c in cases) != 1:
             problems.append(f"control trigger {trigger} is not one case of the case list")
@@ -500,6 +504,9 @@ def controls(jobs):
         "trap": (clean, mock("trap", TRIGGER), [("wasm-trap", TRIGGER)], []),
         "alloc": (clean, mock("alloc", TRIGGER), [("wasm-trap", TRIGGER)], []),
         "hang": (clean, mock("hang", TRIGGER), [("wasm-hang", TRIGGER)], []),
+        "native-hang": (mock("hang", AGREE), clean, [("native-hang", AGREE)], []),
+        "native-slow": (mock("slow", AGREE, 3500), clean, [("native-hang", AGREE)], []),
+        "native-slow-once": (["node", str(MOCK), "slow-once", AGREE, str(Path(work) / "ran")], clean, [], []),
         "nan": (clean, mock("nan", TRIGGER), [("wasm-non-finite", TRIGGER)], []),
         "native-trap": (mock("trap", TRIGGER), clean, [("native-trap", TRIGGER)], []),
         "mismatch": (clean, mock("value", AGREE, two), [("mismatch", AGREE)], []),
@@ -511,6 +518,7 @@ def controls(jobs):
         "absurd-hang": (clean, mock("hang", SPLIT), [], ["gap"]),
     }
     for name, (native, wasm, want, want_listed) in plans.items() if not problems else ():
+        (Path(work) / "ran").unlink(missing_ok=True)
         results = evaluate(cases, {"native": native, "wasm": wasm}, session, jobs)
         failures, listed = grade(results, session, jobs)
         got = [(f["kind"], f["formula"]) for f in failures]
