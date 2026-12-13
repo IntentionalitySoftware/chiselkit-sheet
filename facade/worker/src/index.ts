@@ -138,6 +138,31 @@ function refusalCode(error: unknown): string | undefined {
   }
 }
 
+/**
+ * The largest result a write may commit, in UTF-8 bytes of its JSON-RPC
+ * response; a larger one is refused with ResultTooLarge (409) before anything
+ * commits. Its receipt is stored in parts of at most PART_BYTES. Building a
+ * response takes about 6.5 times its size in WASM memory, so 10 MiB keeps a
+ * write well within a 128 MB isolate.
+ */
+const MAX_RESULT = 10 * 1024 * 1024;
+
+/** The UTF-8 length of `text`, without encoding it. */
+function utf8Length(text: string): number {
+  let bytes = text.length;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit >= 0x80) bytes += unit < 0x800 || (unit >= 0xd800 && unit < 0xe000) ? 1 : 2;
+  }
+  return bytes;
+}
+
+/** The text whose UTF-8 bytes `chunks` split into `parts`. */
+function joinParts(parts: ArrayBuffer[]): string {
+  const decoder = new TextDecoder();
+  return parts.map((bytes, i) => decoder.decode(bytes, { stream: i + 1 < parts.length })).join("");
+}
+
 /** The UTF-8 bytes of `text` in parts of at most PART_BYTES. */
 function chunks(text: string): ArrayBuffer[] {
   const bytes = new TextEncoder().encode(text);
@@ -235,6 +260,15 @@ export class FacadeObject extends DurableObject<Env> {
     return undefined;
   }
 
+  /** The text of a receipt stored in parts. */
+  private receiptParts(rid: number): string {
+    const parts = this.sql.exec<{ bytes: ArrayBuffer }>(
+      "SELECT bytes FROM receipt_parts WHERE request_id = ? ORDER BY part", rid,
+    ).toArray();
+    if (parts.length === 0) throw new Error("receipt " + rid + " has no parts");
+    return joinParts(parts.map((part) => part.bytes));
+  }
+
   /** The bundle digest of the identity row, if there is one. */
   private recordedBundle(): string | undefined {
     if (!this.hasTable("identity")) return undefined;
@@ -259,8 +293,7 @@ export class FacadeObject extends DurableObject<Env> {
           "SELECT bytes FROM snapshot_parts WHERE tx = ? ORDER BY part", newest.tx,
         ).toArray();
         if (parts.length === newest.parts) {
-          const decoder = new TextDecoder();
-          checkpoint = parts.map((part, i) => decoder.decode(part.bytes, { stream: i + 1 < parts.length })).join("");
+          checkpoint = joinParts(parts.map((part) => part.bytes));
           digest = newest.value_digest;
           at = newest.tx;
         }
@@ -339,7 +372,15 @@ export class FacadeObject extends DurableObject<Env> {
     const parts = tx - this.snapshotTx >= SNAPSHOT_EVERY ? chunks(facade.journal(true)) : undefined;
     this.ctx.storage.transactionSync(() => {
       fresh.forEach((delta, i) => this.sql.exec("INSERT INTO journal(seq, delta) VALUES (?, ?)", this.persisted + i + 1, delta));
-      if (receipt) this.sql.exec("INSERT INTO receipts(request_id, tx, result) VALUES (?, ?, ?)", receipt.rid, tx, receipt.result);
+      if (receipt && utf8Length(receipt.result) <= PART_BYTES) {
+        this.sql.exec("INSERT INTO receipts(request_id, tx, result) VALUES (?, ?, ?)", receipt.rid, tx, receipt.result);
+      } else if (receipt) {
+        // A receipt over one part: an empty result, its bytes in receipt_parts.
+        this.sql.exec("INSERT INTO receipts(request_id, tx, result) VALUES (?, ?, ?)", receipt.rid, tx, "");
+        this.sql.exec("CREATE TABLE IF NOT EXISTS receipt_parts(request_id INTEGER NOT NULL REFERENCES receipts(request_id), part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (request_id, part))");
+        chunks(receipt.result).forEach((bytes, part) =>
+          this.sql.exec("INSERT INTO receipt_parts(request_id, part, bytes) VALUES (?, ?, ?)", receipt!.rid, part, bytes));
+      }
       if (migration) {
         this.sql.exec("CREATE TABLE IF NOT EXISTS migrations(seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, at_tx INTEGER NOT NULL, before_digest TEXT NOT NULL, after_digest TEXT NOT NULL, engine TEXT NOT NULL, bundle TEXT NOT NULL)");
         this.sql.exec("INSERT INTO migrations(kind, at_tx, before_digest, after_digest, engine, bundle) VALUES (?, ?, ?, ?, ?, ?)",
@@ -419,14 +460,23 @@ export class FacadeObject extends DurableObject<Env> {
           const [row] = this.sql.exec<{ tx: number; result: string }>(
             "SELECT tx, result FROM receipts WHERE request_id = ?", rid,
           ).toArray();
-          if (row) {
-            this.trace("Reuse", rid, row.tx);
-            ack = { rid, tx: row.tx };
-          }
-          return row?.result;
+          if (!row) return undefined;
+          this.trace("Reuse", rid, row.tx);
+          ack = { rid, tx: row.tx };
+          return row.result === "" ? this.receiptParts(rid) : row.result;
         },
         applied: (rid: number, result: string) => { receipt = { rid, result }; },
       });
+      const size = utf8Length(reply);
+      if (size > MAX_RESULT && (receipt !== undefined || facade.journalSince(this.persisted).length > 0)) {
+        // Nothing of this write is committed: the next request replays the journal.
+        this.facade = undefined;
+        facade.free();
+        return new Response(JSON.stringify({
+          code: "ResultTooLarge",
+          message: `the write's result is ${size} bytes, over the ${MAX_RESULT}-byte bound; nothing was committed`,
+        }), { status: 409, headers: { "content-type": "application/json" } });
+      }
       await this.commit(facade, false, key, receipt);
     } catch (error) {
       this.facade = undefined;
