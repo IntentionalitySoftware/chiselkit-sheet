@@ -6,6 +6,7 @@ use crate::{
 };
 
 impl<'a> Model<'a> {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_binom_dist(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 4 {
             return CalcResult::new_args_number_error(cell);
@@ -85,6 +86,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(prob)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_binom_dist_range(
         &mut self,
         args: &[Node],
@@ -179,6 +181,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(prob)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_binom_inv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -246,6 +249,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(lo as f64)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_negbinom_dist(
         &mut self,
         args: &[Node],
@@ -321,6 +325,7 @@ impl<'a> Model<'a> {
     }
 
     // NEGBINOMDIST(number_f, number_s, probability_s) — always PMF (cumulative=FALSE), 3 args
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_negbinomdist_compat(
         &mut self,
         args: &[Node],

@@ -20,6 +20,7 @@ impl<'a> Model<'a> {
     ///   * ignore_empty  – TRUE to skip empty segments (default FALSE)
     ///   * match_mode    – 0 = case-sensitive (default), 1 = case-insensitive
     ///   * pad_with      – value to pad short rows (default: #N/A error)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_textsplit(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 6 {
             return CalcResult::new_args_number_error(cell);

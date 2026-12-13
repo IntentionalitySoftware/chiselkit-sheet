@@ -15,6 +15,7 @@ impl<'a> Model<'a> {
     ///   * abs_num: 1=absolute $A$1 (default), 2=row-abs/col-rel A$1, 3=row-rel/col-abs $A1, 4=relative A1
     ///   * a1: TRUE=A1 style (default), FALSE=R1C1 style
     ///   * sheet_text: optional sheet name prefix
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_address(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 5 {
             return CalcResult::new_args_number_error(cell);
@@ -114,7 +115,7 @@ impl<'a> Model<'a> {
             format!("{}{}{}", sheet_prefix, row_part, col_part)
         };
 
-        CalcResult::String(address)
+        crate::cast::capped_text(address, cell)
     }
 
     // ── AREAS ─────────────────────────────────────────────────────────────────
@@ -123,6 +124,7 @@ impl<'a> Model<'a> {
     ///
     /// Returns the number of areas in a reference: `AREAS((A1,B2:C3))` is 2.
     /// An area that is in the reference twice counts twice.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_areas(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);

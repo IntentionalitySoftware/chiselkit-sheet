@@ -143,6 +143,7 @@ impl<'a> Model<'a> {
     ///      in ascending order. If not sorted, invalid results will be returned.
     ///   * -2 - Perform a binary search that relies on lookup_array being sorted
     ///     in descending order. If not sorted, invalid results will be returned.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_xlookup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 3 || args.len() > 6 {
             return CalcResult::new_args_number_error(cell);

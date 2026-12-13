@@ -54,6 +54,7 @@ enum TTestTails {
 
 impl<'a> Model<'a> {
     // T.DIST(x, deg_freedom, cumulative)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_t_dist(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -107,6 +108,7 @@ impl<'a> Model<'a> {
     }
 
     // T.DIST.2T(x, deg_freedom)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_t_dist_2t(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -166,6 +168,7 @@ impl<'a> Model<'a> {
     }
 
     // T.DIST.RT(x, deg_freedom)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_t_dist_rt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -214,6 +217,7 @@ impl<'a> Model<'a> {
     }
 
     // T.INV(probability, deg_freedom)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_t_inv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -284,6 +288,7 @@ impl<'a> Model<'a> {
     }
 
     // T.INV.2T(probability, deg_freedom)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_t_inv_2t(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -358,6 +363,7 @@ impl<'a> Model<'a> {
     }
 
     // T.TEST(array1, array2, tails, type)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_t_test(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 4 {
             return CalcResult::new_args_number_error(cell);
@@ -372,7 +378,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(error) => {
                     return CalcResult::new_error(
-                        Error::VALUE,
+                        error.clone(),
                         cell,
                         format!("Error in first array: {:?}", error),
                     );
@@ -396,7 +402,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(error) => {
                     return CalcResult::new_error(
-                        Error::VALUE,
+                        error.clone(),
                         cell,
                         format!("Error in second array: {:?}", error),
                     );
@@ -643,6 +649,7 @@ impl<'a> Model<'a> {
     }
 
     // TDIST(x, deg_freedom, tails) — x≥0; tails=1→T.DIST.RT, tails=2→T.DIST.2T
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_tdist_compat(
         &mut self,
         args: &[Node],

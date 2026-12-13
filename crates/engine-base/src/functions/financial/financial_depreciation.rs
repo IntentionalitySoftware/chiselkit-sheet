@@ -97,7 +97,14 @@ pub(super) fn db_depreciation(cost: f64, salvage: f64, life: f64, period: f64, m
     }
     // Accumulate the declining balance through the period before the one asked.
     for _ in 2..int_period {
-        accumulated += (cost - accumulated) * rate;
+        let next = accumulated + (cost - accumulated) * rate;
+        // M9: the balance converges; once it stops changing (or overflows)
+        // every later period gives the same, so a huge period ends here
+        if next == accumulated || !next.is_finite() {
+            accumulated = next;
+            break;
+        }
+        accumulated = next;
     }
     if int_period == int_life + 1 {
         (cost - accumulated) * rate * (12.0 - month) / 12.0
@@ -339,6 +346,7 @@ impl<'a> Model<'a> {
     // `end_period`. By default (no_switch = FALSE) the calculation switches to
     // straight-line depreciation when that is more advantageous; passing
     // no_switch = TRUE keeps it on declining balance throughout.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_vdb(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(5..=7).contains(&arg_count) {
@@ -414,6 +422,7 @@ impl<'a> Model<'a> {
     //
     // French linear depreciation: a (possibly prorated) first period followed
     // by a constant `rate * cost` charge each subsequent period.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_amorlinc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(6..=7).contains(&arg_count) {
@@ -491,6 +500,7 @@ impl<'a> Model<'a> {
     // French degressive depreciation: like AMORLINC but the rate is scaled by a
     // coefficient that depends on the asset life and the result of each period
     // is rounded to the nearest integer.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_amordegrc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(6..=7).contains(&arg_count) {

@@ -306,10 +306,121 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// MATCH over a whole column, `None` for any other lookup array: the same
+    /// answer as over the materialized column, reading only its stored cells
+    /// (every other cell is empty).
+    #[inline(never)]
+    fn match_whole_column(
+        &mut self,
+        target: &CalcResult,
+        match_type: i32,
+        range: &CalcResult,
+        cell: CellReferenceIndex,
+    ) -> Option<CalcResult> {
+        let CalcResult::Range { left, right } = range else {
+            return None;
+        };
+        if left.row != 1 || right.row != LAST_ROW || left.column != right.column {
+            return None;
+        }
+        let mut rows: Vec<i32> = self
+            .workbook
+            .worksheet(left.sheet)
+            .ok()?
+            .sheet_data
+            .cells()
+            .filter_map(|(row, col, _)| (col == left.column).then_some(row - 1))
+            .collect();
+        rows.sort_unstable();
+        let mut next = 0;
+        for row in rows.iter().copied().chain(std::iter::once(LAST_ROW)) {
+            if next < row {
+                self.record_seen_empty_range(left.sheet, next + 1, left.column, row, left.column);
+            }
+            next = row + 1;
+        }
+        let values: Vec<CalcResult> = rows
+            .iter()
+            .map(|&row| {
+                self.evaluate_cell(CellReferenceIndex {
+                    sheet: left.sheet,
+                    row: row + 1,
+                    column: left.column,
+                })
+            })
+            .collect();
+        let empty = CalcResult::EmptyCell;
+        let at = |i: usize| match rows.binary_search(&(i as i32)) {
+            Ok(k) => &values[k],
+            Err(_) => &empty,
+        };
+        let not_found = || CalcResult::Error {
+            error: Error::NA,
+            origin: cell,
+            message: "Not found".to_string(),
+        };
+        let len = LAST_ROW as usize;
+        Some(match match_type {
+            -1 => {
+                let mut l = 0;
+                let mut r = len;
+                while l < r {
+                    let m = (l + r) / 2;
+                    if compare_values(at(m), target) >= 0 {
+                        l = m + 1;
+                    } else {
+                        r = m;
+                    }
+                }
+                if l == 0 {
+                    not_found()
+                } else {
+                    CalcResult::Number(l as f64)
+                }
+            }
+            0 => {
+                let matches: Box<dyn Fn(&CalcResult) -> bool> = match target {
+                    CalcResult::String(s) => {
+                        match from_wildcard_to_regex(&s.to_lowercase(), true) {
+                            Ok(reg) => Box::new(move |x| result_matches_regex(x, &reg)),
+                            Err(_) => Box::new(|_| false),
+                        }
+                    }
+                    _ => Box::new(|x| values_are_equal(x, target)),
+                };
+                if matches(&empty) {
+                    return None;
+                }
+                match rows.iter().zip(&values).find(|(_, value)| matches(value)) {
+                    Some((row, _)) => CalcResult::Number(*row as f64 + 1.0),
+                    None => not_found(),
+                }
+            }
+            _ => {
+                let mut l = 0;
+                let mut r = len;
+                while l < r {
+                    let m = (l + r) / 2;
+                    match compare_values(at(m), target) {
+                        -1 => l = m + 1,
+                        1 => r = m,
+                        _ => return Some(CalcResult::Number(m as f64 + 1.0)),
+                    }
+                }
+                if l == 0 {
+                    not_found()
+                } else {
+                    CalcResult::Number(l as f64)
+                }
+            }
+        })
+    }
+
     // INDEX(array, row_num, [column_num])
     // INDEX(range, row_num, [column_num], [area_num])
     // At the moment IronCalc does not support references with multiple areas,
     // so area_num = 1 (or missing).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_index(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(2..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -459,6 +570,7 @@ impl<'a> Model<'a> {
     //                     The match_type argument specifies how Excel matches lookup_value
     //                     with values in lookup_array. The default value for this argument is 1.
     // NOTE: Please read the caveat above in binary search
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_match(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 3 || args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -483,6 +595,9 @@ impl<'a> Model<'a> {
             1
         };
         let match_range = self.evaluate_node_in_context(&args[1], cell);
+        if let Some(found) = self.match_whole_column(&target, match_type, &match_range, cell) {
+            return found;
+        }
 
         // MATCH operates on a vector (a single row or single column). We
         // materialize the second argument, be it a range reference or an array
@@ -560,6 +675,7 @@ impl<'a> Model<'a> {
     /// We look for `lookup_value` in the first row of table array
     /// We return the value in row `row_index` of the same column in `table_array`
     /// `is_sorted` is true by default and assumes that values in first row are ordered
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_hlookup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 4 || args.len() < 3 {
             return CalcResult::new_args_number_error(cell);
@@ -627,6 +743,7 @@ impl<'a> Model<'a> {
     /// We look for `lookup_value` in the first column of table array
     /// We return the value in column `column_index` of the same row in `table_array`
     /// `is_sorted` is true by default and assumes that values in first column are ordered
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_vlookup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 4 || args.len() < 3 {
             return CalcResult::new_args_number_error(cell);
@@ -703,6 +820,7 @@ impl<'a> Model<'a> {
     // otherwise, LOOKUP might not return the correct value.
     // Uppercase and lowercase text are equivalent.
     // NOTE: Please read the caveat above in binary search
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_lookup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 3 || args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -775,6 +893,7 @@ impl<'a> Model<'a> {
     // internal link ("#Sheet1!A1"), anything else is external.
     // The link itself is dynamic: it lives in `Model::links` and is rebuilt on
     // every evaluation, it is not part of the workbook.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_hyperlink(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 2 {
             return CalcResult::new_args_number_error(cell);
@@ -823,6 +942,7 @@ impl<'a> Model<'a> {
     // If reference is not present returns the row of the present cell.
     // Otherwise returns the row number of reference. A reference that spans
     // several rows gives a column with the number of each of them.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_row(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 1 {
             return CalcResult::new_args_number_error(cell);
@@ -874,6 +994,7 @@ impl<'a> Model<'a> {
 
     // ROWS(reference_or_array)
     // Returns the number of rows in reference_or_array
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_rows(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -888,6 +1009,7 @@ impl<'a> Model<'a> {
     // If reference is not present returns the column of the present cell.
     // Otherwise returns the column number of reference. A reference that spans
     // several columns gives a row with the number of each of them.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_column(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 1 {
             return CalcResult::new_args_number_error(cell);
@@ -913,6 +1035,7 @@ impl<'a> Model<'a> {
 
     /// CHOOSE(index_num, value1, [value2], ...)
     /// Uses index_num to return a value from the list of value arguments.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_choose(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -980,6 +1103,7 @@ impl<'a> Model<'a> {
 
     // COLUMNS(reference_or_array)
     // Returns the number of columns in reference_or_array
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_columns(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -993,6 +1117,7 @@ impl<'a> Model<'a> {
     // INDIRECT(ref_text, [a1])
     // Returns the reference specified by 'ref_text'. It is read in A1 notation
     // unless 'a1' is FALSE, in which case it is read in R1C1 notation.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_indirect(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 2 || args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -1041,6 +1166,7 @@ impl<'a> Model<'a> {
     // Returns a reference to a range that is a specified number of rows and columns from a cell or range of cells.
     // The reference that is returned can be a single cell or a range of cells.
     // You can specify the number of rows and the number of columns to be returned.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_offset(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let l = args.len();
         if !(3..=5).contains(&l) {
@@ -1053,9 +1179,9 @@ impl<'a> Model<'a> {
         let rows = match self.get_number(&args[1], cell) {
             Ok(c) => {
                 if c < 0.0 {
-                    c.ceil() as i32
+                    c.ceil().max(-1E7) as i32
                 } else {
-                    c.floor() as i32
+                    c.floor().min(1E7) as i32
                 }
             }
             Err(s) => return s,
@@ -1063,24 +1189,24 @@ impl<'a> Model<'a> {
         let cols = match self.get_number(&args[2], cell) {
             Ok(c) => {
                 if c < 0.0 {
-                    c.ceil() as i32
+                    c.ceil().max(-1E7) as i32
                 } else {
-                    c.floor() as i32
+                    c.floor().min(1E7) as i32
                 }
             }
             Err(s) => return s,
         };
-        let row_start = reference.left.row + rows;
-        let column_start = reference.left.column + cols;
-        let width;
-        let height;
+        let mut row_start = reference.left.row + rows;
+        let mut column_start = reference.left.column + cols;
+        let mut width;
+        let mut height;
         if l == 4 {
             height = match self.get_number(&args[3], cell) {
                 Ok(c) => {
                     if c < 1.0 {
-                        c.ceil() as i32 - 1
+                        c.ceil().max(-1E7) as i32 - 1
                     } else {
-                        c.floor() as i32 - 1
+                        c.floor().min(1E7) as i32 - 1
                     }
                 }
                 Err(s) => return s,
@@ -1090,9 +1216,9 @@ impl<'a> Model<'a> {
             height = match self.get_number(&args[3], cell) {
                 Ok(c) => {
                     if c < 1.0 {
-                        c.ceil() as i32 - 1
+                        (c.ceil() - 1.0).max(-1E7) as i32
                     } else {
-                        c.floor() as i32 - 1
+                        (c.floor() - 1.0).min(1E7) as i32
                     }
                 }
                 Err(s) => return s,
@@ -1100,9 +1226,9 @@ impl<'a> Model<'a> {
             width = match self.get_number(&args[4], cell) {
                 Ok(c) => {
                     if c < 1.0 {
-                        c.ceil() as i32 - 1
+                        (c.ceil() - 1.0).max(-1E7) as i32
                     } else {
-                        c.floor() as i32 - 1
+                        (c.floor() - 1.0).min(1E7) as i32
                     }
                 }
                 Err(s) => return s,
@@ -1120,13 +1246,16 @@ impl<'a> Model<'a> {
             };
         }
         // NB: Excel documentation says that negative values of width and height are not valid
-        // but in practice they are valid. We follow the documentation and not Excel
-        if width < -1 || height < -1 {
-            return CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "width and height cannot be negative".to_string(),
-            };
+        // but in practice they are valid. M9: like Excel, a negative height or width
+        // extends up or left from the shifted anchor (`height` is the count minus one).
+        // Offsets and sizes are clamped to 1E7, far off the sheet either way.
+        if height < -1 {
+            row_start += height + 2;
+            height = -height - 2;
+        }
+        if width < -1 {
+            column_start += width + 2;
+            width = -width - 2;
         }
 
         let column_end = column_start + width;
@@ -1156,6 +1285,7 @@ impl<'a> Model<'a> {
     // - It returns the formula in English
     // - It formats the formula without spaces between elements
     // A range gives an array with the formula of each cell (#N/A where there is none).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_formulatext(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);

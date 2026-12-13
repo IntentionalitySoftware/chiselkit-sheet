@@ -7,6 +7,7 @@ use crate::{
 
 impl<'a> Model<'a> {
     // DELTA(number1, [number2])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_delta(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(1..=2).contains(&arg_count) {
@@ -33,6 +34,7 @@ impl<'a> Model<'a> {
     }
 
     // GESTEP(number, [step])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_gestep(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(1..=2).contains(&arg_count) {

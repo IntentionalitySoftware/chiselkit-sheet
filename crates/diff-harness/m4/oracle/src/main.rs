@@ -1,3 +1,6 @@
+#[path = "../../../register.rs"]
+mod register;
+
 use ironcalc_base::{cell::CellValue, mock_time, types::CellType, DefinedNameEntry, Model};
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -74,6 +77,7 @@ fn run(scenario: Scenario, mut out: impl Write) {
     }
 
     let mut raw = BTreeMap::new();
+    let mut rule = register::Cancellation::default();
     let mut previous = BTreeMap::<Addr, Typed>::new();
     let mut line = Vec::new();
     for (step, edits) in std::iter::once(scenario.cells)
@@ -86,7 +90,7 @@ fn run(scenario: Scenario, mut out: impl Write) {
             if step != 0 {
                 direct.insert(addr);
             }
-            book.set_user_input(indexes[&id], row, col, input.clone())
+            rule.set_input(&mut book, indexes[&id], row, col, &input)
                 .unwrap();
             if input.is_empty() {
                 raw.remove(&addr);
@@ -94,7 +98,7 @@ fn run(scenario: Scenario, mut out: impl Write) {
                 raw.insert(addr, input);
             }
         }
-        book.evaluate();
+        rule.evaluate(&mut book);
         let mut addresses = book
             .get_all_cells()
             .into_iter()

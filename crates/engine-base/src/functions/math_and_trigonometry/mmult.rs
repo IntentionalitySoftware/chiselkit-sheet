@@ -51,7 +51,11 @@ impl Numbers {
         let (_, columns) = self.shape();
         self.into_rows()
             .chunks(columns)
-            .map(|row| row.iter().map(|value| ArrayNode::Number(*value)).collect())
+            .map(|row| {
+                row.iter()
+                    .map(|value| crate::cast::finite_node(*value))
+                    .collect()
+            })
             .collect()
     }
 }
@@ -141,7 +145,11 @@ fn multiply(a: Numbers, b: Numbers, cell: CellReferenceIndex) -> CalcResult {
     CalcResult::Array(
         product
             .chunks(n)
-            .map(|row| row.iter().map(|sum| ArrayNode::Number(*sum)).collect())
+            .map(|row| {
+                row.iter()
+                    .map(|sum| crate::cast::finite_node(*sum))
+                    .collect()
+            })
             .collect(),
     )
 }
@@ -155,6 +163,7 @@ impl<'a> Model<'a> {
     /// `array1` must equal the number of rows of `array2`. All entries must
     /// be numeric. Empty cells, booleans, and strings in either argument yield
     /// `#VALUE!`. Errors are propagated. Overflow yields `#NUM!`.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_mmult(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -316,7 +325,7 @@ fn mmult_arrays(
                     "MMULT result overflow".to_string(),
                 );
             }
-            row.push(ArrayNode::Number(s));
+            row.push(crate::cast::finite_node(s));
         }
         result.push(row);
     }

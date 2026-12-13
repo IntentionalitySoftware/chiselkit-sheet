@@ -28,6 +28,7 @@ fn array_node_to_calc_result(node: &ArrayNode, cell: CellReferenceIndex) -> Calc
 }
 
 impl<'a> Model<'a> {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_countif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() == 2 {
             let arguments = vec![args[0].clone(), args[1].clone()];
@@ -39,6 +40,7 @@ impl<'a> Model<'a> {
 
     /// AVERAGEIF(criteria_range, criteria, [average_range])
     /// if average_rage is missing then criteria_range will be used
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_averageif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() == 2 {
             let arguments = vec![args[0].clone(), args[0].clone(), args[1].clone()];
@@ -52,6 +54,7 @@ impl<'a> Model<'a> {
     }
 
     // FIXME: This function shares a lot of code with apply_ifs. Can we merge them?
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_countifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let args_count = args.len();
         if args_count < 2 || !args_count.is_multiple_of(2) {
@@ -408,7 +411,7 @@ impl<'a> Model<'a> {
                     cell,
                     |v| total += v,
                 ) {
-                    Ok(()) => ArrayNode::Number(total),
+                    Ok(()) => crate::cast::finite_node(total),
                     Err(CalcResult::Error { error, .. }) => ArrayNode::Error(error),
                     Err(_) => ArrayNode::Error(Error::ERROR),
                 };
@@ -419,6 +422,7 @@ impl<'a> Model<'a> {
         CalcResult::Array(output)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_averageifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut total = 0.0;
         let mut count = 0.0;
@@ -441,6 +445,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(total / count)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_minifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut min = f64::INFINITY;
         let apply_min = |value: f64| min = value.min(min);
@@ -454,6 +459,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(min)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_maxifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut max = -f64::INFINITY;
         let apply_max = |value: f64| max = value.max(max);

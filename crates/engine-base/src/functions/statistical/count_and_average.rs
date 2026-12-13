@@ -227,6 +227,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(sum / count)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_averagea(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -329,6 +330,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(sum / count)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_count(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // A union of references, `(A1:A3,C1:C3)`, is taken area by area
         let args = self.union_areas_as_arguments(args, cell);
@@ -371,6 +373,15 @@ impl<'a> Model<'a> {
                         }
                     }
                 }
+                // M9: like a range, an array counts its numbers (an element
+                // that is an error, such as a NaN made #NUM!, does not)
+                CalcResult::Array(array) => {
+                    result += array
+                        .iter()
+                        .flatten()
+                        .filter(|node| matches!(node, ArrayNode::Number(_)))
+                        .count() as f64;
+                }
                 _ => {
                     // Ignore everything else
                 }
@@ -379,6 +390,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_counta(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // A union of references, `(A1:A3,C1:C3)`, is taken area by area
         let args = self.union_areas_as_arguments(args, cell);
@@ -434,6 +446,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_countblank(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // COUNTBLANK requires only one argument
         if args.len() != 1 {
@@ -472,6 +485,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_avedev(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -580,6 +594,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(sum_abs_dev / n)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_median(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // A union of references, `(A1:A3,C1:C3)`, is taken area by area
         let args = self.union_areas_as_arguments(args, cell);
@@ -617,6 +632,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(median)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_harmean(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -658,6 +674,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(n / sum_recip)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_mina(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -683,6 +700,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_maxa(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -708,6 +726,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_skew(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // Sample skewness (Excel SKEW)
         if args.is_empty() {
@@ -757,6 +776,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(skew)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_skew_p(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // Population skewness (Excel SKEW.P)
         if args.is_empty() {
@@ -806,6 +826,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(skew_p)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_kurt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -857,6 +878,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(kurt)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_large(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -872,7 +894,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(e) => {
                     return CalcResult::Error {
-                        error: Error::VALUE,
+                        error: e.clone(),
                         origin: cell,
                         message: format!("Unsupported array argument: {}", e),
                     }
@@ -967,6 +989,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(numeric_values[k_usize - 1])
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_small(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -983,7 +1006,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(e) => {
                     return CalcResult::Error {
-                        error: Error::VALUE,
+                        error: e.clone(),
                         origin: cell,
                         message: format!("Unsupported array argument: {}", e),
                     }

@@ -19,6 +19,10 @@ on:
         description: Run 50,000 generated refinement cases plus the deep cycle corpus
         type: boolean
         default: false
+      deep_m9:
+        description: Run the long M9 fuzz campaign (--m9-fuzz)
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -131,6 +135,18 @@ jobs:
         env:
           M6_SEED: ${{ github.run_id }}
           M6_DEEP: ${{ inputs.deep_m6 && '1' || '0' }}
+  hardening:
+    if: *run_gate
+    runs-on: *local_runner
+    timeout-minutes: 90
+    steps:
+      - *checkout_head
+      - *rust_wasm
+      - *node_toolchain
+      - run: scripts/install-m5-wasm-tools.sh "$RUNNER_TEMP/m5-tools" && echo "$RUNNER_TEMP/m5-tools/bin" >> "$GITHUB_PATH"
+      - run: scripts/verify.sh ${{ inputs.deep_m9 && '--m9-fuzz' || '--m9-only' }}
+        env:
+          M9_SEED: ${{ github.run_id }}
   protocol-model:
     if: *run_gate
     runs-on: *local_runner
@@ -166,7 +182,7 @@ jobs:
         run: scripts/m7-gate.sh candidate
   verify:
     runs-on: *local_runner
-    needs: [parity, semantic, tiers, evaluator-frames, facade, protocol-model, protocol-conformance, protocol-tlc]
+    needs: [parity, semantic, tiers, evaluator-frames, facade, hardening, protocol-model, protocol-conformance, protocol-tlc]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci'))
     steps:
       - run: |
@@ -175,6 +191,7 @@ jobs:
           test "${{ needs.tiers.result }}" = success
           test "${{ needs.evaluator-frames.result }}" = success
           test "${{ needs.facade.result }}" = success
+          test "${{ needs.hardening.result }}" = success
           test "${{ needs.protocol-model.result }}" = success
           test "${{ needs.protocol-conformance.result }}" = success
           test "${{ inputs.m7_tlc }}" != true || test "${{ needs.protocol-tlc.result }}" = success

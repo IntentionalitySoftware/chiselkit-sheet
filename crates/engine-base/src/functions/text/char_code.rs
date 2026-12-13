@@ -87,6 +87,7 @@ fn char_to_win1252(c: char) -> Option<u32> {
 impl<'a> Model<'a> {
     /// CHAR(number) — Returns the character specified by the Windows-1252 code number.
     /// Broadcasts element-wise: a range or array argument yields an array of characters.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_char(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -100,6 +101,7 @@ impl<'a> Model<'a> {
 
     /// CODE(text) — Returns the Windows-1252 numeric code for the first character of text.
     /// Broadcasts element-wise: a range or array argument yields an array of codes.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_code(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -113,6 +115,7 @@ impl<'a> Model<'a> {
 
     /// UNICHAR(number) — Returns the Unicode character for the given code point.
     /// Broadcasts element-wise: a range or array argument yields an array of characters.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_unichar(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -127,6 +130,7 @@ impl<'a> Model<'a> {
     }
 
     /// CLEAN(text) — Removes all non-printable characters (code points 0-31) from text.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_clean(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.apply_text_unary(args, cell, |s| {
             s.chars().filter(|&c| (c as u32) >= 32).collect()
@@ -135,6 +139,7 @@ impl<'a> Model<'a> {
 
     /// ASC(text) — For non-DBCS locales, returns text unchanged.
     /// Full-width to half-width conversion is only meaningful in DBCS locales.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_asc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);

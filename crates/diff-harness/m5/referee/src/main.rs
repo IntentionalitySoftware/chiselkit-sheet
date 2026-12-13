@@ -8,6 +8,9 @@ use std::{
 
 include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
 
+#[path = "../../../register.rs"]
+mod register;
+
 fn oracle(q: Value) -> Value {
     let mut m = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
     if let Some(names) = q["names"].as_array() {
@@ -20,6 +23,7 @@ fn oracle(q: Value) -> Value {
         }
     }
     let mut ids = vec![1_u32];
+    let mut rule = register::Cancellation::default();
     for b in q["batches"].as_array().unwrap() {
         mock_time::set_mock_time(b["clock_ms"].as_i64().unwrap());
         for op in b["ops"].as_array().unwrap() {
@@ -30,16 +34,18 @@ fn oracle(q: Value) -> Value {
                 ids.push(id);
             } else {
                 let i = ids.iter().position(|p| *p == id).unwrap() as u32;
-                m.set_user_input(
+                let input = op["input"].as_str().unwrap();
+                rule.set_input(
+                    &mut m,
                     i,
                     op["row"].as_i64().unwrap() as i32,
                     op["col"].as_i64().unwrap() as i32,
-                    op["input"].as_str().unwrap().into(),
+                    input,
                 )
                 .unwrap();
             }
         }
-        m.evaluate();
+        rule.evaluate(&mut m);
     }
     let mut addrs = m
         .get_all_cells()

@@ -91,12 +91,13 @@ pub fn run_json(request: &str) -> String {
 /// Imports an .xlsx file, recalculates it and exports it again.
 #[cfg(feature = "xlsx_io")]
 pub fn xlsx_roundtrip(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    use ironcalc::export::save_xlsx_to_writer;
-    use ironcalc::import::load_from_xlsx_bytes;
+    use ironcalc::export::save_xlsx_to_writer_with_calc;
+    use ironcalc::import::{load_calc_properties_from_xlsx_bytes, load_from_xlsx_bytes};
     let workbook = load_from_xlsx_bytes(bytes, "workbook", "en", "UTC").map_err(|e| e.to_string())?;
+    let calc = load_calc_properties_from_xlsx_bytes(bytes).map_err(|e| e.to_string())?;
     let mut model = engine_core::import_model(workbook)?;
     engine_core::recalculate_model(&mut model, 0, 0);
-    let cursor = save_xlsx_to_writer(&model, std::io::Cursor::new(Vec::new()))
+    let cursor = save_xlsx_to_writer_with_calc(&model, &calc, std::io::Cursor::new(Vec::new()))
         .map_err(|e| e.to_string())?;
     Ok(cursor.into_inner())
 }

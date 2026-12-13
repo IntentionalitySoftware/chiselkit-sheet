@@ -1,3 +1,4 @@
+use crate::functions::math_and_trigonometry::array_size::check_array_size;
 use crate::{
     calc_result::CalcResult,
     expressions::{
@@ -17,6 +18,7 @@ impl<'a> Model<'a> {
     ///   * rows    – target row count (must be >= current rows)
     ///   * columns – target column count (must be >= current columns); defaults to current columns
     ///   * pad_with – value to fill new cells with; defaults to #N/A
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_expand(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 4 {
             return CalcResult::new_args_number_error(cell);
@@ -73,6 +75,10 @@ impl<'a> Model<'a> {
             ArrayNode::Error(Error::NA)
         };
 
+        // M9: a bounded, typed refusal before anything is allocated
+        if let Some((error, message)) = check_array_size(target_rows, target_cols) {
+            return CalcResult::new_error(error, cell, message);
+        }
         let mut result: Vec<Vec<ArrayNode>> = Vec::with_capacity(target_rows);
         for r in 0..target_rows {
             let mut row: Vec<ArrayNode> = Vec::with_capacity(target_cols);

@@ -1,3 +1,4 @@
+use crate::cast::finite_node;
 use crate::number_format::parse_finite_number;
 use crate::{
     calc_result::CalcResult,
@@ -11,6 +12,12 @@ use crate::{
     model::Model,
 };
 
+/// Whether `a & b` is past Excel's 32,767-character text limit (UTF-16).
+#[inline(never)]
+fn too_long(a: &str, b: &str) -> bool {
+    a.len() + b.len() > 32767 && a.encode_utf16().count() + b.encode_utf16().count() > 32767
+}
+
 /// Maps an output index `i` back to the source array index, applying Excel's
 /// size-1 broadcasting rule: a length-1 dimension repeats its only element, an
 /// equal-length dimension maps one-to-one, and any other mismatch is out of range.
@@ -22,6 +29,106 @@ pub(crate) fn bcast_idx(len: usize, i: usize) -> Option<usize> {
     } else {
         None
     }
+}
+
+/// The array constructors' size limit (`check_array_size`).
+const MAX_SIZE: u64 = 1_000_000;
+
+/// M9: an operator or a function that broadcasts arrays to a result of
+/// `size` elements, larger than the largest of them (`largest`), is refused
+/// past the same size limit as the array constructors, before anything is
+/// allocated. A result no larger than an operand costs no more than it did.
+pub(crate) fn broadcast_refusal(
+    size: u64,
+    largest: u64,
+    cell: CellReferenceIndex,
+) -> Option<CalcResult> {
+    if size <= MAX_SIZE || size <= largest {
+        return None;
+    }
+    Some(refusal(cell))
+}
+
+fn refusal(cell: CellReferenceIndex) -> CalcResult {
+    CalcResult::new_error(
+        Error::ERROR,
+        cell,
+        format!("rows * columns exceeds matrix size limit of {MAX_SIZE}"),
+    )
+}
+
+/// [`broadcast_refusal`] for two arrays of `n1`×`m1` and `n2`×`m2`.
+#[inline(never)]
+pub(crate) fn broadcast_limit(
+    n1: usize,
+    m1: usize,
+    n2: usize,
+    m2: usize,
+    cell: CellReferenceIndex,
+) -> Option<CalcResult> {
+    let size = n1.max(n2) as u64 * m1.max(m2) as u64;
+    let largest = (n1 as u64 * m1 as u64).max(n2 as u64 * m2 as u64);
+    broadcast_refusal(size, largest, cell)
+}
+
+/// The rows of a broadcast of two arrays, `n1.max(n2)`, or none if
+/// [`broadcast_limit`] refuses it. `&` and the comparisons, which evaluate
+/// their operands themselves, take this shape with [`broadcast_array`] and
+/// [`broadcast_vec`] so that their frames stay pristine's.
+#[inline(never)]
+pub(crate) fn broadcast_rows(n1: usize, m1: usize, n2: usize, m2: usize) -> usize {
+    let size = n1.max(n2) as u64 * m1.max(m2) as u64;
+    let largest = (n1 as u64 * m1 as u64).max(n2 as u64 * m2 as u64);
+    if size > MAX_SIZE && size > largest {
+        return 0;
+    }
+    n1.max(n2)
+}
+
+/// [`broadcast_rows`] for three operands (IF, DATE).
+#[inline(never)]
+pub(crate) fn broadcast_rows3(
+    n1: usize,
+    m1: usize,
+    n2: usize,
+    m2: usize,
+    n3: usize,
+    m3: usize,
+) -> usize {
+    let rows = n1.max(n2).max(n3);
+    let size = rows as u64 * m1.max(m2).max(m3) as u64;
+    let largest = (n1 as u64 * m1 as u64)
+        .max(n2 as u64 * m2 as u64)
+        .max(n3 as u64 * m3 as u64);
+    if size > MAX_SIZE && size > largest {
+        return 0;
+    }
+    rows
+}
+
+/// The result of `&` over two arrays whose rows came from [`broadcast_rows`]:
+/// no rows but some columns is its refusal.
+#[inline(never)]
+pub(crate) fn broadcast_array(array: Vec<Vec<ArrayNode>>, cols: usize, sheet: u32) -> CalcResult {
+    if array.is_empty() && cols > 0 {
+        return refusal(CellReferenceIndex {
+            sheet,
+            row: 1,
+            column: 1,
+        });
+    }
+    CalcResult::Array(array)
+}
+
+/// The array a comparison (or IF, IFERROR, IFNA, DATE) whose rows came from
+/// [`broadcast_rows`] is built in: no rows but some columns is its refusal,
+/// a single `#ERROR!`.
+#[inline(never)]
+pub(crate) fn broadcast_vec(rows: usize, cols: usize) -> Vec<Vec<ArrayNode>> {
+    if rows == 0 && cols > 0 {
+        return vec![vec![ArrayNode::Error(Error::ERROR)]];
+    }
+    Vec::with_capacity(rows)
 }
 
 /// What an array has beyond its end, when it is combined with a larger one:
@@ -140,7 +247,10 @@ impl<'a> Model<'a> {
             // Case 1: Both are numbers
             // -----------------------------------------------------
             (NumberOrArray::Number(f1), NumberOrArray::Number(f2)) => match op(f1, f2) {
-                Ok(x) => CalcResult::Number(x),
+                Ok(x) => {
+                    self.last_sum = Some((cell, f1, f2, x));
+                    CalcResult::Number(x)
+                }
                 Err(Error::DIV) => CalcResult::Error {
                     error: Error::DIV,
                     origin: cell,
@@ -168,7 +278,7 @@ impl<'a> Model<'a> {
                     for node in row {
                         match to_f64(&node) {
                             Ok(f2) => match op(f1, f2) {
-                                Ok(x) => data_row.push(ArrayNode::Number(x)),
+                                Ok(x) => data_row.push(finite_node(x)),
                                 Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
                                 Err(Error::VALUE) => data_row.push(ArrayNode::Error(Error::VALUE)),
                                 Err(e) => data_row.push(ArrayNode::Error(e)),
@@ -191,7 +301,7 @@ impl<'a> Model<'a> {
                     for node in row {
                         match to_f64(&node) {
                             Ok(f1) => match op(f1, f2) {
-                                Ok(x) => data_row.push(ArrayNode::Number(x)),
+                                Ok(x) => data_row.push(finite_node(x)),
                                 Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
                                 Err(Error::VALUE) => data_row.push(ArrayNode::Error(Error::VALUE)),
                                 Err(e) => data_row.push(ArrayNode::Error(e)),
@@ -212,6 +322,9 @@ impl<'a> Model<'a> {
                 let m1 = a1.first().map(|r| r.len()).unwrap_or(0);
                 let n2 = a2.len();
                 let m2 = a2.first().map(|r| r.len()).unwrap_or(0);
+                if let Some(error) = broadcast_limit(n1, m1, n2, m2, cell) {
+                    return error;
+                }
                 let n = n1.max(n2);
                 let m = m1.max(m2);
 
@@ -231,7 +344,7 @@ impl<'a> Model<'a> {
 
                         match (to_f64(v1), to_f64(v2)) {
                             (Ok(f1), Ok(f2)) => match op(f1, f2) {
-                                Ok(x) => data_row.push(ArrayNode::Number(x)),
+                                Ok(x) => data_row.push(finite_node(x)),
                                 Err(Error::DIV) => data_row.push(ArrayNode::Error(Error::DIV)),
                                 Err(Error::VALUE) => data_row.push(ArrayNode::Error(Error::VALUE)),
                                 Err(e) => data_row.push(ArrayNode::Error(e)),
@@ -271,14 +384,28 @@ impl<'a> Model<'a> {
         // Concatenates two array elements, propagating errors as error nodes.
         let concat_nodes = |a: &ArrayNode, b: &ArrayNode| -> ArrayNode {
             match (array_node_to_string(a), array_node_to_string(b)) {
-                (Ok(sa), Ok(sb)) => ArrayNode::String(format!("{sa}{sb}")),
+                (Ok(sa), Ok(sb)) => {
+                    if too_long(&sa, &sb) {
+                        ArrayNode::Error(Error::VALUE)
+                    } else {
+                        ArrayNode::String(format!("{sa}{sb}"))
+                    }
+                }
                 (Err(e), _) | (_, Err(e)) => ArrayNode::Error(e),
             }
         };
 
         match (l, r) {
             (StringOrArray::String(s1), StringOrArray::String(s2)) => {
-                CalcResult::String(format!("{s1}{s2}"))
+                if too_long(&s1, &s2) {
+                    CalcResult::new_error(
+                        Error::VALUE,
+                        cell,
+                        "Text is longer than 32,767 characters".to_string(),
+                    )
+                } else {
+                    CalcResult::String(format!("{s1}{s2}"))
+                }
             }
             (StringOrArray::String(s1), StringOrArray::Array(a2)) => CalcResult::Array(
                 a2.iter()
@@ -303,7 +430,7 @@ impl<'a> Model<'a> {
                 let m1 = a1.first().map(|r| r.len()).unwrap_or(0);
                 let n2 = a2.len();
                 let m2 = a2.first().map(|r| r.len()).unwrap_or(0);
-                let rows = n1.max(n2);
+                let rows = broadcast_rows(n1, m1, n2, m2);
                 let cols = m1.max(m2);
                 let mut array = Vec::with_capacity(rows);
                 for ri in 0..rows {
@@ -321,7 +448,7 @@ impl<'a> Model<'a> {
                     }
                     array.push(data_row);
                 }
-                CalcResult::Array(array)
+                broadcast_array(array, cols, cell.sheet)
             }
         }
     }
@@ -417,9 +544,9 @@ impl<'a> Model<'a> {
                 let m1 = la.first().map(|r| r.len()).unwrap_or(0);
                 let n2 = ra.len();
                 let m2 = ra.first().map(|r| r.len()).unwrap_or(0);
-                let rows = n1.max(n2);
+                let rows = broadcast_rows(n1, m1, n2, m2);
                 let cols = m1.max(m2);
-                let mut array = Vec::with_capacity(rows);
+                let mut array = broadcast_vec(rows, cols);
                 for ri in 0..rows {
                     let lrow = bcast_idx(n1, ri).and_then(|i| la.get(i));
                     let rrow = bcast_idx(n2, ri).and_then(|i| ra.get(i));

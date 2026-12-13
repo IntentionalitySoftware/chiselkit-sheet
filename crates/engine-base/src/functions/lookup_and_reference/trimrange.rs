@@ -31,6 +31,7 @@ impl<'a> Model<'a> {
     ///   * 3 – trim both leading and trailing blanks (default)
     ///
     /// Returns `#REF!` if every cell in the range is blank.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_trimrange(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);

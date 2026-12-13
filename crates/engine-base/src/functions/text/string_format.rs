@@ -15,6 +15,9 @@ use super::common::broadcast_text;
 use super::util::{lowercase_char, uppercase_char};
 use crate::number_format::parse_finite_number;
 
+/// Like Excel, DOLLAR and FIXED show at most 127 decimals.
+const MAX_DECIMALS: i32 = 127;
+
 fn format_thousands(n: u64) -> String {
     let s = n.to_string();
     let mut result = String::with_capacity(s.len() + s.len() / 3);
@@ -30,6 +33,8 @@ fn format_thousands(n: u64) -> String {
 /// Formats a non-negative f64 with the given decimal places and optional thousands separator.
 /// Returns the formatted string without sign.
 fn format_abs(abs_value: f64, decimals: i32, use_thousands: bool) -> String {
+    // Past 10^-400 every number rounds to 0 anyway; this keeps `-decimals` an i32
+    let decimals = decimals.max(-400);
     if decimals >= 0 {
         let factor = 10f64.powi(decimals);
         let rounded = (abs_value * factor).round() / factor;
@@ -66,6 +71,7 @@ fn format_abs(abs_value: f64, decimals: i32, use_thousands: bool) -> String {
 impl<'a> Model<'a> {
     /// DOLLAR(number, [decimals]) — Formats a number as a dollar currency string.
     /// Negative numbers use parentheses: ($1,234.57)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dollar(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 2 {
             return CalcResult::new_args_number_error(cell);
@@ -82,6 +88,9 @@ impl<'a> Model<'a> {
         } else {
             2
         };
+        if decimals > MAX_DECIMALS {
+            return CalcResult::new_error(Error::VALUE, cell, "Too many decimals".to_string());
+        }
         let formatted = format_abs(value.abs(), decimals, true);
         let result = if value < 0.0 {
             format!("(${})", formatted)
@@ -92,6 +101,7 @@ impl<'a> Model<'a> {
     }
 
     /// FIXED(number, [decimals], [no_commas]) — Formats a number as text with fixed decimal places.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_fixed(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
@@ -117,6 +127,9 @@ impl<'a> Model<'a> {
             false
         };
         let use_thousands = !no_commas;
+        if decimals > MAX_DECIMALS {
+            return CalcResult::new_error(Error::VALUE, cell, "Too many decimals".to_string());
+        }
         let formatted = format_abs(value.abs(), decimals, use_thousands);
         let result = if value < 0.0 {
             format!("-{}", formatted)
@@ -128,6 +141,7 @@ impl<'a> Model<'a> {
 
     /// NUMBERVALUE(text, [decimal_separator], [group_separator])
     /// Converts text to a number using the given separators.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_numbervalue(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
@@ -243,6 +257,7 @@ impl<'a> Model<'a> {
     }
 
     /// PROPER(text) — Converts text to title case (first letter of each word uppercase).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_proper(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.apply_text_unary(args, cell, proper_case)
     }
@@ -250,6 +265,7 @@ impl<'a> Model<'a> {
     /// REPLACE(old_text, start_num, num_chars, new_text)
     /// Replaces num_chars characters starting at start_num (1-indexed) with new_text.
     /// If any of the arguments is an array it works element by element.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_replace(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 4 {
             return CalcResult::new_args_number_error(cell);

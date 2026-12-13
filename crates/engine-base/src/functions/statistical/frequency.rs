@@ -17,11 +17,7 @@ impl<'a> Model<'a> {
             },
             CalcResult::Array(arr) => match self.values_from_array(arr) {
                 Ok(v) => Ok(v.into_iter().flatten().collect()),
-                Err(e) => Err(CalcResult::new_error(
-                    Error::VALUE,
-                    cell,
-                    format!("{:?}", e),
-                )),
+                Err(e) => Err(CalcResult::new_error(e.clone(), cell, format!("{:?}", e))),
             },
             CalcResult::Number(n) => Ok(vec![n]),
             CalcResult::EmptyCell | CalcResult::EmptyArg => Ok(vec![]),
@@ -36,6 +32,7 @@ impl<'a> Model<'a> {
     // FREQUENCY(data_array, bins_array)
     // Returns a vertical array: result[i] = count of values in the i-th bin interval.
     // The result has one more element than bins_array.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_frequency(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);

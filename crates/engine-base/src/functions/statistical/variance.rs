@@ -6,6 +6,7 @@ use crate::{
 };
 
 impl<'a> Model<'a> {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_var_p(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // A union of references, `(A1:A3,C1:C3)`, is taken area by area
         let args = self.union_areas_as_arguments(args, cell);
@@ -100,6 +101,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(stats.var_p())
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_var_s(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // A union of references, `(A1:A3,C1:C3)`, is taken area by area
         let args = self.union_areas_as_arguments(args, cell);
@@ -194,6 +196,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(stats.var_s())
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_vara(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -292,6 +295,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(stats.var_s())
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_varpa(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);

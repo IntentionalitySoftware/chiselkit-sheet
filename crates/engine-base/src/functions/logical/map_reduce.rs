@@ -23,6 +23,7 @@ impl<'a> Model<'a> {
     ///
     /// Applies the lambda element-wise across one or more arrays of equal dimensions.
     /// The lambda receives one scalar value from each array per call.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_map(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -82,6 +83,7 @@ impl<'a> Model<'a> {
     /// Accumulates a result by applying the lambda to each element of `array`.
     /// The lambda takes `(accumulator, current_value)` and returns the new accumulator.
     /// With 2 arguments the first element of the array seeds the accumulator.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_reduce(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);

@@ -24,6 +24,7 @@ impl<'a> Model<'a> {
     /// Like REDUCE but returns an array of all intermediate accumulated values
     /// rather than just the final one. The output has the same shape as `array`.
     /// With 2 arguments the first element seeds the accumulator (not included in output).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_scan(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);

@@ -157,10 +157,7 @@ fn only_declared_tools_dispatch_and_refusals_commit_nothing() {
     )));
     assert_eq!(facade.tx(), 1);
     let read = structured(facade.call("review_1", &json!({}), 0, 0));
-    assert_eq!(
-        read,
-        json!({"exposure": number(20.0), "loop": ["error", "#CIRC!"]})
-    );
+    assert_eq!(read, json!({"exposure": number(20.0), "loop": number(7.0)}));
     let moved = structured(facade.call("book_lots", &json!({"units": 9}), 1_740_787_200_000, 227));
     assert_eq!(moved["exposure"], number(30.0));
     assert_eq!(facade.tx(), 2);
@@ -217,7 +214,7 @@ fn replay_rebuilds_the_identical_workbook_under_new_host_inputs() {
     forged[0].ops.pop();
     assert_eq!(
         Facade::restore(&bundle, &forged).err().unwrap().code,
-        "InvalidJournal"
+        "BundleMismatch"
     );
     assert_eq!(
         Facade::restore(&bundle, &live.journal()[1..])
@@ -314,5 +311,91 @@ fn generation_reads_bounds_by_type_and_advertises_them_exactly() {
         "\"maximum\":1e+21",
     ] {
         assert!(listed.contains(advertised), "{advertised} in {listed}");
+    }
+}
+
+#[test]
+fn a_checkpoint_resumes_the_committed_head_and_a_bad_one_is_refused() {
+    let bundle = generated(&spec(3)).unwrap();
+    let mut live = Facade::load(&bundle, 1_704_067_200_000, 73).unwrap();
+    for (i, units) in [9, 4, 7].into_iter().enumerate() {
+        structured(live.call(
+            "book_lots",
+            &json!({"units": units}),
+            1_740_787_200_000 + i as i64,
+            227 + i as u64,
+        ));
+    }
+    let checkpoint = live.checkpoint();
+    let digest = live.state_digest();
+    structured(live.call(
+        "book_lots",
+        &json!({"units": 5, "rate": 0.5}),
+        1_740_787_300_000,
+        300,
+    ));
+    let journal = live.journal().to_vec();
+    let mut resumed = Facade::resume(&bundle, &journal, &checkpoint, &digest, false).unwrap();
+    assert_eq!(resumed.base(), 4);
+    assert_eq!(resumed.tx(), live.tx());
+    assert_eq!(resumed.journal_since(4), &journal[4..]);
+    assert_eq!(resumed.state_digest(), live.state_digest());
+    assert_eq!(
+        structured(resumed.call("book_lots", &json!({"units": 1}), 5, 5)),
+        structured(live.call("book_lots", &json!({"units": 1}), 5, 5))
+    );
+    assert_eq!(resumed.journal_since(5), live.journal_since(5));
+    let wrong = "0".repeat(64);
+    for (checkpoint, digest) in [
+        (checkpoint.as_str(), wrong.as_str()),
+        ("\0\0\0", digest.as_str()),
+    ] {
+        assert_eq!(
+            Facade::resume(&bundle, &journal, checkpoint, digest, false)
+                .err()
+                .unwrap()
+                .code,
+            "SnapshotMismatch"
+        );
+    }
+}
+
+#[test]
+fn a_changed_bundle_is_a_mismatch_until_its_edits_are_rebased() {
+    let bundle = generated(&spec(3)).unwrap();
+    let mut live = Facade::load(&bundle, 1_704_067_200_000, 73).unwrap();
+    structured(live.call("book_lots", &json!({"units": 9}), 1_740_787_200_000, 227));
+    let mut book = book();
+    book["cells"][0][3] = json!("As of (v2)");
+    let changed = generate(&book.to_string(), &spec(3).to_string(), 1_000_000).unwrap();
+    assert_eq!(
+        Facade::restore(&changed, live.journal())
+            .err()
+            .unwrap()
+            .code,
+        "BundleMismatch"
+    );
+    let rebased = Facade::restore_rebased(&changed, live.journal()).unwrap();
+    assert_eq!(rebased.tx(), live.tx());
+    assert_ne!(rebased.state_digest(), live.state_digest());
+    let mut over = live.journal().to_vec();
+    over[1].tx_id = 5;
+    assert_eq!(
+        Facade::restore_rebased(&changed, &over).err().unwrap().code,
+        "MigrationFailed"
+    );
+}
+
+#[test]
+fn the_result_size_is_measured_without_serializing() {
+    for structured in [
+        json!({}),
+        json!({"a": ["text", "\u{1}\"\\\n\t\u{8}\u{c}\r é €😀"], "b": ["number", "4000000000000000"]}),
+        json!({"t": ["text", "\u{1}".repeat(1000)]}),
+    ] {
+        let Outcome::Result(result) = success(structured.clone()) else {
+            unreachable!()
+        };
+        assert_eq!(result_size(&structured), result.to_string().len());
     }
 }

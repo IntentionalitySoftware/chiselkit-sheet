@@ -11,6 +11,7 @@ impl<'a> Model<'a> {
     ///
     /// Returns the specified columns from an array or range.
     /// Column numbers are 1-based; negative numbers select from the right.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_choosecols(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -33,7 +34,7 @@ impl<'a> Model<'a> {
                 Ok(n) => n as i64,
                 Err(e) => return e,
             };
-            if n == 0 || n.abs() > num_cols {
+            if n == 0 || n.unsigned_abs() > num_cols as u64 {
                 return CalcResult::new_error(
                     Error::VALUE,
                     cell,
@@ -62,6 +63,7 @@ impl<'a> Model<'a> {
     ///
     /// Returns the specified rows from an array or range.
     /// Row numbers are 1-based; negative numbers select from the bottom.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_chooserows(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -84,7 +86,7 @@ impl<'a> Model<'a> {
                 Ok(n) => n as i64,
                 Err(e) => return e,
             };
-            if n == 0 || n.abs() > num_rows {
+            if n == 0 || n.unsigned_abs() > num_rows as u64 {
                 return CalcResult::new_error(
                     Error::VALUE,
                     cell,

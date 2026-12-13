@@ -6,6 +6,7 @@ use crate::{
 
 impl<'a> Model<'a> {
     // CORREL(array1, array2) - Returns the correlation coefficient of two data sets
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_correl(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let (_, _, values_left, values_right) = match self.fn_get_two_matrices(args, cell) {
             Ok(s) => s,
@@ -44,6 +45,7 @@ impl<'a> Model<'a> {
     }
 
     // SLOPE(known_y's, known_x's) - Returns the slope of the linear regression line
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_slope(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let (_rows, _cols, values_y, values_x) = match self.fn_get_two_matrices(args, cell) {
             Ok(s) => s,
@@ -82,6 +84,7 @@ impl<'a> Model<'a> {
     }
 
     // INTERCEPT(known_y's, known_x's) - Returns the y-intercept of the linear regression line
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_intercept(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let (_rows, _cols, values_y, values_x) = match self.fn_get_two_matrices(args, cell) {
             Ok(s) => s,
@@ -121,6 +124,7 @@ impl<'a> Model<'a> {
     }
 
     // STEYX(known_y's, known_x's) - Returns the standard error of the predicted y-values
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_steyx(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let (_rows, _cols, values_y, values_x) = match self.fn_get_two_matrices(args, cell) {
             Ok(s) => s,

@@ -1,4 +1,5 @@
 use statrs::distribution::{Continuous, ContinuousCDF, FisherSnedecor};
+use statrs::function::beta::checked_beta_reg;
 
 use crate::expressions::types::CellReferenceIndex;
 use crate::functions::statistical::t_dist::sample_var;
@@ -6,8 +7,28 @@ use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
 
+/// M9: the lower and upper tails of the F distribution at `x`. statrs takes
+/// the beta argument as d1·x / (d1·x + d2), which is NaN once d1·x or the sum
+/// overflows, and then panics in `beta_reg`. Where it overflows, the argument
+/// comes from r = d2 / (d1·x) instead; elsewhere statrs answers unchanged.
+fn f_tails(dist: &FisherSnedecor, d1: f64, d2: f64, x: f64) -> (f64, f64) {
+    let a = d1 * x;
+    if a.is_finite() && (a + d2).is_finite() {
+        let cdf = dist.cdf(x);
+        return (cdf, 1.0 - cdf);
+    }
+    let r = (d2 / d1) / x;
+    let lower = checked_beta_reg(d1 / 2.0, d2 / 2.0, 1.0 / (1.0 + r)).unwrap_or(f64::NAN);
+    let upper = checked_beta_reg(d2 / 2.0, d1 / 2.0, r / (1.0 + r)).unwrap_or(f64::NAN);
+    // A tail below Excel's smallest number (2.2251E-308) has lost its digits
+    // in `beta_reg`; Excel has no such numbers and shows 0
+    let flush = |p: f64| if p.abs() < f64::MIN_POSITIVE { 0.0 } else { p };
+    (flush(lower), flush(upper))
+}
+
 impl<'a> Model<'a> {
     // FISHER(x) = 0.5 * ln((1 + x) / (1 - x))
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_fisher(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -41,6 +62,7 @@ impl<'a> Model<'a> {
     }
 
     // FISHERINV(y) = (e^(2y) - 1) / (e^(2y) + 1) = tanh(y)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_fisher_inv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -66,6 +88,7 @@ impl<'a> Model<'a> {
     }
 
     // F.DIST(x, deg_freedom1, deg_freedom2, cumulative)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_f_dist(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 4 {
             return CalcResult::new_args_number_error(cell);
@@ -113,7 +136,11 @@ impl<'a> Model<'a> {
             }
         };
 
-        let result = if cumulative { dist.cdf(x) } else { dist.pdf(x) };
+        let result = if cumulative {
+            f_tails(&dist, df1, df2, x).0
+        } else {
+            dist.pdf(x)
+        };
 
         if result.is_nan() || result.is_infinite() {
             return CalcResult::new_error(
@@ -126,6 +153,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_f_dist_rt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // F.DIST.RT(x, deg_freedom1, deg_freedom2)
         if args.len() != 3 {
@@ -173,7 +201,7 @@ impl<'a> Model<'a> {
         };
 
         // Right-tail probability: P(F > x) = 1 - CDF(x)
-        let result = 1.0 - dist.cdf(x);
+        let result = f_tails(&dist, df1, df2, x).1;
 
         if result.is_nan() || result.is_infinite() || result < 0.0 {
             return CalcResult::new_error(
@@ -187,6 +215,7 @@ impl<'a> Model<'a> {
     }
 
     // F.INV(probability, deg_freedom1, deg_freedom2)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_f_inv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -241,6 +270,7 @@ impl<'a> Model<'a> {
     }
 
     // F.INV.RT(probability, deg_freedom1, deg_freedom2)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_f_inv_rt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -299,6 +329,7 @@ impl<'a> Model<'a> {
     }
 
     // F.TEST(array1, array2)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_f_test(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -311,12 +342,9 @@ impl<'a> Model<'a> {
             },
             CalcResult::Array(a) => match self.values_from_array(a) {
                 Ok(v) => v,
+                // M9: an error element is that error, as in Excel
                 Err(error) => {
-                    return CalcResult::new_error(
-                        Error::VALUE,
-                        cell,
-                        format!("Error in first array: {:?}", error),
-                    );
+                    return CalcResult::new_error(error, cell, "Error in first array".to_string());
                 }
             },
             _ => {
@@ -336,12 +364,9 @@ impl<'a> Model<'a> {
             },
             CalcResult::Array(a) => match self.values_from_array(a) {
                 Ok(v) => v,
+                // M9: an error element is that error, as in Excel
                 Err(error) => {
-                    return CalcResult::new_error(
-                        Error::VALUE,
-                        cell,
-                        format!("Error in second array: {:?}", error),
-                    );
+                    return CalcResult::new_error(error, cell, "Error in second array".to_string());
                 }
             },
             _ => {
@@ -401,7 +426,7 @@ impl<'a> Model<'a> {
         };
 
         // One-tailed right-tail probability
-        let tail = 1.0 - dist.cdf(f);
+        let tail = f_tails(&dist, df1, df2, f).1;
         // F.TEST is two-tailed: p = 2 * tail (with F >= 1)
         let mut p = 2.0 * tail;
 

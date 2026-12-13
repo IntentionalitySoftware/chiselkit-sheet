@@ -3,8 +3,11 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
-use engine_core::{session::Definition, MutationDiff, Workbook};
-use ironcalc::{export::save_xlsx_to_writer, import::load_from_xlsx_bytes};
+use engine_core::{session::Definition, CellChange, MutationDiff, Workbook};
+use ironcalc::{
+    export::save_xlsx_to_writer_with_calc,
+    import::{load_calc_properties_from_xlsx_bytes, load_from_xlsx_bytes, CalcProperties},
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -14,6 +17,10 @@ mod binding_property;
 pub const SESSION_ABI: u32 = 1;
 const REPLAY_VERSION: u32 = 1;
 const INVALID: &str = "InvalidRequest";
+/// Excel's cell text limit, in UTF-16 code units.
+const MAX_CELL_TEXT: usize = 32_767;
+/// The largest delta JSON one apply may commit (4 MiB).
+const MAX_DELTA: usize = 4 * 1024 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Default)]
@@ -25,6 +32,8 @@ pub struct Sessions {
 struct Session {
     book: Workbook,
     base_id: String,
+    /// The calculation settings of the opened file, written back on export.
+    calc: CalcProperties,
 }
 
 fn text<'a>(object: &'a Value, key: &str) -> Result<&'a str> {
@@ -64,6 +73,61 @@ fn ok(payload: Value) -> Vec<u8> {
     let mut response = Value::Object(Default::default());
     response["ok"] = payload;
     response.to_string().into_bytes()
+}
+
+macro_rules! json_to {
+    ($out:expr, $value:expr) => {
+        serde_json::to_writer($out, $value).map_err(|_| INVALID)
+    };
+}
+
+/// An apply's response, written straight to JSON (a diff at the 1E6-cell
+/// cap is too large to build as a `Value` first). The bytes equal
+/// `ok(json!({"diff":..., "delta":...}))`: keys in sorted order, compact.
+fn applied(diff: &MutationDiff, base_id: &str, request: &Value) -> Result<Vec<u8>> {
+    let tx = diff.tx_id.to_string();
+    let mut out = Vec::new();
+    out.extend_from_slice(br#"{"ok":{"delta":{"base_id":"#);
+    json_to!(&mut out, base_id)?;
+    out.extend_from_slice(br#","clock_ms":"#);
+    json_to!(&mut out, &request["clock_ms"])?;
+    out.extend_from_slice(br#","edits":"#);
+    json_to!(&mut out, &request["edits"])?;
+    out.extend_from_slice(br#","seed":"#);
+    json_to!(&mut out, &request["seed"])?;
+    out.extend_from_slice(br#","tx_id":"#);
+    json_to!(&mut out, &tx)?;
+    out.extend_from_slice(
+        format!(r#","version":{REPLAY_VERSION}}},"diff":{{"changed_inputs":"#).as_bytes(),
+    );
+    write_changes(&mut out, &diff.changed_inputs)?;
+    out.extend_from_slice(br#","recomputed_dependents":"#);
+    write_changes(&mut out, &diff.recomputed_dependents)?;
+    out.extend_from_slice(br#","tx_id":"#);
+    json_to!(&mut out, &tx)?;
+    out.extend_from_slice(b"}}}");
+    Ok(out)
+}
+
+/// `[CellChange]` as `serde_json::to_value` orders it: keys sorted.
+fn write_changes(out: &mut Vec<u8>, changes: &[CellChange]) -> Result<()> {
+    out.push(b'[');
+    for (i, change) in changes.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(br#"{"after":"#);
+        json_to!(&mut *out, &change.after)?;
+        out.extend_from_slice(br#","before":"#);
+        json_to!(&mut *out, &change.before)?;
+        out.extend_from_slice(format!(r#","col":{},"formula_hash":"#, change.col).as_bytes());
+        json_to!(&mut *out, &change.formula_hash)?;
+        out.extend_from_slice(
+            format!(r#","row":{},"sheet_id":{}}}"#, change.row, change.sheet_id).as_bytes(),
+        );
+    }
+    out.push(b']');
+    Ok(())
 }
 
 impl Sessions {
@@ -121,19 +185,16 @@ impl Sessions {
             "read" => session.read(request)?,
             "apply" => {
                 let diff = session.apply(request)?;
-                let tx = diff.tx_id.to_string();
-                json!({
-                    "diff":{"tx_id":tx, "changed_inputs":diff.changed_inputs,
-                        "recomputed_dependents":diff.recomputed_dependents},
-                    "delta":{"version":REPLAY_VERSION, "base_id":session.base_id,
-                        "tx_id":tx, "clock_ms":request["clock_ms"], "seed":request["seed"],
-                        "edits":request["edits"]}
-                })
+                return applied(&diff, &session.base_id, request);
             }
             "export" => {
-                return save_xlsx_to_writer(book.model(), Cursor::new(Vec::new()))
-                    .map(Cursor::into_inner)
-                    .map_err(|_| "ExportFailed")
+                return save_xlsx_to_writer_with_calc(
+                    book.model(),
+                    &session.calc,
+                    Cursor::new(Vec::new()),
+                )
+                .map(Cursor::into_inner)
+                .map_err(|_| "ExportFailed")
             }
             _ => return Err(INVALID),
         };
@@ -162,17 +223,26 @@ impl Sessions {
         if op == "restore" && text(source, "id")? != base_id {
             return Err("BaseMismatch");
         }
-        let book = match kind {
-            "empty" => Workbook::new().map_err(|_| "InvalidEdit")?,
+        let (book, calc) = match kind {
+            "empty" => (
+                Workbook::new().map_err(|_| "InvalidEdit")?,
+                CalcProperties::default(),
+            ),
             "xlsx" => {
                 let file = load_from_xlsx_bytes(xlsx, "workbook", "en", "UTC")
                     .map_err(|e| engine_error(&e.to_string(), "InvalidXlsx"))?;
-                Workbook::from_import(file, clock, seed)
-                    .map_err(|e| engine_error(&e, "InvalidXlsx"))?
+                let calc = load_calc_properties_from_xlsx_bytes(xlsx).map_err(|_| "InvalidXlsx")?;
+                let book = Workbook::from_import(file, clock, seed)
+                    .map_err(|e| engine_error(&e, "InvalidXlsx"))?;
+                (book, calc)
             }
             _ => return Err(INVALID),
         };
-        let mut session = Session { book, base_id };
+        let mut session = Session {
+            book,
+            base_id,
+            calc,
+        };
         if op == "restore" {
             for (i, delta) in request["deltas"]
                 .as_array()
@@ -203,6 +273,20 @@ impl Session {
         let edits = request["edits"].as_array().ok_or(INVALID)?;
         if edits.len() > 500 {
             return Err("BatchLimitExceeded");
+        }
+        if edits.iter().any(|edit| {
+            edit["input"].as_str().is_some_and(|input| {
+                let text = input.strip_prefix('\'').unwrap_or(input);
+                text.len() > MAX_CELL_TEXT && text.encode_utf16().count() > MAX_CELL_TEXT
+            })
+        }) {
+            return Err("CellTooLong");
+        }
+        let delta = json!({"version":REPLAY_VERSION, "base_id":self.base_id,
+            "tx_id":u64::MAX.to_string(), "clock_ms":request["clock_ms"], "seed":request["seed"],
+            "edits":edits});
+        if serde_json::to_string(&delta).map_err(|_| INVALID)?.len() > MAX_DELTA {
+            return Err("DeltaTooLarge");
         }
         let ops = edits
             .iter()

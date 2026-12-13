@@ -1,11 +1,20 @@
 use crate::{Cell, Value, Workbook};
 use ironcalc_base::{cell::CellValue, types::CellType, Model};
 
-pub struct Oracle(Model<'static>);
+pub struct Oracle(Model<'static>, crate::register::Cancellation);
+
+#[cfg(test)]
+impl Oracle {
+    /// Pristine IronCalc without the register cut, for the controls that need the raw answer.
+    pub(crate) fn write_uncut(&mut self, p: Cell, input: &str) -> Result<(), String> {
+        self.0
+            .set_user_input(p.sheet, p.row, p.column, input.into())
+    }
+}
 
 impl Workbook for Oracle {
     fn empty() -> Result<Self, String> {
-        Model::new_empty("Book1", "en", "UTC", "en").map(Self)
+        Model::new_empty("Book1", "en", "UTC", "en").map(|m| Self(m, Default::default()))
     }
 
     fn add_sheet(&mut self, name: &str) -> Result<(), String> {
@@ -13,12 +22,12 @@ impl Workbook for Oracle {
     }
 
     fn write(&mut self, p: Cell, input: &str) -> Result<(), String> {
-        self.0
-            .set_user_input(p.sheet, p.row, p.column, input.into())
+        self.1
+            .set_input(&mut self.0, p.sheet, p.row, p.column, input)
     }
 
     fn evaluate(&mut self) -> Result<(), String> {
-        self.0.evaluate();
+        self.1.evaluate(&mut self.0);
         Ok(())
     }
 

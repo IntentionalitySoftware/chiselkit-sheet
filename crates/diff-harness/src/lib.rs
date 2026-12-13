@@ -1,7 +1,13 @@
 //! M1's native differential gate. Both gates run exactly the same scenarios.
 
+#[cfg(test)]
+mod cancellation;
+#[cfg(test)]
+mod nan_render;
 mod cases;
 mod oracle;
+#[path = "../register.rs"]
+pub mod register;
 mod surface;
 
 use proptest::test_runner::{Config, RngSeed, TestCaseError, TestRunner};
@@ -236,5 +242,95 @@ mod tests {
             error.contains("candidate spills: batch 1 Sheet1!R2C2: expected Number("),
             "{error}"
         );
+    }
+
+    fn excel(value: &register::Json) -> Value {
+        let v = value.array();
+        match v[0].str() {
+            "number" => Value::Number(u64::from_str_radix(v[1].str(), 16).unwrap()),
+            "text" => Value::Text(v[1].str().to_owned()),
+            "error" => Value::Error(v[1].str().to_owned()),
+            "boolean" => Value::Boolean(v[1] == register::Json::Bool(true)),
+            other => panic!("unexpected Excel value {other}"),
+        }
+    }
+
+    fn a1(reference: &str) -> Cell {
+        let split = reference.find(|c: char| c.is_ascii_digit()).unwrap();
+        let column = reference[..split]
+            .bytes()
+            .fold(0, |n, b| n * 26 + i32::from(b - b'A' + 1));
+        Cell::new(0, reference[split..].parse().unwrap(), column)
+    }
+
+    #[test]
+    fn register_cut_gives_every_listed_formula_its_excel_value() {
+        assert!(register::deviations().len() > 60);
+        for d in register::deviations() {
+            for input in [d.formula.as_str(), &format!(" {} ", d.formula), &d.oracle_input] {
+                let mut book = Oracle::empty().unwrap();
+                for (reference, text) in &d.cells {
+                    book.write(a1(reference), text).unwrap();
+                }
+                book.write(Cell::new(0, 1, 1), input).unwrap();
+                book.evaluate().unwrap();
+                assert_eq!(
+                    book.read(Cell::new(0, 1, 1)).unwrap(),
+                    excel(&d.excel),
+                    "{} via {input:?}",
+                    d.id
+                );
+            }
+        }
+        assert_eq!(register::oracle_input("=ISERROR(ACOS({3}))"), None);
+        assert_eq!(register::oracle_input("=1+1"), None);
+    }
+
+    #[test]
+    fn register_cut_grades_a_listed_cell_by_excel_and_its_dependents_by_pristine() {
+        struct Uncut(Oracle);
+        impl Workbook for Uncut {
+            fn empty() -> Result<Self, String> {
+                Oracle::empty().map(Self)
+            }
+            fn add_sheet(&mut self, name: &str) -> Result<(), String> {
+                self.0.add_sheet(name)
+            }
+            fn write(&mut self, cell: Cell, input: &str) -> Result<(), String> {
+                self.0.write_uncut(cell, input)
+            }
+            fn evaluate(&mut self) -> Result<(), String> {
+                self.0.evaluate()
+            }
+            fn read(&self, cell: Cell) -> Result<Value, String> {
+                self.0.read(cell)
+            }
+        }
+        let listed = "=ISERROR(ACOS({2}))";
+        assert!(register::deviations().iter().any(|d| d.formula == listed));
+        let case = |formula: &str, a1: bool| Case {
+            name: "register-cut",
+            sheets: 1,
+            rows: 1,
+            columns: 2,
+            batches: vec![Batch {
+                edits: vec![
+                    (Cell::new(0, 1, 1), formula.to_owned()),
+                    (Cell::new(0, 1, 2), "=NOT(A1)".to_owned()),
+                ],
+                witnesses: vec![
+                    (Cell::new(0, 1, 1), Value::Boolean(a1)),
+                    (Cell::new(0, 1, 2), Value::Boolean(!a1)),
+                ],
+            }],
+        };
+        compare::<Oracle>(&case(listed, true)).unwrap();
+        let error = compare::<Uncut>(&case(listed, true)).unwrap_err();
+        assert_eq!(
+            error,
+            "candidate register-cut: batch 0 Sheet1!R1C1: expected Boolean(true), got Boolean(false)"
+        );
+        compare::<Oracle>(&case("=ISERROR(ACOS({3}))", false)).unwrap();
+        compare::<Uncut>(&case("=ISERROR(ACOS({3}))", false)).unwrap();
     }
 }

@@ -97,9 +97,31 @@ pub fn tools(facade: &Facade) -> Vec<Tool> {
     serde_json::from_value(facade.tools().clone()).expect("facade tools are MCP tools")
 }
 
+/// A write whose result is over [`engine_facade::MAX_RESULT`] bytes: its
+/// transaction is applied to the facade but must not commit, so the host
+/// discards the facade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResultTooLarge(pub usize);
+
+impl ResultTooLarge {
+    /// The typed refusal: `{"code":"ResultTooLarge","message":...}`.
+    pub fn to_json(self) -> String {
+        json!({
+            "code": "ResultTooLarge",
+            "message": format!(
+                "the write's result would be {} bytes, over the {}-byte bound; nothing was committed",
+                self.0,
+                engine_facade::MAX_RESULT
+            ),
+        })
+        .to_string()
+    }
+}
+
 /// A `tools/call` through the facade, given the client's arguments text: a
 /// result, the unknown-tool error, or `-32602` for an argument literal that
-/// denotes no value of its parameter's type.
+/// denotes no value of its parameter's type. A write whose result is too
+/// large is an internal error carrying the typed refusal.
 pub fn call_tool(
     facade: &mut Facade,
     name: &str,
@@ -107,7 +129,24 @@ pub fn call_tool(
     clock_ms: i64,
     seed: u64,
 ) -> Result<CallToolResult, ErrorData> {
-    match facade.call_text(name, arguments, clock_ms, seed) {
+    call_bounded(facade, name, arguments, clock_ms, seed).unwrap_or_else(|too_large| {
+        Err(ErrorData::internal_error(
+            "ResultTooLarge",
+            serde_json::from_str(&too_large.to_json()).ok(),
+        ))
+    })
+}
+
+/// [`call_tool`], with a too-large write result apart.
+fn call_bounded(
+    facade: &mut Facade,
+    name: &str,
+    arguments: &str,
+    clock_ms: i64,
+    seed: u64,
+) -> Result<Result<CallToolResult, ErrorData>, ResultTooLarge> {
+    Ok(match facade.call_text(name, arguments, clock_ms, seed) {
+        Outcome::ResultTooLarge(size) => return Err(ResultTooLarge(size)),
         Outcome::UnknownTool => Err(ErrorData::invalid_params(
             format!("Unknown tool: {name}"),
             None,
@@ -118,7 +157,7 @@ pub fn call_tool(
         )),
         Outcome::Result(result) => serde_json::from_value(result)
             .map_err(|e| ErrorData::internal_error(format!("invalid tool result: {e}"), None)),
-    }
+    })
 }
 
 /// An error response. JSON-RPC 2.0 requires `"id":null` when the request's ID
@@ -322,13 +361,16 @@ fn unrepresentable(message: &[u8], detail: String) -> Route {
 mod host;
 mod scan;
 
-pub use host::{HostConfig, HostInputs};
+pub use host::{HostConfig, HostInputs, Migrate};
 
 pub trait CallHost {
     type Error;
     fn lookup(&self, key: u64) -> Result<Option<String>, Self::Error>;
     fn edit_inputs(&self) -> Result<(i64, u64), Self::Error>;
     fn applied(&self, key: u64, result: &str);
+    /// The error [`Endpoint::handle`] returns for a write whose result is too
+    /// large; the host must discard the facade, whose state includes it.
+    fn too_large(&self, refusal: ResultTooLarge) -> Self::Error;
 }
 
 fn keyed_reply(id: &RequestId, result: &str) -> String {
@@ -383,7 +425,12 @@ impl Endpoint {
                             }
                         }
                         let (clock_ms, seed) = host.edit_inputs()?;
-                        let result = call_tool(&mut self.facade, &name, &arguments, clock_ms, seed);
+                        let result =
+                            match call_bounded(&mut self.facade, &name, &arguments, clock_ms, seed)
+                            {
+                                Ok(result) => result,
+                                Err(too_large) => return Err(host.too_large(too_large)),
+                            };
                         if result.as_ref().is_ok_and(|r| r.is_error != Some(true)) {
                             applied_key = key;
                         }

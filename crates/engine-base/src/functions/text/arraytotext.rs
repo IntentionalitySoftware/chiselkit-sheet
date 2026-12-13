@@ -10,6 +10,7 @@ impl<'a> Model<'a> {
     /// ARRAYTOTEXT(array, [format])
     /// format=0 (default, concise): values joined with "," (columns) and ";" (rows)
     /// format=1 (strict): same but wrapped in {} and strings are quoted
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_arraytotext(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 2 {
             return CalcResult::new_args_number_error(cell);
@@ -34,11 +35,14 @@ impl<'a> Model<'a> {
                 return CalcResult::String(format_array_value(&ArrayNode::Number(n), strict));
             }
             CalcResult::String(s) => {
-                return CalcResult::String(if strict {
-                    format!("\"{}\"", s.replace('"', "\"\""))
-                } else {
-                    s
-                });
+                return crate::cast::capped_text(
+                    if strict {
+                        format!("\"{}\"", s.replace('"', "\"\""))
+                    } else {
+                        s
+                    },
+                    cell,
+                );
             }
             CalcResult::Boolean(b) => {
                 return CalcResult::String(if b {
@@ -80,7 +84,7 @@ impl<'a> Model<'a> {
                 .collect();
             elements.join(", ")
         };
-        CalcResult::String(result)
+        crate::cast::capped_text(result, cell)
     }
 }
 

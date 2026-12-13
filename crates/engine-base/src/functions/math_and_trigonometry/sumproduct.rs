@@ -16,6 +16,7 @@ impl<'a> Model<'a> {
     /// Multiplies corresponding elements across all arrays and returns the sum.
     /// Non-numeric values (text, booleans, empty) are treated as 0.
     /// All arrays must have the same dimensions; a mismatch yields `#VALUE!`.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_sumproduct(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);

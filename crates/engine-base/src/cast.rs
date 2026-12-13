@@ -52,11 +52,63 @@ impl FromArrayNode for String {
     }
 }
 
+/// M9: a number that is not finite is `#NUM!` as an array element too, as it
+/// is produced, like the result of a single cell, so no NaN or infinity
+/// reaches another function.
+pub(crate) fn finite_node(x: f64) -> ArrayNode {
+    if x.is_finite() {
+        ArrayNode::Number(x)
+    } else {
+        ArrayNode::Error(Error::NUM)
+    }
+}
+
+/// M9: Excel's limit on the length of a text, in UTF-16 code units.
+pub(crate) const MAX_TEXT: usize = 32767;
+
+/// Whether `text` is past [`MAX_TEXT`].
+pub(crate) fn text_too_long(text: &str) -> bool {
+    text.len() > MAX_TEXT && text.encode_utf16().count() > MAX_TEXT
+}
+
+/// M9: a text past Excel's 32,767 characters is `#VALUE!`, as it is
+/// produced, like the result of `&`.
+#[inline(never)]
+pub(crate) fn capped_text(text: String, cell: CellReferenceIndex) -> CalcResult {
+    if text_too_long(&text) {
+        return CalcResult::new_error(
+            Error::VALUE,
+            cell,
+            "Text is longer than 32,767 characters".to_string(),
+        );
+    }
+    CalcResult::String(text)
+}
+
+/// [`capped_text`] for an array element.
+pub(crate) fn capped_node(node: ArrayNode) -> ArrayNode {
+    match node {
+        ArrayNode::String(text) if text_too_long(&text) => ArrayNode::Error(Error::VALUE),
+        node => node,
+    }
+}
+
+/// [`finite_node`] over every element of an array built in place.
+#[inline(never)]
+#[allow(clippy::ptr_arg)]
+pub(crate) fn finite_elements(array: &mut Vec<Vec<ArrayNode>>) {
+    for node in array.iter_mut().flatten() {
+        if matches!(node, ArrayNode::Number(n) if !n.is_finite()) {
+            *node = ArrayNode::Error(Error::NUM);
+        }
+    }
+}
+
 /// Collapses a scalar [`CalcResult`] into a single array element.
 /// Ranges, arrays and lambdas cannot be a single element, so they become `#VALUE!`.
 pub(crate) fn calc_result_to_array_node(result: CalcResult) -> ArrayNode {
     match result {
-        CalcResult::Number(n) => ArrayNode::Number(n),
+        CalcResult::Number(n) => finite_node(n),
         CalcResult::Boolean(b) => ArrayNode::Boolean(b),
         CalcResult::String(s) => ArrayNode::String(s),
         CalcResult::Error { error, .. } => ArrayNode::Error(error),
@@ -263,12 +315,7 @@ impl<'a> Model<'a> {
         cell: CellReferenceIndex,
         op: impl Fn(f64) -> Result<f64, Error>,
     ) -> CalcResult {
-        self.apply_number_unary_node(
-            value,
-            cell,
-            |f| op(f).map(ArrayNode::Number),
-            CalcResult::Number,
-        )
+        self.apply_number_unary_node(value, cell, |f| op(f).map(finite_node), CalcResult::Number)
     }
 
     /// Like [`Self::apply_number_unary`] for transforms from a number to a text,

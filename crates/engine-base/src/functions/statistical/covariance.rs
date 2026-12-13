@@ -4,6 +4,7 @@ use crate::{
 };
 
 impl<'a> Model<'a> {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_covariance_p(
         &mut self,
         args: &[Node],
@@ -22,7 +23,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(error) => {
                     return CalcResult::new_error(
-                        Error::VALUE,
+                        error.clone(),
                         cell,
                         format!("Error in first array: {:?}", error),
                     );
@@ -46,7 +47,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(error) => {
                     return CalcResult::new_error(
-                        Error::VALUE,
+                        error.clone(),
                         cell,
                         format!("Error in second array: {:?}", error),
                     );
@@ -133,6 +134,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(cov)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_covariance_s(
         &mut self,
         args: &[Node],
@@ -151,7 +153,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(error) => {
                     return CalcResult::new_error(
-                        Error::VALUE,
+                        error.clone(),
                         cell,
                         format!("Error in first array: {:?}", error),
                     );
@@ -175,7 +177,7 @@ impl<'a> Model<'a> {
                 Ok(v) => v,
                 Err(error) => {
                     return CalcResult::new_error(
-                        Error::VALUE,
+                        error.clone(),
                         cell,
                         format!("Error in second array: {:?}", error),
                     );

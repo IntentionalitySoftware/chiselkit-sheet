@@ -38,6 +38,44 @@ struct Complex {
     suffix: Suffix,
 }
 
+impl Complex {
+    /// M9: a part that is not finite (or overflows when shown at 15 digits)
+    /// is #NUM!, never "NaN" or "inf" text.
+    /// Whether both parts render as finite numbers.
+    fn is_finite(&self) -> bool {
+        to_precision(self.x, 15).is_finite() && to_precision(self.y, 15).is_finite()
+    }
+
+    fn into_result(self, cell: CellReferenceIndex) -> CalcResult {
+        if self.is_finite() {
+            CalcResult::String(self.to_string())
+        } else {
+            CalcResult::new_error(Error::NUM, cell, "Number out of range".to_string())
+        }
+    }
+}
+
+/// M9 (m9.md §3.1): IMSECH (or IMCSCH when `of_sinh`) where pristine's own
+/// result has a non-finite part (cosh² x overflows for |x| ≥ 356). The
+/// contract's f64 sequence, in exactly this order.
+fn scaled_reciprocal(x: f64, y: f64, of_sinh: bool) -> (f64, f64) {
+    let s = (-x.abs()).exp();
+    let c = 1.0 + s * s;
+    let sign = if x > 0.0 {
+        1.0
+    } else if x < 0.0 {
+        -1.0
+    } else {
+        0.0
+    };
+    let h = sign * (1.0 - s * s);
+    let k = y.cos();
+    let n = y.sin();
+    let (a, b) = if of_sinh { (h, c) } else { (c, h) };
+    let d = a * a * k * k + b * b * n * n;
+    (2.0 * s * a * k / d, -2.0 * s * b * n / d)
+}
+
 impl fmt::Display for Complex {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let x = to_precision(self.x, 15);
@@ -198,6 +236,7 @@ impl<'a> Model<'a> {
         }
     }
     // COMPLEX(real_num, i_num, [suffix])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_complex(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(2..=3).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -232,9 +271,10 @@ impl<'a> Model<'a> {
         };
 
         let complex = Complex { x, y, suffix };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imabs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -246,6 +286,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(f64::sqrt(x * x + y * y))
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imaginary(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -256,6 +297,7 @@ impl<'a> Model<'a> {
         };
         CalcResult::Number(y)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imargument(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -270,6 +312,7 @@ impl<'a> Model<'a> {
         let angle = f64::atan2(y, x);
         CalcResult::Number(angle)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imconjugate(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -279,8 +322,9 @@ impl<'a> Model<'a> {
             Err(error) => return error,
         };
         let complex = Complex { x, y: -y, suffix };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imcos(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -299,8 +343,9 @@ impl<'a> Model<'a> {
             y: -x.sin() * y.sinh(),
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imcosh(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -319,8 +364,9 @@ impl<'a> Model<'a> {
             y: x.sinh() * y.sin(),
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imcot(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -340,14 +386,14 @@ impl<'a> Model<'a> {
                 y: -1.0 / y.tanh(),
                 suffix,
             };
-            return CalcResult::String(complex.to_string());
+            return complex.into_result(cell);
         } else if y == 0.0 {
             let complex = Complex {
                 x: 1.0 / x.tan(),
                 y: 0.0,
                 suffix,
             };
-            return CalcResult::String(complex.to_string());
+            return complex.into_result(cell);
         }
 
         let x_cot = 1.0 / x.tan();
@@ -362,9 +408,10 @@ impl<'a> Model<'a> {
         }
 
         let complex = Complex { x, y, suffix };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imcsc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -390,9 +437,10 @@ impl<'a> Model<'a> {
             y: -x_cos * y_sinh / t,
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imcsch(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -418,9 +466,19 @@ impl<'a> Model<'a> {
             y: -x_cosh * y_sin / t,
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        if !complex.is_finite() {
+            let (x, y) = scaled_reciprocal(x, y, true);
+            return Complex {
+                x,
+                y,
+                suffix: complex.suffix,
+            }
+            .into_result(cell);
+        }
+        complex.into_result(cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imdiv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -445,9 +503,10 @@ impl<'a> Model<'a> {
             y: (-x1 * y2 + y1 * x2) / t,
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imexp(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -462,8 +521,9 @@ impl<'a> Model<'a> {
             y: x.exp() * y.sin(),
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imln(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -481,8 +541,9 @@ impl<'a> Model<'a> {
             y: a,
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imlog10(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -500,8 +561,9 @@ impl<'a> Model<'a> {
             y: a * f64::log10(f64::exp(1.0)),
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imlog2(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -519,12 +581,13 @@ impl<'a> Model<'a> {
             y: a * f64::log2(f64::exp(1.0)),
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
 
     // IMPOWER(imnumber, power)
     // If $(r, \theta)$ is the polar representation the formula is:
     //  $$ x = r^n*\cos(n\dot\theta), y = r^n*\csin(n\dot\theta) $
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_impower(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -565,9 +628,10 @@ impl<'a> Model<'a> {
         }
 
         let complex = Complex { x, y, suffix };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_improduct(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -591,8 +655,9 @@ impl<'a> Model<'a> {
             y: x1 * y2 + y1 * x2,
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imreal(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -603,6 +668,7 @@ impl<'a> Model<'a> {
         };
         CalcResult::Number(x)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imsec(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -624,8 +690,9 @@ impl<'a> Model<'a> {
             y: x_sin * y_sinh / t,
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imsech(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -647,8 +714,18 @@ impl<'a> Model<'a> {
             y: -x_sinh * y_sin / t,
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        if !complex.is_finite() {
+            let (x, y) = scaled_reciprocal(x, y, false);
+            return Complex {
+                x,
+                y,
+                suffix: complex.suffix,
+            }
+            .into_result(cell);
+        }
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imsin(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -663,8 +740,9 @@ impl<'a> Model<'a> {
             y: x.cos() * y.sinh(),
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imsinh(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -679,8 +757,9 @@ impl<'a> Model<'a> {
             y: x.cosh() * y.sin(),
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imsqrt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -698,8 +777,9 @@ impl<'a> Model<'a> {
             y: r * f64::sin(a / 2.0),
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imsub(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -720,9 +800,10 @@ impl<'a> Model<'a> {
             y: y1 - y2,
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imsum(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -743,9 +824,10 @@ impl<'a> Model<'a> {
             y: y1 + y2,
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_imtan(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -765,7 +847,7 @@ impl<'a> Model<'a> {
             y: (y_tanh + x_tan * x_tan * y_tanh) / t,
             suffix,
         };
-        CalcResult::String(complex.to_string())
+        complex.into_result(cell)
     }
 }
 

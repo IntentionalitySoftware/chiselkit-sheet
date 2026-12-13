@@ -7,6 +7,7 @@ use super::percentile::percentile_inc_impl;
 
 impl<'a> Model<'a> {
     // QUARTILE.INC(array, quart) — quart: 0..4 → 0%, 25%, 50%, 75%, 100%
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_quartile_inc(
         &mut self,
         args: &[Node],
@@ -47,6 +48,7 @@ impl<'a> Model<'a> {
     }
 
     // QUARTILE.EXC(array, quart) — quart: 1, 2, or 3 → 25%, 50%, 75%
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_quartile_exc(
         &mut self,
         args: &[Node],

@@ -72,24 +72,31 @@ impl<'a> Model<'a> {
         )
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_isnumber(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.is_value_of_type(args, cell, |v| matches!(v, Some(ArrayNode::Number(_))))
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_istext(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.is_value_of_type(args, cell, |v| matches!(v, Some(ArrayNode::String(_))))
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_isnontext(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.is_value_of_type(args, cell, |v| !matches!(v, Some(ArrayNode::String(_))))
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_islogical(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.is_value_of_type(args, cell, |v| matches!(v, Some(ArrayNode::Boolean(_))))
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_isblank(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.is_value_of_type(args, cell, |v| matches!(v, Some(ArrayNode::Empty)))
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_iserror(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.is_value_of_type(args, cell, |v| matches!(v, Some(ArrayNode::Error(_))))
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_iserr(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.is_value_of_type(
             args,
@@ -97,6 +104,7 @@ impl<'a> Model<'a> {
             |v| matches!(v, Some(ArrayNode::Error(error)) if *error != Error::NA),
         )
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_isna(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.is_value_of_type(args, cell, |v| {
             matches!(v, Some(ArrayNode::Error(Error::NA)))
@@ -105,6 +113,7 @@ impl<'a> Model<'a> {
 
     // Returns true if it is a reference or evaluates to a reference
     // But DOES NOT evaluate
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_isref(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -141,6 +150,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_isodd(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -153,6 +163,7 @@ impl<'a> Model<'a> {
         CalcResult::Boolean(value % 2.0 == 1.0)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_iseven(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -166,6 +177,7 @@ impl<'a> Model<'a> {
 
     // ISFORMULA arg needs to be a reference or something that evaluates to a reference.
     // A range is tested cell by cell and gives an array of booleans.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_isformula(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -198,6 +210,7 @@ impl<'a> Model<'a> {
         )
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_errortype(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -237,6 +250,7 @@ impl<'a> Model<'a> {
 
     // Excel believes for some reason that TYPE(A1:A7) is an array formula
     // Although we evaluate the same as Excel we cannot, ATM import this from excel
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_type(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -260,6 +274,7 @@ impl<'a> Model<'a> {
             },
         }
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_sheet(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count > 1 {
@@ -340,6 +355,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_n(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count != 1 {
@@ -376,6 +392,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(value)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_sheets(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count > 1 {
@@ -394,6 +411,7 @@ impl<'a> Model<'a> {
 
     /// CELL(info_type, [reference])
     /// NB: In Excel "info_type" is localized. Here it is always in English.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_cell(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count == 0 || arg_count > 2 {
@@ -485,6 +503,7 @@ impl<'a> Model<'a> {
 
     /// INFO(text_type)
     /// NB: In Excel "text_type" is localized. Here it is always in English.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_info(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
+use crate::functions::spill_functions::number_key;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -21,13 +22,9 @@ impl<'a> Model<'a> {
                 }
                 CalcResult::Array(arr) => match self.values_from_array(arr) {
                     Ok(v) => values.extend(v.into_iter().flatten()),
-                    Err(e) => {
-                        return Err(CalcResult::new_error(
-                            Error::VALUE,
-                            cell,
-                            format!("{:?}", e),
-                        ))
-                    }
+                    // M9: an error element is that error, as in Excel (a
+                    // NaN that became #NUM! stays #NUM!)
+                    Err(e) => return Err(CalcResult::new_error(e, cell, String::new())),
                 },
                 CalcResult::Number(n) => values.push(n),
                 CalcResult::EmptyCell | CalcResult::EmptyArg => {}
@@ -39,6 +36,7 @@ impl<'a> Model<'a> {
 
     // MODE.SNGL(number1, [number2], ...)
     // Returns the most frequently occurring value. Returns #N/A if no repeated value.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_mode_sngl(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -72,6 +70,7 @@ impl<'a> Model<'a> {
 
     // MODE.MULT(number1, [number2], ...)
     // Returns all modes as a vertical spill array. Returns #N/A if no repeated value.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_mode_mult(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -113,7 +112,7 @@ fn find_modes(values: &[f64]) -> (Vec<f64>, usize) {
     // counts: bits → (value, count, first_seen_index)
     let mut counts: HashMap<u64, (f64, usize, usize)> = HashMap::new();
     for (pos, &v) in values.iter().enumerate() {
-        let key = v.to_bits();
+        let key = number_key(v);
         let entry = counts.entry(key).or_insert((v, 0, pos));
         entry.1 += 1;
     }

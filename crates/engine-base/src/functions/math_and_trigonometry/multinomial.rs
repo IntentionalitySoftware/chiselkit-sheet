@@ -7,9 +7,37 @@ use crate::{
     },
     model::Model,
 };
+use statrs::function::gamma::ln_gamma;
 
+/// ln(n!), summed term by term while that is quick, then from ln Γ(n + 1).
 fn log_factorial(n: u64) -> f64 {
-    (1..=n).map(|i| (i as f64).ln()).sum()
+    if n <= LOG_FACTORIAL_TERMS {
+        (1..=n).map(|i| (i as f64).ln()).sum()
+    } else {
+        ln_gamma(n as f64 + 1.0)
+    }
+}
+
+const LOG_FACTORIAL_TERMS: u64 = 1_000;
+const MAX_EXACT_INTEGER: u64 = 1 << 53;
+
+/// The multinomial coefficient in integers, or `None` if it overflows 128 bits.
+fn exact_multinomial(values: &[u64]) -> Option<u128> {
+    let mut result: u128 = 1;
+    let mut sum: u128 = 0;
+    for &v in values {
+        let v = v as u128;
+        sum = sum.checked_add(v)?;
+        // C(sum, v) along its shorter side; each partial product is itself a
+        // binomial coefficient, so the division is exact
+        let k = v.min(sum - v);
+        let mut binomial: u128 = 1;
+        for i in 1..=k {
+            binomial = binomial.checked_mul(sum - k + i)? / i;
+        }
+        result = result.checked_mul(binomial)?;
+    }
+    Some(result)
 }
 
 impl<'a> Model<'a> {
@@ -19,6 +47,7 @@ impl<'a> Model<'a> {
     ///
     /// Returns `(n1 + n2 + ... + nk)! / (n1! * n2! * ... * nk!)`.
     /// All arguments must be non-negative integers (or numbers truncated to int).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_multinomial(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -123,9 +152,29 @@ impl<'a> Model<'a> {
             }
         }
 
+        // Past 2^53 a double is no longer an integer count (and 1E308
+        // saturates the conversion): no factorial of it is finite
+        if values.iter().any(|&v| v > MAX_EXACT_INTEGER) {
+            return CalcResult::new_error(
+                Error::NUM,
+                cell,
+                "MULTINOMIAL: result overflow".to_string(),
+            );
+        }
+        // Like Excel, an integer that fits is exact: the product of the
+        // binomial coefficients C(n1 + ... + ni, ni) in integers.
+        if let Some(exact) = exact_multinomial(&values) {
+            return CalcResult::Number(exact as f64);
+        }
         // Compute (sum)! / (n1! * n2! * ... * nk!) using f64 to handle large values.
         // Use the log-factorial approach for numerical stability.
-        let sum: u64 = values.iter().sum();
+        let Some(sum) = values.iter().try_fold(0u64, |acc, &v| acc.checked_add(v)) else {
+            return CalcResult::new_error(
+                Error::NUM,
+                cell,
+                "MULTINOMIAL: result overflow".to_string(),
+            );
+        };
         let log_result = log_factorial(sum) - values.iter().map(|&v| log_factorial(v)).sum::<f64>();
         let result = log_result.exp();
         if !result.is_finite() {

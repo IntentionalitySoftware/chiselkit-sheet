@@ -40,6 +40,38 @@ use value_metadata::load_value_metadata;
 use workbook::load_workbook;
 use worksheets::{load_sheets, Relationship};
 
+/// The iterative calculation settings of `<calcPr>` in `xl/workbook.xml`, each
+/// as imported (`None` when absent or unreadable). Iterative calculation is
+/// not supported: the settings are only written back on export.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CalcProperties {
+    pub iterate: Option<bool>,
+    pub iterate_count: Option<u32>,
+    pub iterate_delta: Option<f64>,
+}
+
+/// Reads the [CalcProperties] of an xlsx file.
+pub fn load_calc_properties_from_xlsx_bytes(bytes: &[u8]) -> Result<CalcProperties, XlsxError> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+    let file = archive.by_name("xl/workbook.xml")?;
+    let doc = XmlNode::parse(BufReader::new(file))?;
+    let Some(calc) = doc.descendants().find(|n| n.has_tag_name("calcPr")) else {
+        return Ok(CalcProperties::default());
+    };
+    Ok(CalcProperties {
+        iterate: match calc.attribute("iterate") {
+            Some("1") | Some("true") => Some(true),
+            Some("0") | Some("false") => Some(false),
+            _ => None,
+        },
+        iterate_count: calc.attribute("iterateCount").and_then(|s| s.parse().ok()),
+        iterate_delta: calc
+            .attribute("iterateDelta")
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|delta| delta.is_finite()),
+    })
+}
+
 fn load_relationships<R: Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
 ) -> Result<HashMap<String, Relationship>, XlsxError> {

@@ -7,6 +7,7 @@ use crate::{
 
 impl<'a> Model<'a> {
     // NORM.DIST(x, mean, standard_dev, cumulative)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_norm_dist(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 4 {
             return CalcResult::new_args_number_error(cell);
@@ -63,6 +64,7 @@ impl<'a> Model<'a> {
     }
 
     // NORM.INV(probability, mean, standard_dev)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_norm_inv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -114,6 +116,7 @@ impl<'a> Model<'a> {
     }
 
     // NORM.S.DIST(z, cumulative)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_norm_s_dist(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -153,6 +156,7 @@ impl<'a> Model<'a> {
     }
 
     // NORM.S.INV(probability)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_norm_s_inv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -195,6 +199,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(z)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_confidence_norm(
         &mut self,
         args: &[Node],
@@ -256,6 +261,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(margin)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_confidence_t(
         &mut self,
         args: &[Node],
@@ -324,6 +330,7 @@ impl<'a> Model<'a> {
     }
 
     // NORMSDIST(z) — always cumulative=TRUE, 1 arg
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_normsdist_compat(
         &mut self,
         args: &[Node],

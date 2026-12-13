@@ -37,6 +37,7 @@ use ironcalc_base::types::{DateSystem, NamedFunction, SheetState, Workbook};
 
 use super::escape::{escape_xml, escape_xml_only};
 use super::xml_constants::XML_DECLARATION;
+use crate::import::CalcProperties;
 
 /// Reassemble the definition split into parameters and a body on import.
 pub fn lambda_definition(function: &NamedFunction) -> String {
@@ -55,7 +56,11 @@ pub fn lambda_definition(function: &NamedFunction) -> String {
     format!("LAMBDA({})", args.join(","))
 }
 
-pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> String {
+pub(crate) fn get_workbook_xml(
+    workbook: &Workbook,
+    selected_sheet: u32,
+    calc: &CalcProperties,
+) -> String {
     // sheets
     // <sheet name="Sheet1" sheetId="1" r:id="rId1"/>
     let mut sheets_str: Vec<String> = vec![];
@@ -170,6 +175,16 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
         DateSystem::Excel1904 => "<workbookPr date1904=\"1\"/>",
         DateSystem::IronCalc | DateSystem::Excel1900 => "",
     };
+    let mut calc_pr = String::new();
+    if let Some(iterate) = calc.iterate {
+        calc_pr.push_str(&format!(" iterate=\"{}\"", u8::from(iterate)));
+    }
+    if let Some(count) = calc.iterate_count {
+        calc_pr.push_str(&format!(" iterateCount=\"{count}\""));
+    }
+    if let Some(delta) = calc.iterate_delta {
+        calc_pr.push_str(&format!(" iterateDelta=\"{delta}\""));
+    }
     format!("{XML_DECLARATION}\n\
     <workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
     {workbook_pr}\
@@ -182,6 +197,6 @@ pub(crate) fn get_workbook_xml(workbook: &Workbook, selected_sheet: u32) -> Stri
       <definedNames>\
         {defined_names}\
       </definedNames>\
-      <calcPr fullCalcOnLoad=\"1\"/>\
+      <calcPr fullCalcOnLoad=\"1\"{calc_pr}/>\
     </workbook>")
 }

@@ -461,10 +461,16 @@ def main():
                     pools[1].append(Peer(stack, "node", HERE / "tier-wasm.mjs", OUT / "wasm" / (tier+".wasm")))
             build("tier-peer", native_target, "--features", "published_default")
             default = Peer(stack, native_target / "release/m5-tier-peer")
-            probe = {"batches":[batch([write(1,1,"=IF(FALSE,A1,7)"), write(2,1,"=RAND()"),
+            # Under M9 §7 a loop through an untaken arm computes in both semantics, so the
+            # cell-keyed M5 RAND draw (historical replay draws in sequence) tells them apart.
+            import sys
+            sys.path.insert(0, str(HERE / "cycles"))
+            from rules import draw, num
+            probe = {"batches":[batch([write(1,1,"=IF(TRUE,A1,7)"), write(2,1,"=RAND()"),
                                        write(3,1,'=INFO("system")')]), batch([])]}
             published = default(probe)
-            assert published == pools[0][3](probe) and published["cells"][0]["value"] == ["error","#CIRC!"], (
+            assert published == pools[0][3](probe) and published["cells"][0]["value"] == ["error","#CIRC!"] \
+                and published["cells"][1]["value"] == num(draw(17, 2, (1, 2, 1), 1)), (
                 "default native build must publish M5 tier3 semantics, not historical replay")
         levels = [sorted(n for n in required if required[n] <= k) for k in range(4)]
         winter = {"batches": [{**batch([write(1, 1, '=TODAY("America/Vancouver")'),

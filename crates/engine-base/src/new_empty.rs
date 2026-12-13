@@ -774,6 +774,8 @@ impl<'a> Model<'a> {
             shared_strings: HashMap::new(),
             parsed_formulas,
             shared_formula_lookup: Vec::new(),
+            last_sum: None,
+            lambda_stack: 0,
             parsed_defined_names: HashMap::new(),
             parsed_named_functions: HashMap::new(),
             parser,

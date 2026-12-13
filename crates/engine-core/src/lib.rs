@@ -18,6 +18,7 @@ mod recalc;
 mod semantic;
 #[cfg(feature = "workbook_sessions")]
 pub mod session;
+mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -33,6 +34,9 @@ pub use journal::{formula_hash, CellChange, Edit, MutationDiff, RowDelta};
 pub use semantic::count_tokens;
 
 use lineage::{FxMap, Graph, Values};
+
+/// The engine release id: committed values can change only with it.
+pub const RELEASE: &str = concat!("chiselkit-sheet-", env!("CARGO_PKG_VERSION"));
 
 const WORKBOOK_NAME: &str = "Book1";
 const LOCALE: &str = "en";

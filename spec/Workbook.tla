@@ -103,8 +103,22 @@ Crash ==
   /\ \/ UNCHANGED <<rows, saved>>
      \/ phase = "applied" /\ Commit
 
-\* FacadeObject.open SELECT ... ORDER BY seq -> Facade::restore. No snapshot in M6.
-Replay == live' = Image(rows) /\ phase' = "idle" /\ Event(0,Len(rows))
+\* M9: FacadeObject.open loads the newest snapshot and replays only the journal
+\* rows after it. Rows are append-only and a snapshot is taken only of a
+\* committed head (Snapshot below), so the newest snapshot covers some journal
+\* prefix k; its stored parts may be damaged (ok = FALSE), and nothing logs that.
+\* The reopen may meet any such snapshot. It counts only if replaying it
+\* reproduces its stored value digest (Usable); otherwise the object falls back
+\* to the full replay of M6.
+Suffix(k) == [i \in 1..(Len(rows)-k) |-> Frame(rows[k+i].key,rows[k+i].input)]
+Damaged(img) == [i \in 1..Len(img) |-> Frame(img[i].key,1-img[i].input)]
+Restored(k,ok) == IF ok THEN Image(SubSeq(rows,1,k)) ELSE Damaged(Image(SubSeq(rows,1,k)))
+Usable(k,ok) == Restored(k,ok) = Image(SubSeq(rows,1,k))
+Replay ==
+  /\ \E k \in 0..Len(rows), ok \in BOOLEAN:
+       \/ Usable(k,ok) /\ live' = Restored(k,ok) \o Suffix(k)
+       \/ ~Usable(k,ok) /\ live' = Image(rows)
+  /\ phase' = "idle" /\ Event(0,Len(rows))
 
 \* After a confirmed process stop (Crash).
 ColdRestart ==
@@ -128,6 +142,15 @@ Abort ==
   /\ active' = 0 /\ output' = <<>>
   /\ UNCHANGED <<network, rows, saved, acks, ackImage>>
 
+\* M9: checkpoint the committed image (parts under the row limit, with its value
+\* digest) in one SQLite transaction. Journal rows and receipts are kept, so
+\* exactly-once is unchanged. Only a committed head may be checkpointed; which
+\* checkpoint a later reopen meets is chosen in Replay.
+Snapshot ==
+  /\ phase \in {"idle","reply"} /\ Len(live) = Len(rows) /\ Len(rows) > 0
+  /\ Event(0,Len(live))
+  /\ UNCHANGED <<network, object>>
+
 \* The product logs every reopen with existing rows as Restart; the cause is
 \* not observable, so a trace's Restart may be any of the three.
 Causes == {"crash", "evict", "abort"}
@@ -144,6 +167,7 @@ Next ==
   \/ JournalAppend
   \/ \E r \in Requests: Reuse(r)
   \/ Ack \/ Crash \/ \E c \in Causes: Restart(c)
+  \/ Snapshot
 
 Spec == Init /\ [][Next]_vars
 

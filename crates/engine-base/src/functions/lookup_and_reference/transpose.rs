@@ -11,6 +11,7 @@ impl<'a> Model<'a> {
     /// `=TRANSPOSE(array)`
     ///
     /// Returns the transpose of the array: rows become columns and vice versa.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_transpose(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);

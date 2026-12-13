@@ -6,6 +6,7 @@ use crate::{
 
 impl<'a> Model<'a> {
     // PEARSON(array1, array2)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_pearson(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let (_, _, values_left, values_right) = match self.fn_get_two_matrices(args, cell) {
             Ok(result) => result,
@@ -56,6 +57,7 @@ impl<'a> Model<'a> {
     }
 
     // RSQ(array1, array2) = CORREL(array1, array2)^2
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_rsq(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let (_rows, _cols, values1, values2) = match self.fn_get_two_matrices(args, cell) {
             Ok(s) => s,

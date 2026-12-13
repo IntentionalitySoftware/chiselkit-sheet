@@ -21,13 +21,7 @@ impl<'a> Model<'a> {
             }
             CalcResult::Array(arr) => match self.values_from_array(arr) {
                 Ok(v) => v.into_iter().flatten().collect::<Vec<_>>(),
-                Err(e) => {
-                    return Err(CalcResult::new_error(
-                        Error::VALUE,
-                        cell,
-                        format!("{:?}", e),
-                    ))
-                }
+                Err(e) => return Err(CalcResult::new_error(e.clone(), cell, format!("{:?}", e))),
             },
             CalcResult::Number(n) => vec![n],
             CalcResult::EmptyCell | CalcResult::EmptyArg => vec![],
@@ -46,6 +40,7 @@ impl<'a> Model<'a> {
     }
 
     // PERCENTILE.INC(array, k) — k ∈ [0, 1] inclusive
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_percentile_inc(
         &mut self,
         args: &[Node],
@@ -85,6 +80,7 @@ impl<'a> Model<'a> {
     }
 
     // PERCENTILE.EXC(array, k) — k ∈ (0, 1) exclusive; k must be >= 1/(n+1) and <= n/(n+1)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_percentile_exc(
         &mut self,
         args: &[Node],
@@ -132,6 +128,7 @@ impl<'a> Model<'a> {
     }
 
     // PERCENTRANK.INC(array, x, [significance]) — returns rank as fraction ∈ [0,1]
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_percentrank_inc(
         &mut self,
         args: &[Node],
@@ -195,6 +192,7 @@ impl<'a> Model<'a> {
     }
 
     // PERCENTRANK.EXC(array, x, [significance]) — returns rank as fraction ∈ [0,1]
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_percentrank_exc(
         &mut self,
         args: &[Node],

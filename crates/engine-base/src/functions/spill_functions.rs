@@ -68,7 +68,8 @@ fn array_node_is_truthy(node: &ArrayNode) -> bool {
 /// A hashable, equality-normalised representation of a single cell value.
 /// Strings are uppercased (matching case-insensitive array_nodes_equal).
 /// Numbers use bit-level identity (f64::to_bits), which is exact for all
-/// values that actually appear in spreadsheet cells.
+/// values that actually appear in spreadsheet cells, except that -0 is 0 and
+/// all NaNs are one (M9, see `number_key`).
 #[derive(Hash, Eq, PartialEq)]
 enum CellKey {
     Number(u64),
@@ -78,9 +79,21 @@ enum CellKey {
     Empty,
 }
 
+/// The key of a number for counting and keys: Excel has one zero, so -0 is 0, and
+/// every NaN is one value whatever its sign and payload bits.
+pub(crate) fn number_key(v: f64) -> u64 {
+    if v == 0.0 {
+        0
+    } else if v.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
 fn cell_key(node: &ArrayNode) -> CellKey {
     match node {
-        ArrayNode::Number(n) => CellKey::Number(n.to_bits()),
+        ArrayNode::Number(n) => CellKey::Number(number_key(*n)),
         ArrayNode::Boolean(b) => CellKey::Boolean(*b),
         ArrayNode::String(s) => CellKey::Str(s.to_uppercase()),
         ArrayNode::Error(e) => CellKey::Error(error_discriminant(e)),
@@ -189,6 +202,7 @@ impl<'a> Model<'a> {
     ///   * sort_index – 1-based column/row index to sort by (default 1)
     ///   * sort_order – 1 = ascending, -1 = descending (default 1)
     ///   * by_col     – FALSE = sort rows, TRUE = sort columns (default FALSE)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_sort(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 4 {
             return CalcResult::new_args_number_error(cell);
@@ -302,6 +316,7 @@ impl<'a> Model<'a> {
     ///   * sort_order values: 1 = ascending (default), -1 = descending
     ///   * by_array must have the same number of rows as array
     ///   * Valid argument counts: 2, 3, 5, 7, … (additional keys in pairs)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_sortby(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let n = args.len();
         // Valid: 2, 3, 5, 7, ... (n==2 || n==3 || n>=5 with odd count)
@@ -419,6 +434,7 @@ impl<'a> Model<'a> {
     ///   * by_col       – FALSE = deduplicate rows, TRUE = deduplicate columns (default FALSE)
     ///   * exactly_once – FALSE = return one copy of every distinct value (default)
     ///     TRUE  = return only rows/columns that appear exactly once
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_unique(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
@@ -529,6 +545,7 @@ impl<'a> Model<'a> {
     /// Note: include must be a range reference or inline array containing boolean/numeric
     /// values. For comparison-based filtering (e.g. A1:A5>3) store the comparison result
     /// in a helper column first.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_filter(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);

@@ -1,0 +1,1239 @@
+# M9 Excel deviation register (docs/contracts/m9.md).
+# Each entry is one intentional difference from pristine IronCalc.
+# `formula` is entered in Sheet1!A1 of a blank book (optional `cells` add context).
+# `pristine` is the oracle answer: an M2 value, "trap" (panic / WASM unreachable) or "hang" (no answer within the bound).
+# When pristine native and WASM disagree, pristine = "split" with pristine_native and pristine_wasm.
+# Loader and gate: tests/m9/register.py, tests/m9/register_check.py (JSON sibling for Rust: excel_deviations.json).
+# `excel` is the required candidate value; `excel_also` lists values also accepted pending an Excel check.
+
+version = 1
+
+[[deviation]]
+id = "nan-sort-median"
+formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),MEDIAN(a))"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0ec5f93"
+
+[[deviation]]
+id = "nan-sort-large"
+formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,-1,0,0,-2,x,0,0,0,0,0,0),LARGE(a,1))"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0ec5f93"
+
+[[deviation]]
+id = "nan-sort-small"
+formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),SMALL(a,1))"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0ec5f93"
+
+[[deviation]]
+id = "nan-sort-percentile-inc"
+formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),PERCENTILE.INC(a,0.5))"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0ec5f93"
+
+[[deviation]]
+id = "nan-sort-quartile-inc"
+formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),QUARTILE.INC(a,1))"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0ec5f93"
+
+[[deviation]]
+id = "nan-sort-percentrank-exc"
+formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),PERCENTRANK.EXC(a,1))"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0ec5f93"
+
+[[deviation]]
+id = "nan-sort-trimmean"
+formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),TRIMMEAN(a,0.1))"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0ec5f93"
+
+[[deviation]]
+id = "nan-sort-frequency"
+formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),ROWS(FREQUENCY(1,a)))"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+excel_also = [["number", "4036000000000000"]]
+class = "crash"
+reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it. FREQUENCY over error bins is #NUM! pending an Excel check; 22 rows is also accepted."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0ec5f93"
+
+[[deviation]]
+id = "nan-sort-sort"
+formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),ROWS(SORT(a)))"
+pristine = "trap"
+excel = ["number", "4035000000000000"]
+class = "crash"
+reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it. SORT keeps all 21 rows; errors sort last."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0ec5f93"
+
+[[deviation]]
+id = "nan-sort-sortby"
+formula = "=LET(x,ACOS({2}),a,VSTACK(0,x,0,0,0,0,0,0,0,0,1,0,0,2,x,0,0,0,0,0,0),ROWS(SORTBY(a,a)))"
+pristine = "trap"
+excel = ["number", "4035000000000000"]
+class = "crash"
+reason = "A NaN array element breaks the sort total order and Rust's sort panics (WASM trap). Excel holds #NUM! in that element and propagates it. SORTBY keeps all 21 rows."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0ec5f93"
+
+[[deviation]]
+id = "nan-statrs-f-test"
+formula = "=F.TEST(ACOS({2,1,3}),{1,2,3})"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "statrs beta_reg unwraps Err on a NaN statistic (panic). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 36d9b20"
+
+[[deviation]]
+id = "nan-percentrank-inc-underflow"
+formula = "=PERCENTRANK.INC(ACOS({2,0.5}),1)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A leading NaN makes partition_point return 0 and sorted[k - 1] underflows (panic). Excel: #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 2e882e7"
+
+[[deviation]]
+id = "nan-scalar-beta-inv"
+formula = "=BETA.INV(ACOS({2}),2,3)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 11acf68"
+
+[[deviation]]
+id = "nan-scalar-norm-s-inv"
+formula = "=NORM.S.INV(ACOS({2}))"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 662db31"
+
+[[deviation]]
+id = "nan-scalar-norm-inv"
+formula = "=NORM.INV(ACOS({2}),0,1)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 662db31"
+
+[[deviation]]
+id = "nan-scalar-confidence-norm"
+formula = "=CONFIDENCE.NORM(ACOS({2}),1,10)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 662db31"
+
+[[deviation]]
+id = "nan-scalar-t-inv"
+formula = "=T.INV(ACOS({2}),2)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan a014301"
+
+[[deviation]]
+id = "nan-scalar-t-inv-2t"
+formula = "=T.INV.2T(ACOS({2}),2)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan a014301"
+
+[[deviation]]
+id = "nan-scalar-confidence-t"
+formula = "=CONFIDENCE.T(ACOS({2}),1,10)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan a014301"
+
+[[deviation]]
+id = "nan-scalar-f-inv-rt"
+formula = "=F.INV.RT(ACOS({2}),2,3)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan a63532a"
+
+[[deviation]]
+id = "nan-scalar-lognorm-inv"
+formula = "=LOGNORM.INV(ACOS({2}),2,3)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 507fd4e"
+
+[[deviation]]
+id = "nan-scalar-loginv"
+formula = "=LOGINV(ACOS({2}),2,3)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 507fd4e"
+
+[[deviation]]
+id = "nan-scalar-beta-dist"
+formula = "=BETA.DIST(ACOS({2}),2,3,TRUE)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 1x1 array argument becomes a scalar NaN without the evaluator's non-finite check and statrs panics (assert or unwrap). Excel: the #NUM! element propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan c449a87"
+
+[[deviation]]
+id = "date-serial-day"
+formula = "=DAY(-1E16)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 7c239df"
+
+[[deviation]]
+id = "date-serial-month"
+formula = "=MONTH(-1E16)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 7c239df"
+
+[[deviation]]
+id = "date-serial-year"
+formula = "=YEAR(-1E16)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 7c239df"
+
+[[deviation]]
+id = "date-serial-weekday"
+formula = "=WEEKDAY(-1E16)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 7c239df"
+
+[[deviation]]
+id = "date-serial-edate"
+formula = "=EDATE(-1E16,1)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 7c239df"
+
+[[deviation]]
+id = "date-serial-eomonth"
+formula = "=EOMONTH(-1E16,1)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 7c239df"
+
+[[deviation]]
+id = "date-serial-disc"
+formula = "=DISC(-1E16,45000,97,100)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, chrono serial traps)"
+
+[[deviation]]
+id = "date-serial-intrate"
+formula = "=INTRATE(-1E16,45000,1000,1010)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, chrono serial traps)"
+
+[[deviation]]
+id = "date-serial-pricedisc"
+formula = "=PRICEDISC(-1E16,45000,0.05,100)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, chrono serial traps)"
+
+[[deviation]]
+id = "date-serial-received"
+formula = "=RECEIVED(-1E16,45000,1000,0.05)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, chrono serial traps)"
+
+[[deviation]]
+id = "date-serial-yielddisc"
+formula = "=YIELDDISC(-1E16,45000,97,100)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "serial_to_ymd adds the serial as a chrono TimeDelta, which panics out of range (WASM trap). Excel: a serial outside 0..2958465 is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, chrono serial traps)"
+
+[[deviation]]
+id = "width-dollar"
+formula = "=DOLLAR(2,1E5)"
+pristine = "trap"
+excel = ["error", "#VALUE!"]
+class = "crash"
+reason = "format! width beyond u16 panics. Excel's DOLLAR and FIXED refuse more than 127 decimals with #VALUE!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0d8eb31"
+
+[[deviation]]
+id = "width-fixed"
+formula = "=FIXED(2,1E5)"
+pristine = "trap"
+excel = ["error", "#VALUE!"]
+class = "crash"
+reason = "format! width beyond u16 panics. Excel's DOLLAR and FIXED refuse more than 127 decimals with #VALUE!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0d8eb31"
+
+[[deviation]]
+id = "statrs-f-dist-rt"
+formula = "=F.DIST.RT(1E308,2,2)"
+pristine = "trap"
+excel = ["number", "000730d67819e8d2"]
+excel_also = [["number", "0000000000000000"]]
+class = "crash"
+reason = "statrs beta_reg unwrap reached by a finite argument. For 2 and 2 degrees of freedom the tail is 1/(1+x), about 1E-308; Excel may flush that subnormal to 0, which is also accepted pending an Excel check."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0beed9b"
+
+[[deviation]]
+id = "statrs-f-dist"
+formula = "=F.DIST(1E308,2,2,TRUE)"
+pristine = "trap"
+excel = ["number", "3ff0000000000000"]
+class = "crash"
+reason = "statrs beta_reg unwrap reached by a finite argument. The CDF x/(1+x) is 1."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, F.DIST beta_reg)"
+
+[[deviation]]
+id = "statrs-poisson-inf-mean"
+formula = "=POISSON.DIST(2,{1E308}*10,TRUE)"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "statrs gamma unwrap on an infinite array mean. Excel: the overflowing element is #NUM!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan d78b31d"
+
+[[deviation]]
+id = "index-chooserows"
+formula = "=CHOOSEROWS(2,-1E308)"
+pristine = "trap"
+excel = ["error", "#VALUE!"]
+class = "crash"
+reason = "A saturated negative index overflows its absolute value and indexes out of bounds (panic). Excel: #VALUE!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 450e647"
+
+[[deviation]]
+id = "index-choosecols"
+formula = "=CHOOSECOLS(2,-1E308)"
+pristine = "trap"
+excel = ["error", "#VALUE!"]
+class = "crash"
+reason = "A saturated negative index overflows its absolute value and indexes out of bounds (panic). Excel: #VALUE!."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 450e647"
+
+[[deviation]]
+id = "alloc-expand"
+formula = "=EXPAND(2,1E9)"
+pristine = "trap"
+excel = ["error", "#VALUE!"]
+excel_also = [["error", "#NUM!"]]
+class = "crash"
+reason = "The result is allocated before its size is checked (1E9 rows is 24 GB) and the allocator aborts. Excel refuses with an error; #VALUE! is expected and #NUM! is also accepted pending an Excel check. The answer must be a bounded, typed refusal."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan ef0e0f5"
+
+[[deviation]]
+id = "alloc-wraprows"
+formula = "=WRAPROWS(SEQUENCE(1,3),1E9)"
+pristine = "trap"
+excel = ["error", "#VALUE!"]
+excel_also = [["error", "#NUM!"]]
+class = "crash"
+reason = "The result is allocated before its size is checked (1E9 rows is 24 GB) and the allocator aborts. Excel refuses with an error; #VALUE! is expected and #NUM! is also accepted pending an Excel check. The answer must be a bounded, typed refusal."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0adb3e8"
+
+[[deviation]]
+id = "alloc-wrapcols"
+formula = "=WRAPCOLS(SEQUENCE(1,3),1E9)"
+pristine = "trap"
+excel = ["error", "#VALUE!"]
+excel_also = [["error", "#NUM!"]]
+class = "crash"
+reason = "The result is allocated before its size is checked (1E9 rows is 24 GB) and the allocator aborts. Excel refuses with an error; #VALUE! is expected and #NUM! is also accepted pending an Excel check. The answer must be a bounded, typed refusal."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 0adb3e8"
+
+[[deviation]]
+id = "hang-multinomial"
+formula = "=MULTINOMIAL(1E308,2)"
+pristine = "hang"
+excel = ["error", "#NUM!"]
+class = "hang"
+reason = "Past 2^53 the f64 loop counter stops advancing (or the argument saturates to u64::MAX), so one cell never finishes. Excel returns #NUM! at once (FACT is #NUM! above 170)."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 8f25458"
+
+[[deviation]]
+id = "hang-fact"
+formula = "=FACT(1E308)"
+pristine = "hang"
+excel = ["error", "#NUM!"]
+class = "hang"
+reason = "Past 2^53 the f64 loop counter stops advancing (or the argument saturates to u64::MAX), so one cell never finishes. Excel returns #NUM! at once (FACT is #NUM! above 170)."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan e9fe9ca"
+
+[[deviation]]
+id = "hang-factdouble"
+formula = "=FACTDOUBLE(1E308)"
+pristine = "hang"
+excel = ["error", "#NUM!"]
+class = "hang"
+reason = "Past 2^53 the f64 loop counter stops advancing (or the argument saturates to u64::MAX), so one cell never finishes. Excel returns #NUM! at once (FACT is #NUM! above 170)."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan e9fe9ca"
+
+[[deviation]]
+id = "hang-besselj"
+formula = "=BESSELJ(2,1E16)"
+pristine = "hang"
+excel = ["number", "0000000000000000"]
+excel_also = [["error", "#NUM!"]]
+class = "hang"
+reason = "The order saturates to i32::MAX and the recurrence runs once per order, about 17 s for one cell. J_n(2) underflows to 0 for a huge order; #NUM! is also accepted pending an Excel check."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan d6f5e2c"
+
+[[deviation]]
+id = "nan-render-01"
+formula = "=ACOS({2})&\"\""
+pristine = ["text", "NaN"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 89a0330"
+
+[[deviation]]
+id = "nan-render-02"
+formula = "=TEXTJOIN(\",\",TRUE,ACOS({2;0.5}))"
+pristine = ["text", "NaN,1.0471975511966"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 89a0330"
+
+[[deviation]]
+id = "nan-render-03"
+formula = "=CONCAT(ACOS({2}))"
+pristine = ["text", "NaN"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 89a0330"
+
+[[deviation]]
+id = "nan-render-04"
+formula = "=TEXT(ACOS({2}),\"0\")"
+pristine = ["text", "0"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 89a0330"
+
+[[deviation]]
+id = "nan-render-05"
+formula = "=MEDIAN(ACOS({2;1;1}))"
+pristine = ["number", "0000000000000000"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 89a0330"
+
+[[deviation]]
+id = "nan-render-06"
+formula = "=MAX(ACOS({2;0.5}))"
+pristine = ["number", "3ff0c152382d7366"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 89a0330"
+
+[[deviation]]
+id = "nan-render-07"
+formula = "=RANK.EQ(1,ACOS({2;0.5}))"
+pristine = ["error", "#N/A"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 89a0330"
+
+[[deviation]]
+id = "nan-render-08"
+formula = "=COUNT(ACOS({2;0.5}))"
+pristine = ["number", "0000000000000000"]
+excel = ["number", "3ff0000000000000"]
+class = "nan-render"
+reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 89a0330"
+
+[[deviation]]
+id = "nan-render-09"
+formula = "=ISERROR(ACOS({2}))"
+pristine = ["boolean", false]
+excel = ["boolean", true]
+class = "nan-render"
+reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 89a0330"
+
+[[deviation]]
+id = "nan-render-10"
+formula = "=ISNUMBER(ACOS({2}))"
+pristine = ["boolean", true]
+excel = ["boolean", false]
+class = "nan-render"
+reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 89a0330"
+
+[[deviation]]
+id = "nan-render-11"
+formula = "=IFERROR(ACOS({2}),\"e\")"
+pristine = ["error", "#NUM!"]
+excel = ["text", "e"]
+class = "nan-render"
+reason = "IronCalc keeps a NaN number inside the array, so text functions render it as \"NaN\" and predicates see a number. Excel and LibreOffice 24.2 hold #NUM! in that element."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 89a0330"
+
+[[deviation]]
+id = "signed-zero-unique"
+formula = "=ROWS(UNIQUE(VSTACK(0,ROUND(-0.1,0))))"
+pristine = ["number", "4000000000000000"]
+excel = ["number", "3ff0000000000000"]
+class = "signed-zero"
+reason = "UNIQUE (CellKey) and MODE (find_modes) key numbers by f64::to_bits, so -0 and 0 are two values there. Excel has one zero."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 9acbcef"
+
+[[deviation]]
+id = "signed-zero-mode"
+formula = "=MODE.SNGL(0,ROUND(-0.1,0),3,3)"
+pristine = ["number", "4008000000000000"]
+excel = ["number", "0000000000000000"]
+class = "signed-zero"
+reason = "UNIQUE (CellKey) and MODE (find_modes) key numbers by f64::to_bits, so -0 and 0 are two values there. Excel has one zero."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan 9acbcef"
+
+[[deviation]]
+id = "nan-bits-mode"
+formula = "=MODE.SNGL(ACOS({2}),ABS(ACOS({2})),3,3)"
+pristine = "split"
+pristine_native = ["error", "#NUM!"]
+pristine_wasm = { x86_64 = ["number", "4008000000000000"], aarch64 = ["error", "#NUM!"] }
+excel = ["error", "#NUM!"]
+class = "nan-bits"
+reason = "MODE keys the NaN by its bits, which differ between x86 and ARM, so replay on another CPU changes the value: on x86_64 the NaN that ACOS makes in WASM has its sign bit set and ABS clears it, so MODE sees two values and answers 3; on aarch64 every NaN is the positive default NaN and pristine already answers #NUM! (measured on CI run 49019468529). Excel: the #NUM! argument propagates."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan fcf6d03"
+
+[[deviation]]
+id = "offset-negative-width-1"
+formula = "=SUM(OFFSET(B1,0,0,1,-1))"
+cells = { B1 = "2" }
+pristine = ["error", "#VALUE!"]
+excel = ["number", "4000000000000000"]
+class = "excel-function"
+reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
+ruling = "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented"
+source = "hunt-xlsx 451241b (CHIS-85 F5)"
+
+[[deviation]]
+id = "offset-negative-width-2"
+formula = "=SUM(OFFSET(C1,0,0,1,-2))"
+cells = { B1 = "2", C1 = "3" }
+pristine = ["error", "#VALUE!"]
+excel = ["number", "4014000000000000"]
+class = "excel-function"
+reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
+ruling = "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented"
+source = "hunt-xlsx 451241b (CHIS-85 F5)"
+
+[[deviation]]
+id = "offset-negative-height-2"
+formula = "=SUM(OFFSET(B2,0,0,-2,1))"
+cells = { B1 = "2", B2 = "3" }
+pristine = ["error", "#VALUE!"]
+excel = ["number", "4014000000000000"]
+class = "excel-function"
+reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
+ruling = "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented"
+source = "hunt-xlsx 451241b (CHIS-85 F5)"
+
+[[deviation]]
+id = "offset-negative-both"
+formula = "=SUM(OFFSET(C2,0,0,-2,-2))"
+cells = { B1 = "1", C1 = "2", B2 = "3", C2 = "4" }
+pristine = ["error", "#VALUE!"]
+excel = ["number", "4024000000000000"]
+class = "excel-function"
+reason = "OFFSET with a negative height or width is #VALUE! in IronCalc. Excel returns a reference that extends left (width) or up (height) from the anchor, so these sums are numbers. CBAx 2022 and 2025 depend on it (14,048 and 21,415 cells)."
+ruling = "Noggin ruling 2026-12-12 under the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to OFFSET, Excel documented"
+source = "hunt-xlsx 451241b (CHIS-85 F5)"
+
+[[deviation]]
+id = "precision-multinomial-1"
+formula = "=MULTINOMIAL(25,25)"
+pristine = ["number", "42dcbe10d2b95e40"]
+excel = ["number", "42dcbe10d2b95e00"]
+class = "precision"
+reason = "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a)."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked against COMBIN"
+
+[[deviation]]
+id = "precision-multinomial-2"
+formula = "=MULTINOMIAL(17,38)"
+pristine = ["number", "42cf092550b7df80"]
+excel = ["number", "42cf092550b7de80"]
+class = "precision"
+reason = "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a)."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked against COMBIN"
+
+[[deviation]]
+id = "precision-multinomial-3"
+formula = "=MULTINOMIAL(19,33)"
+pristine = ["number", "42d15cc256daf2c0"]
+excel = ["number", "42d15cc256daf300"]
+class = "precision"
+reason = "IronCalc multiplies running f64 ratios, so an integer result below 2^53 loses its last digits (pristine COMBIN of the same arguments is exact). Excel and LibreOffice return the exact integer, equal to COMBIN(a+b,a)."
+ruling = "drive://captain-noggin/AGENTS.md (Excel divergences rule, David 2026-12-12)"
+source = "hunt-x86-nan (CHIS-83, MULTINOMIAL precision); exact integers checked against COMBIN"
+
+[[deviation]]
+id = "cancel-final-sub-repro"
+formula = "=0.5-0.4-0.1"
+pristine = ["number", "bc80000000000000"]
+excel = ["number", "0000000000000000"]
+class = "cancellation"
+reason = "The CHIS-85 F6 repro. The final operation subtracts 0.1 from 0.09999999999999998: same sign, equal to 15 digits. Excel and LibreOffice answer 0; IronCalc keeps the residue -2.78e-17. Rule (docs/contracts/m9.md §8): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0."
+ruling = "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)"
+source = "hunt-xlsx 3f2e4bf (tests/hunt/xlsx.py test_final_subtraction_cancels_to_zero)"
+
+[[deviation]]
+id = "cancel-final-sub-parenthesized"
+formula = "=(0.5-0.4-0.1)"
+pristine = ["number", "bc80000000000000"]
+excel = ["number", "0000000000000000"]
+class = "cancellation"
+reason = "Whole-formula parentheses are transparent: the final operation is still the subtraction (the KB 78113 example is written this way). Excel 0, LibreOffice 0, IronCalc -2.78e-17. Rule (docs/contracts/m9.md §8): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0."
+ruling = "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)"
+source = "hunt-xlsx 3f2e4bf; Microsoft KB 78113"
+
+[[deviation]]
+id = "cancel-final-sub-after-add"
+formula = "=0.1+0.2-0.3"
+pristine = ["number", "3c90000000000000"]
+excel = ["number", "0000000000000000"]
+class = "cancellation"
+reason = "0.30000000000000004 - 0.3: the final subtraction cancels below 15 digits. Excel 0, LibreOffice 0, IronCalc 5.55e-17. Rule (docs/contracts/m9.md §8): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0."
+ruling = "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)"
+source = "CHIS-85 F6 class (gatekeeper boundary set)"
+
+[[deviation]]
+id = "cancel-final-add-opposite-signs"
+formula = "=-0.5+0.4+0.1"
+pristine = ["number", "3c80000000000000"]
+excel = ["number", "0000000000000000"]
+class = "cancellation"
+reason = "The final addition of -0.09999999999999998 and 0.1 (opposite signs, equal magnitude to 15 digits) cancels. Excel 0, LibreOffice 0, IronCalc 2.78e-17. Rule (docs/contracts/m9.md §8): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0."
+ruling = "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)"
+source = "CHIS-85 F6 class (gatekeeper boundary set)"
+
+[[deviation]]
+id = "cancel-final-add-negated-operands"
+formula = "=0.5+(-0.4)+(-0.1)"
+pristine = ["number", "bc80000000000000"]
+excel = ["number", "0000000000000000"]
+class = "cancellation"
+reason = "The + spelling of the repro: the final addition of 0.09999999999999998 and -0.1 cancels. Excel 0, LibreOffice 0, IronCalc -2.78e-17. SUM(0.5,-0.4,-0.1) is not a final operator and keeps the residue (tests/m9/cancellation.py). Rule (docs/contracts/m9.md §8): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0."
+ruling = "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)"
+source = "CHIS-85 F6 class (gatekeeper boundary set)"
+
+[[deviation]]
+id = "cancel-final-add-negative-left"
+formula = "=-0.1-0.2+0.3"
+pristine = ["number", "bc90000000000000"]
+excel = ["number", "0000000000000000"]
+class = "cancellation"
+reason = "Negative left operand: -0.30000000000000004 + 0.3 cancels. Excel 0, LibreOffice 0, IronCalc -5.55e-17. Rule (docs/contracts/m9.md §8): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0."
+ruling = "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)"
+source = "CHIS-85 F6 class (gatekeeper boundary set)"
+
+[[deviation]]
+id = "cancel-final-sub-negative-operands"
+formula = "=-0.3-(-0.1-0.2)"
+pristine = ["number", "3c90000000000000"]
+excel = ["number", "0000000000000000"]
+class = "cancellation"
+reason = "Both operands negative: -0.3 - -0.30000000000000004 cancels. Excel 0, LibreOffice 0, IronCalc 5.55e-17. Rule (docs/contracts/m9.md §8): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0."
+ruling = "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)"
+source = "CHIS-85 F6 class (gatekeeper boundary set)"
+
+[[deviation]]
+id = "cancel-final-sub-text-operand"
+formula = "=\"0.3\"-(0.1+0.2)"
+pristine = ["number", "bc90000000000000"]
+excel = ["number", "0000000000000000"]
+class = "cancellation"
+reason = "A text operand is coerced to a number first; the final subtraction then cancels. Excel 0, LibreOffice 0, IronCalc -5.55e-17. Rule (docs/contracts/m9.md §8): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0."
+ruling = "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)"
+source = "CHIS-85 F6 class (gatekeeper boundary set)"
+
+[[deviation]]
+id = "cancel-final-sub-boolean-operand"
+formula = "=TRUE-(0.7+0.2+0.1)"
+pristine = ["number", "3ca0000000000000"]
+excel = ["number", "0000000000000000"]
+class = "cancellation"
+reason = "TRUE is 1 and 0.7+0.2+0.1 is 0.9999999999999999; the final subtraction cancels. Excel 0, LibreOffice 0, IronCalc 1.11e-16. Rule (docs/contracts/m9.md §8): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0."
+ruling = "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)"
+source = "CHIS-85 F6 class (gatekeeper boundary set)"
+
+[[deviation]]
+id = "cancel-final-sub-large"
+formula = "=1E15*(0.1+0.2)-3E14"
+pristine = ["number", "3fb0000000000000"]
+excel = ["number", "0000000000000000"]
+class = "cancellation"
+reason = "300000000000000.06 - 3E14: the residue 0.0625 is below the 15th significant digit of the operands. Excel 0 (both display as 300000000000000), LibreOffice 0, IronCalc 0.0625. Rule (docs/contracts/m9.md §8): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0."
+ruling = "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)"
+source = "CHIS-85 F6 class (gatekeeper boundary set)"
+
+[[deviation]]
+id = "cancel-final-sub-tiny"
+formula = "=(0.1+0.2)*1E-300-3E-301"
+pristine = ["number", "0000000000800000"]
+excel = ["number", "0000000000000000"]
+class = "cancellation"
+reason = "The rule is relative: operands near 1E-300 cancel to a subnormal residue in IronCalc (4.14e-317). Excel 0, LibreOffice 0. Rule (docs/contracts/m9.md §8): a formula whose final operation is a binary + or - of operands that cancel below Excel's ~15-digit threshold (modelled as LibreOffice rtl::math::approxSub/approxAdd) is exactly 0."
+ruling = "David 2026-12-12, CHIS-85 F6: Excel (cancellation to zero on a final + or -)"
+source = "CHIS-85 F6 class (gatekeeper boundary set)"
+
+[[deviation]]
+id = "nan-render-imsech-356"
+formula = "=IMSECH(356)"
+pristine = ["text", "NaNNaNi"]
+excel = ["text", "4.92259876162944E-155"]
+excel_also = [["error", "#NUM!"]]
+class = "nan-render"
+reason = "Pristine builds IMSECH/IMCSCH from cosh²x·cos²y + sinh²x·sin²y, which overflows for |x| >= 356, so both parts are inf/inf = NaN and the text is \"NaNNaNi\". The true value is finite (2e^-|x|); LibreOffice 24.2 gives 4.92259876162944E-155. Rule (docs/contracts/m9.md §3): the pinned f64 sequence. #NUM! is also accepted pending a real-Excel check."
+ruling = "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md §3)"
+source = "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+
+[[deviation]]
+id = "nan-render-imsech-neg356"
+formula = "=IMSECH(-356)"
+pristine = ["text", "NaNNaNi"]
+excel = ["text", "4.92259876162944E-155"]
+excel_also = [["error", "#NUM!"]]
+class = "nan-render"
+reason = "Pristine builds IMSECH/IMCSCH from cosh²x·cos²y + sinh²x·sin²y, which overflows for |x| >= 356, so both parts are inf/inf = NaN and the text is \"NaNNaNi\". The true value is finite (2e^-|x|); LibreOffice 24.2 gives 4.92259876162944E-155. Rule (docs/contracts/m9.md §3): the pinned f64 sequence. #NUM! is also accepted pending a real-Excel check."
+ruling = "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md §3)"
+source = "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+
+[[deviation]]
+id = "nan-render-imsech-400"
+formula = "=IMSECH(400)"
+pristine = ["text", "NaNNaNi"]
+excel = ["text", "3.83033919342801E-174"]
+excel_also = [["error", "#NUM!"]]
+class = "nan-render"
+reason = "Pristine builds IMSECH/IMCSCH from cosh²x·cos²y + sinh²x·sin²y, which overflows for |x| >= 356, so both parts are inf/inf = NaN and the text is \"NaNNaNi\". The true value is finite (2e^-|x|); LibreOffice 24.2 gives 3.83033919342801E-174. Rule (docs/contracts/m9.md §3): the pinned f64 sequence. #NUM! is also accepted pending a real-Excel check."
+ruling = "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md §3)"
+source = "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+
+[[deviation]]
+id = "nan-render-imcsch-356"
+formula = "=IMCSCH(356)"
+pristine = ["text", "NaNNaNi"]
+excel = ["text", "4.92259876162944E-155"]
+excel_also = [["error", "#NUM!"]]
+class = "nan-render"
+reason = "Pristine builds IMSECH/IMCSCH from cosh²x·cos²y + sinh²x·sin²y, which overflows for |x| >= 356, so both parts are inf/inf = NaN and the text is \"NaNNaNi\". The true value is finite (2e^-|x|); LibreOffice 24.2 gives 4.92259876162944E-155. Rule (docs/contracts/m9.md §3): the pinned f64 sequence. #NUM! is also accepted pending a real-Excel check."
+ruling = "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md §3)"
+source = "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+
+[[deviation]]
+id = "nan-render-imcsch-neg400"
+formula = "=IMCSCH(-400)"
+pristine = ["text", "NaNNaNi"]
+excel = ["text", "-3.83033919342801E-174"]
+excel_also = [["error", "#NUM!"]]
+class = "nan-render"
+reason = "Pristine builds IMSECH/IMCSCH from cosh²x·cos²y + sinh²x·sin²y, which overflows for |x| >= 356, so both parts are inf/inf = NaN and the text is \"NaNNaNi\". The true value is finite (2e^-|x|); LibreOffice 24.2 gives -3.83033919342801E-174. Rule (docs/contracts/m9.md §3): the pinned f64 sequence. #NUM! is also accepted pending a real-Excel check."
+ruling = "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md §3)"
+source = "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+
+[[deviation]]
+id = "nan-render-imcsch-0"
+formula = "=IMCSCH(0)"
+pristine = ["text", "NaNNaNi"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "=IMCSCH(0) is a pole: pristine renders the non-finite part as 'NaNNaNi'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 §1 NaN rule). Rule (docs/contracts/m9.md §3): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!."
+ruling = "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md §3)"
+source = "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+
+[[deviation]]
+id = "nan-render-imcsc-0"
+formula = "=IMCSC(0)"
+pristine = ["text", "NaNNaNi"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "=IMCSC(0) is a pole: pristine renders the non-finite part as 'NaNNaNi'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 §1 NaN rule). Rule (docs/contracts/m9.md §3): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!."
+ruling = "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md §3)"
+source = "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+
+[[deviation]]
+id = "nan-render-imcot-0"
+formula = "=IMCOT(0)"
+pristine = ["text", "inf"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "=IMCOT(0) is a pole: pristine renders the non-finite part as 'inf'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 §1 NaN rule). Rule (docs/contracts/m9.md §3): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!."
+ruling = "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md §3)"
+source = "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+
+[[deviation]]
+id = "nan-render-imln-0"
+formula = "=IMLN(0)"
+pristine = ["text", "-inf"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "=IMLN(0) is a pole: pristine renders the non-finite part as '-inf'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 §1 NaN rule). Rule (docs/contracts/m9.md §3): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!."
+ruling = "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md §3)"
+source = "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+
+[[deviation]]
+id = "nan-render-imlog10-0"
+formula = "=IMLOG10(0)"
+pristine = ["text", "-inf"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "=IMLOG10(0) is a pole: pristine renders the non-finite part as '-inf'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 §1 NaN rule). Rule (docs/contracts/m9.md §3): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!."
+ruling = "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md §3)"
+source = "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+
+[[deviation]]
+id = "nan-render-imlog2-0"
+formula = "=IMLOG2(0)"
+pristine = ["text", "-inf"]
+excel = ["error", "#NUM!"]
+class = "nan-render"
+reason = "=IMLOG2(0) is a pole: pristine renders the non-finite part as '-inf'. LibreOffice 24.2 gives Err:502, Excel #NUM! (the M9 §1 NaN rule). Rule (docs/contracts/m9.md §3): IM*/COMPLEX text with a NaN/inf/-inf token is #NUM!."
+ruling = "Noggin 2026-12-12, register-gaps option 1: non-finite complex text is #NUM!, IMSECH/IMCSCH overflow falls back to the pinned f64 sequence (docs/contracts/m9.md §3)"
+source = "DAV-97 register-gaps (handoffs/sheet/m9/register-gaps.md)"
+
+[[deviation]]
+id = "lambda-recursion-p2-342"
+formula = "=LET(f,LAMBDA(f,n,IF(n=0,0,f(f,n-1)+1)),f(f,342))"
+pristine = "split"
+pristine_native = ["number", "4075600000000000"]
+pristine_wasm = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 2-parameter LAMBDA recursing 343 levels deep, past Excel's limit 1024/(2+1) = 341. Excel answers #NUM!; pristine has no depth bound: it recurses on the host stack, computing where the stack holds and trapping where it runs out (recorded per target). The candidate bounds LAMBDA application by recursion depth, never by stack bytes, on native and WASM alike."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 1: LAMBDA recursion stops at Excel's limit 1024/(parameters+1) with #NUM!, bounded by recursion depth (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "lambda-recursion-p2-1000"
+formula = "=LET(f,LAMBDA(f,n,IF(n=0,0,f(f,n-1)+1)),f(f,1000))"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 2-parameter LAMBDA recursing 1001 levels deep, past Excel's limit 1024/(2+1) = 341. Excel answers #NUM!; pristine has no depth bound: it recurses on the host stack, computing where the stack holds and trapping where it runs out (recorded per target). The candidate bounds LAMBDA application by recursion depth, never by stack bytes, on native and WASM alike."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 1: LAMBDA recursion stops at Excel's limit 1024/(parameters+1) with #NUM!, bounded by recursion depth (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "lambda-recursion-p2-10000000"
+formula = "=LET(f,LAMBDA(f,n,IF(n=0,0,f(f,n-1)+1)),f(f,10000000))"
+pristine = "trap"
+excel = ["error", "#NUM!"]
+class = "crash"
+reason = "A 2-parameter LAMBDA recursing 10000001 levels deep, past Excel's limit 1024/(2+1) = 341. Excel answers #NUM!; pristine has no depth bound: it recurses on the host stack, computing where the stack holds and trapping where it runs out (recorded per target). The candidate bounds LAMBDA application by recursion depth, never by stack bytes, on native and WASM alike."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 1: LAMBDA recursion stops at Excel's limit 1024/(parameters+1) with #NUM!, bounded by recursion depth (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "lambda-recursion-p3-257"
+formula = "=LET(f,LAMBDA(f,n,x_3,IF(n=0,0,f(f,n-1,x_3)+1)),f(f,257,1))"
+pristine = "split"
+pristine_native = ["number", "4070100000000000"]
+pristine_wasm = "trap"
+excel = ["error", "#NUM!"]
+class = "excel-function"
+reason = "A 3-parameter LAMBDA recursing 258 levels deep, past Excel's limit 1024/(3+1) = 256. Excel answers #NUM!; pristine has no depth bound: it recurses on the host stack, computing where the stack holds and trapping where it runs out (recorded per target). The candidate bounds LAMBDA application by recursion depth, never by stack bytes, on native and WASM alike."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 1: LAMBDA recursion stops at Excel's limit 1024/(parameters+1) with #NUM!, bounded by recursion depth (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "lambda-recursion-p4-205"
+formula = "=LET(f,LAMBDA(f,n,x_3,x_4,IF(n=0,0,f(f,n-1,x_3,x_4)+1)),f(f,205,1,1))"
+pristine = ["number", "4069a00000000000"]
+excel = ["error", "#NUM!"]
+class = "excel-function"
+reason = "A 4-parameter LAMBDA recursing 206 levels deep, past Excel's limit 1024/(4+1) = 204. Excel answers #NUM!; pristine has no depth bound: it recurses on the host stack, computing where the stack holds and trapping where it runs out (recorded per target). The candidate bounds LAMBDA application by recursion depth, never by stack bytes, on native and WASM alike."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 1: LAMBDA recursion stops at Excel's limit 1024/(parameters+1) with #NUM!, bounded by recursion depth (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "wasm32-size-wrap-sequence"
+formula = "=SUM(SEQUENCE(1048576,4096))"
+pristine = "split"
+pristine_native = ["error", "#ERROR!"]
+pristine_wasm = "hang"
+excel = ["error", "#ERROR!"]
+class = "crash"
+reason = "check_array_size multiplies rows*columns in usize, which wraps on wasm32 (1048576*4096 = 2^32 and 1048576*16384 = 2^34 wrap to 0), so the 1E6-element check passes and the constructor allocates: WASM traps or hangs. Native and pristine native refuse with #ERROR! (pristine native EXPAND traps). WASM must answer what native answers."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 2: check_array_size must not wrap on wasm32; WASM answers what native and pristine native answer (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "wasm32-size-wrap-randarray"
+formula = "=SUM(RANDARRAY(1048576,16384))"
+pristine = "split"
+pristine_native = ["error", "#ERROR!"]
+pristine_wasm = "hang"
+excel = ["error", "#ERROR!"]
+class = "crash"
+reason = "check_array_size multiplies rows*columns in usize, which wraps on wasm32 (1048576*4096 = 2^32 and 1048576*16384 = 2^34 wrap to 0), so the 1E6-element check passes and the constructor allocates: WASM traps or hangs. Native and pristine native refuse with #ERROR! (pristine native EXPAND traps). WASM must answer what native answers."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 2: check_array_size must not wrap on wasm32; WASM answers what native and pristine native answer (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "wasm32-size-wrap-expand"
+formula = "=SUM(EXPAND(1,1048576,16384,1))"
+pristine = "split"
+pristine_native = "trap"
+pristine_wasm = "hang"
+excel = ["error", "#ERROR!"]
+class = "crash"
+reason = "check_array_size multiplies rows*columns in usize, which wraps on wasm32 (1048576*4096 = 2^32 and 1048576*16384 = 2^34 wrap to 0), so the 1E6-element check passes and the constructor allocates: WASM traps or hangs. Native and pristine native refuse with #ERROR! (pristine native EXPAND traps). WASM must answer what native answers."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 2: check_array_size must not wrap on wasm32; WASM answers what native and pristine native answer (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "wasm32-size-wrap-makearray"
+formula = "=SUM(MAKEARRAY(1048576,16384,LAMBDA(r,c,1)))"
+pristine = "split"
+pristine_native = ["error", "#ERROR!"]
+pristine_wasm = "hang"
+excel = ["error", "#ERROR!"]
+class = "crash"
+reason = "check_array_size multiplies rows*columns in usize, which wraps on wasm32 (1048576*4096 = 2^32 and 1048576*16384 = 2^34 wrap to 0), so the 1E6-element check passes and the constructor allocates: WASM traps or hangs. Native and pristine native refuse with #ERROR! (pristine native EXPAND traps). WASM must answer what native answers."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 2: check_array_size must not wrap on wasm32; WASM answers what native and pristine native answer (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "broadcast-1e9"
+formula = "=SUM(SEQUENCE(1000000)*SEQUENCE(1,1000))"
+pristine = "split"
+pristine_native = "trap"
+pristine_wasm = "hang"
+excel = ["error", "#ERROR!"]
+excel_also = [["number", "438bc88a36b8d4b4"]]
+class = "crash"
+reason = "An operator broadcasts a column against a row with no size check, so the product is allocated and computed in full: past the constructors' 1E6-element cap it must be the same typed #ERROR!, checked before allocating. Pristine has no bound (it allocates, aborts or exceeds the time bound). Excel's own value is accepted while unchecked."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 3: operator broadcasting has the constructors' 1E6-element cap with the same typed result; Excel's value stays excel_also (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "broadcast-1e8"
+formula = "=SUM(SEQUENCE(100000)*SEQUENCE(1,1000))"
+pristine = "split"
+pristine_native = ["number", "4321c81106503480"]
+pristine_wasm = "hang"
+excel = ["error", "#ERROR!"]
+excel_also = [["number", "4321c81106503480"]]
+class = "hang"
+reason = "An operator broadcasts a column against a row with no size check, so the product is allocated and computed in full: past the constructors' 1E6-element cap it must be the same typed #ERROR!, checked before allocating. Pristine has no bound (it allocates, aborts or exceeds the time bound). Excel's own value is accepted while unchecked."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 3: operator broadcasting has the constructors' 1E6-element cap with the same typed result; Excel's value stays excel_also (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "broadcast-compare-1e9"
+formula = "=SUM(--(SEQUENCE(100000)>SEQUENCE(1,10000)))"
+pristine = "hang"
+excel = ["error", "#ERROR!"]
+excel_also = [["number", "41cc4fe2fc000000"]]
+class = "hang"
+reason = "An operator broadcasts a column against a row with no size check, so the product is allocated and computed in full: past the constructors' 1E6-element cap it must be the same typed #ERROR!, checked before allocating. Pristine has no bound (it allocates, aborts or exceeds the time bound). Excel's own value is accepted while unchecked."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 1, finding 3: operator broadcasting has the constructors' 1E6-element cap with the same typed result; Excel's value stays excel_also (docs/contracts/m9.md §1)"
+source = "m9-verify-1 ca557b3 (CHIS-88)"
+
+[[deviation]]
+id = "text-cap-concat"
+formula = "=LEN(CONCAT(REPT(\"x\",32767),\"x\"))"
+pristine = ["number", "40e0000000000000"]
+excel = ["error", "#VALUE!"]
+class = "excel-function"
+reason = "CONCAT builds a text longer than Excel's 32,767-character cell limit and pristine returns it (its length here). Excel answers #VALUE! (Microsoft support, CONCAT and TEXTJOIN: \"If the resulting string exceeds 32767 characters (cell limit), ... returns the #VALUE! error\"); the candidate caps the producer's result, so an enclosing LEN sees #VALUE!. Unbounded, such a text reached SQLITE_TOOBIG and an untyped 500 in the Worker (CHIS-88 #4b)."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "m9-verify-1 80b2ca4 (CHIS-88)"
+
+[[deviation]]
+id = "text-cap-concatenate"
+formula = "=LEN(CONCATENATE(REPT(\"x\",32767),\"x\"))"
+pristine = ["number", "40e0000000000000"]
+excel = ["error", "#VALUE!"]
+class = "excel-function"
+reason = "CONCATENATE builds a text longer than Excel's 32,767-character cell limit and pristine returns it (its length here). Excel answers #VALUE! (Microsoft support, CONCAT and TEXTJOIN: \"If the resulting string exceeds 32767 characters (cell limit), ... returns the #VALUE! error\"); the candidate caps the producer's result, so an enclosing LEN sees #VALUE!. Unbounded, such a text reached SQLITE_TOOBIG and an untyped 500 in the Worker (CHIS-88 #4b)."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "m9-verify-1 80b2ca4 (CHIS-88)"
+
+[[deviation]]
+id = "text-cap-textjoin"
+formula = "=LEN(TEXTJOIN(\",\",TRUE,SEQUENCE(100000)))"
+pristine = ["number", "4121f8bc00000000"]
+excel = ["error", "#VALUE!"]
+class = "excel-function"
+reason = "TEXTJOIN builds a text longer than Excel's 32,767-character cell limit and pristine returns it (its length here). Excel answers #VALUE! (Microsoft support, CONCAT and TEXTJOIN: \"If the resulting string exceeds 32767 characters (cell limit), ... returns the #VALUE! error\"); the candidate caps the producer's result, so an enclosing LEN sees #VALUE!. Unbounded, such a text reached SQLITE_TOOBIG and an untyped 500 in the Worker (CHIS-88 #4b)."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "m9-verify-1 80b2ca4 (CHIS-88)"
+
+[[deviation]]
+id = "text-cap-textjoin-delimiter"
+formula = "=LEN(TEXTJOIN(REPT(\",\",20000),TRUE,\"a\",\"b\",\"c\"))"
+pristine = ["number", "40e3886000000000"]
+excel = ["error", "#VALUE!"]
+class = "excel-function"
+reason = "TEXTJOIN with a long delimiter builds a text longer than Excel's 32,767-character cell limit and pristine returns it (its length here). Excel answers #VALUE! (Microsoft support, CONCAT and TEXTJOIN: \"If the resulting string exceeds 32767 characters (cell limit), ... returns the #VALUE! error\"); the candidate caps the producer's result, so an enclosing LEN sees #VALUE!. Unbounded, such a text reached SQLITE_TOOBIG and an untyped 500 in the Worker (CHIS-88 #4b)."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "m9-verify-1 80b2ca4 (CHIS-88)"
+
+[[deviation]]
+id = "text-cap-substitute"
+formula = "=LEN(SUBSTITUTE(REPT(\"x\",32767),\"x\",\"xx\"))"
+pristine = ["number", "40efffc000000000"]
+excel = ["error", "#VALUE!"]
+class = "excel-function"
+reason = "SUBSTITUTE builds a text longer than Excel's 32,767-character cell limit and pristine returns it (its length here). Excel answers #VALUE! (Microsoft support, CONCAT and TEXTJOIN: \"If the resulting string exceeds 32767 characters (cell limit), ... returns the #VALUE! error\"); the candidate caps the producer's result, so an enclosing LEN sees #VALUE!. Unbounded, such a text reached SQLITE_TOOBIG and an untyped 500 in the Worker (CHIS-88 #4b)."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "m9-verify-1 80b2ca4 (CHIS-88)"
+
+[[deviation]]
+id = "text-cap-replace"
+formula = "=LEN(REPLACE(REPT(\"x\",30000),1,0,REPT(\"y\",30000)))"
+pristine = ["number", "40ed4c0000000000"]
+excel = ["error", "#VALUE!"]
+class = "excel-function"
+reason = "REPLACE builds a text longer than Excel's 32,767-character cell limit and pristine returns it (its length here). Excel answers #VALUE! (Microsoft support, CONCAT and TEXTJOIN: \"If the resulting string exceeds 32767 characters (cell limit), ... returns the #VALUE! error\"); the candidate caps the producer's result, so an enclosing LEN sees #VALUE!. Unbounded, such a text reached SQLITE_TOOBIG and an untyped 500 in the Worker (CHIS-88 #4b)."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "m9-verify-1 80b2ca4 (CHIS-88)"
+
+[[deviation]]
+id = "text-cap-replaceb"
+formula = "=LEN(REPLACEB(REPT(\"x\",30000),1,0,REPT(\"y\",30000)))"
+pristine = ["number", "40ed4c0000000000"]
+excel = ["error", "#VALUE!"]
+class = "excel-function"
+reason = "REPLACEB builds a text longer than Excel's 32,767-character cell limit and pristine returns it (its length here). Excel answers #VALUE! (Microsoft support, CONCAT and TEXTJOIN: \"If the resulting string exceeds 32767 characters (cell limit), ... returns the #VALUE! error\"); the candidate caps the producer's result, so an enclosing LEN sees #VALUE!. Unbounded, such a text reached SQLITE_TOOBIG and an untyped 500 in the Worker (CHIS-88 #4b)."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "m9-verify-1 80b2ca4 (CHIS-88)"
+
+[[deviation]]
+id = "text-cap-arraytotext"
+formula = "=LEN(ARRAYTOTEXT(SEQUENCE(100000)))"
+pristine = ["number", "412505fa00000000"]
+excel = ["error", "#VALUE!"]
+class = "excel-function"
+reason = "ARRAYTOTEXT builds a text longer than Excel's 32,767-character cell limit and pristine returns it (its length here). Excel answers #VALUE! (Microsoft support, CONCAT and TEXTJOIN: \"If the resulting string exceeds 32767 characters (cell limit), ... returns the #VALUE! error\"); the candidate caps the producer's result, so an enclosing LEN sees #VALUE!. Unbounded, such a text reached SQLITE_TOOBIG and an untyped 500 in the Worker (CHIS-88 #4b)."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "m9-verify-1 80b2ca4 (CHIS-88)"
+
+[[deviation]]
+id = "text-cap-regexreplace"
+formula = "=LEN(REGEXREPLACE(REPT(\"x\",20000),\"x\",\"xx\"))"
+pristine = ["number", "40e3880000000000"]
+excel = ["error", "#VALUE!"]
+class = "excel-function"
+reason = "REGEXREPLACE builds a text longer than Excel's 32,767-character cell limit and pristine returns it (its length here). Excel answers #VALUE! (Microsoft support, CONCAT and TEXTJOIN: \"If the resulting string exceeds 32767 characters (cell limit), ... returns the #VALUE! error\"); the candidate caps the producer's result, so an enclosing LEN sees #VALUE!. Unbounded, such a text reached SQLITE_TOOBIG and an untyped 500 in the Worker (CHIS-88 #4b)."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "m9-verify-1 80b2ca4 (CHIS-88)"
+
+[[deviation]]
+id = "text-cap-address"
+formula = "=LEN(ADDRESS(1,1,1,TRUE,REPT(\"x\",32767)))"
+pristine = ["number", "40e0008000000000"]
+excel = ["error", "#VALUE!"]
+class = "excel-function"
+reason = "ADDRESS with a long sheet name builds a text longer than Excel's 32,767-character cell limit and pristine returns it (its length here). Excel answers #VALUE! (Microsoft support, CONCAT and TEXTJOIN: \"If the resulting string exceeds 32767 characters (cell limit), ... returns the #VALUE! error\"); the candidate caps the producer's result, so an enclosing LEN sees #VALUE!. Unbounded, such a text reached SQLITE_TOOBIG and an untyped 500 in the Worker (CHIS-88 #4b)."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "m9-verify-1 80b2ca4 (CHIS-88)"
+
+[[deviation]]
+id = "rept-utf8-bytes-euro"
+formula = "=LEN(REPT(\"€\",32767))"
+pristine = ["error", "#VALUE!"]
+excel = ["number", "40dfffc000000000"]
+class = "excel-function"
+reason = "REPT refuses when the text's UTF-8 byte length times the count exceeds 32,767; Excel's limit counts characters, so 32,767 copies of the 3-byte \"€\" (32,767 characters) are a 32,767-character text in Excel and #VALUE! in pristine. Any producer fed such a REPT inherits the error."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters (characters, not bytes) with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "CHIS-86 text-cap generator (tests/m9/text_cap.py)"
+
+[[deviation]]
+id = "rept-utf8-bytes-sharp-s"
+formula = "=LEN(REPT(\"ß\",16384))"
+pristine = ["error", "#VALUE!"]
+excel = ["number", "40d0000000000000"]
+class = "excel-function"
+reason = "REPT refuses when the text's UTF-8 byte length times the count exceeds 32,767; Excel's limit counts characters, so 16,384 copies of the 2-byte \"ß\" (16,384 characters) are a 16,384-character text in Excel and #VALUE! in pristine. Any producer fed such a REPT inherits the error."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 verify round 2, finding 4: every text producer caps its result at 32,767 characters (characters, not bytes) with #VALUE!, as Excel's CONCAT and TEXTJOIN help documents (docs/contracts/m9.md §6.5)"
+source = "CHIS-86 text-cap generator (tests/m9/text_cap.py)"
+
+[[deviation]]
+id = "lambda-nested-abs16-p2-300"
+formula = "=LET(f,LAMBDA(f,n,IF(n=0,0,ABS(ABS(ABS(ABS(ABS(ABS(ABS(ABS(ABS(ABS(ABS(ABS(ABS(ABS(ABS(ABS(f(f,n-1)))))))))))))))))+1)),f(f,300))"
+pristine = "trap"
+excel = ["number", "4072c00000000000"]
+excel_also = [["error", "#NUM!"]]
+class = "excel-function"
+reason = "A 2-parameter LAMBDA whose recursive call is wrapped in 16 ABS levels, 300 calls deep: within Excel's count 1024/(2+1) = 341, so Excel computes 300. The candidate's weighted count may stop it earlier with #NUM! (accepted), the same on native and every WASM host, never by stack bytes (the stack-independent determinism of §7); pristine recurses on the host stack and traps where it runs out."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 finding 1, option A: each LAMBDA call costs its parameters + 1 plus a weight from the body's nesting depth against 1,024, so a nested body has a lower deterministic limit with #NUM!, identical on every host (docs/contracts/m9.md §1)"
+source = "CHIS-86 LAMBDA host sweep (tests/m9/lambda_hosts.py)"
+
+[[deviation]]
+id = "lambda-nested-if32-p2-300"
+formula = "=LET(f,LAMBDA(f,n,IF(n=0,0,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,IF(TRUE,f(f,n-1),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0)+1)),f(f,300))"
+pristine = "trap"
+excel = ["number", "4072c00000000000"]
+excel_also = [["error", "#NUM!"]]
+class = "excel-function"
+reason = "A 2-parameter LAMBDA whose recursive call is wrapped in 32 IF levels, 300 calls deep: within Excel's count 1024/(2+1) = 341, so Excel computes 300. The candidate's weighted count may stop it earlier with #NUM! (accepted), the same on native and every WASM host, never by stack bytes (the stack-independent determinism of §7); pristine recurses on the host stack and traps where it runs out."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 finding 1, option A: each LAMBDA call costs its parameters + 1 plus a weight from the body's nesting depth against 1,024, so a nested body has a lower deterministic limit with #NUM!, identical on every host (docs/contracts/m9.md §1)"
+source = "CHIS-86 LAMBDA host sweep (tests/m9/lambda_hosts.py)"
+
+[[deviation]]
+id = "lambda-nested-map8-p2-200"
+formula = "=LET(f,LAMBDA(f,n,IF(n=0,0,MAP(MAP(MAP(MAP(MAP(MAP(MAP(MAP(f(f,n-1),LAMBDA(v,v)),LAMBDA(v,v)),LAMBDA(v,v)),LAMBDA(v,v)),LAMBDA(v,v)),LAMBDA(v,v)),LAMBDA(v,v)),LAMBDA(v,v))+1)),f(f,200))"
+pristine = "trap"
+excel = ["number", "4069000000000000"]
+excel_also = [["error", "#NUM!"]]
+class = "excel-function"
+reason = "A 2-parameter LAMBDA whose recursive call is wrapped in 8 MAP levels, 200 calls deep: within Excel's count 1024/(2+1) = 341, so Excel computes 200. The candidate's weighted count may stop it earlier with #NUM! (accepted), the same on native and every WASM host, never by stack bytes (the stack-independent determinism of §7); pristine recurses on the host stack and traps where it runs out."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 finding 1, option A: each LAMBDA call costs its parameters + 1 plus a weight from the body's nesting depth against 1,024, so a nested body has a lower deterministic limit with #NUM!, identical on every host (docs/contracts/m9.md §1)"
+source = "CHIS-86 LAMBDA host sweep (tests/m9/lambda_hosts.py)"
+
+[[deviation]]
+id = "lambda-nested-let58-p2-100"
+formula = "=LET(f,LAMBDA(f,n,IF(n=0,0,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,LET(k,f(f,n-1),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k),k)+1)),f(f,100))"
+pristine = "trap"
+excel = ["number", "4059000000000000"]
+excel_also = [["error", "#NUM!"]]
+class = "excel-function"
+reason = "A 2-parameter LAMBDA whose recursive call is wrapped in 58 LET levels, 100 calls deep: within Excel's count 1024/(2+1) = 341, so Excel computes 100. The candidate's weighted count may stop it earlier with #NUM! (accepted), the same on native and every WASM host, never by stack bytes (the stack-independent determinism of §7); pristine recurses on the host stack and traps where it runs out."
+ruling = "Noggin ruling 2026-12-13 on CHIS-88 finding 1, option A: each LAMBDA call costs its parameters + 1 plus a weight from the body's nesting depth against 1,024, so a nested body has a lower deterministic limit with #NUM!, identical on every host (docs/contracts/m9.md §1)"
+source = "CHIS-86 LAMBDA host sweep (tests/m9/lambda_hosts.py)"

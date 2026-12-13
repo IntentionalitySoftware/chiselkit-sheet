@@ -12,6 +12,7 @@ const MAX_DEGREES_OF_FREEDOM: f64 = 10_000_000_000.0;
 
 impl<'a> Model<'a> {
     // CHISQ.DIST(x, deg_freedom, cumulative)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_chisq_dist(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -73,6 +74,7 @@ impl<'a> Model<'a> {
     }
 
     // CHISQ.DIST.RT(x, deg_freedom)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_chisq_dist_rt(
         &mut self,
         args: &[Node],
@@ -138,6 +140,7 @@ impl<'a> Model<'a> {
     }
 
     // CHISQ.INV(probability, deg_freedom)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_chisq_inv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -196,6 +199,7 @@ impl<'a> Model<'a> {
     }
 
     // CHISQ.INV.RT(probability, deg_freedom)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_chisq_inv_rt(
         &mut self,
         args: &[Node],
@@ -325,6 +329,7 @@ impl<'a> Model<'a> {
     }
 
     // CHISQ.TEST(actual_range, expected_range)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_chisq_test(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let (width, height, values_left, values_right) = match self.fn_get_two_matrices(args, cell)
         {

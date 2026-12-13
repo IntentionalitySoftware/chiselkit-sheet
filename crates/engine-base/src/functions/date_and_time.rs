@@ -180,7 +180,7 @@ macro_rules! time_part_fn {
     };
 }
 
-use crate::arithmetic::{array_of_errors, bcast_idx};
+use crate::arithmetic::{array_of_errors, bcast_idx, broadcast_rows3, broadcast_vec};
 use crate::cast::NumberOrArray;
 use crate::constants::MAXIMUM_DATE_SERIAL_NUMBER;
 use crate::expressions::types::CellReferenceIndex;
@@ -738,6 +738,7 @@ impl<'a> Model<'a> {
     date_part_fn!(fn_month, |ymd: Ymd| ymd.month);
     date_part_fn!(fn_year, |ymd: Ymd| calendar_year(ymd.year));
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_eomonth(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let args_count = args.len();
         if args_count != 2 {
@@ -784,6 +785,7 @@ impl<'a> Model<'a> {
     }
 
     // year, month, day
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_date(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -881,8 +883,13 @@ impl<'a> Model<'a> {
                         NumberOrArray::Array(a) => (a.len(), a.first().map_or(0, |r| r.len())),
                     }
                 };
-                let max_rows = dims(&year_na).0.max(dims(&month_na).0).max(dims(&day_na).0);
-                let max_cols = dims(&year_na).1.max(dims(&month_na).1).max(dims(&day_na).1);
+                let (year_rows, year_cols) = dims(&year_na);
+                let (month_rows, month_cols) = dims(&month_na);
+                let (day_rows, day_cols) = dims(&day_na);
+                let max_rows = broadcast_rows3(
+                    year_rows, year_cols, month_rows, month_cols, day_rows, day_cols,
+                );
+                let max_cols = year_cols.max(month_cols).max(day_cols);
 
                 // Extract a scalar f64 from a NumberOrArray element at (row, col),
                 // applying Excel's size-1 broadcasting so a singleton row/column
@@ -913,7 +920,7 @@ impl<'a> Model<'a> {
                     };
                 }
 
-                let mut output = Vec::with_capacity(max_rows);
+                let mut output = broadcast_vec(max_rows, max_cols);
                 for r in 0..max_rows {
                     let mut row = Vec::with_capacity(max_cols);
                     for c in 0..max_cols {
@@ -936,6 +943,7 @@ impl<'a> Model<'a> {
     }
 
     // date, months
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_edate(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let args_count = args.len();
         if args_count != 2 {
@@ -1088,6 +1096,7 @@ impl<'a> Model<'a> {
         Ok(values)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_networkdays(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(2..=3).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -1254,6 +1263,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_networkdays_intl(
         &mut self,
         args: &[Node],
@@ -1313,6 +1323,7 @@ impl<'a> Model<'a> {
     }
 
     // Extends the standard by adding an optional timezone parameter
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_today(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 1 {
             return CalcResult::Error {
@@ -1355,6 +1366,7 @@ impl<'a> Model<'a> {
     }
 
     // Extends the standard by adding an optional timezone parameter
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_now(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 1 {
             return CalcResult::Error {
@@ -1394,6 +1406,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_time(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -1459,6 +1472,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_datevalue(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -1499,6 +1513,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_datedif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -1596,6 +1611,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_days(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -1629,6 +1645,7 @@ impl<'a> Model<'a> {
         CalcResult::Number((end_serial - start_serial) as f64)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_days360(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(2..=3).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -1668,6 +1685,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_weekday(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(1..=2).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -1710,6 +1728,7 @@ impl<'a> Model<'a> {
         })
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_weeknum(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(1..=2).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -1763,6 +1782,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(week as f64)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_isoweeknum(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -1786,6 +1806,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_workday(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(2..=3).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -1829,6 +1850,29 @@ impl<'a> Model<'a> {
     ) -> Result<i64, CalcResult> {
         let system = self.date_system();
         let mut serial = start;
+        // M9: whole weeks at a time while more than a week of workdays is
+        // left, so a count like -1E9 takes no longer than a short one. Each
+        // week holds `workdays` working days, less the holidays on them.
+        let workdays = weekend.iter().filter(|&&off| !off).count() as i64;
+        let sign = days.signum() as i64;
+        while workdays > 0 && (days as i64).abs() > workdays {
+            let weeks = ((days as i64).abs() - 1) / workdays;
+            let target = serial + sign * 7 * weeks;
+            self.validate_serial(target, cell)?;
+            let (low, high) = if sign > 0 {
+                (serial + 1, target)
+            } else {
+                (target, serial - 1)
+            };
+            let skipped = holidays
+                .iter()
+                .filter(|&&h| {
+                    (low..=high).contains(&h) && !Self::is_weekend(weekday_of(h, system), weekend)
+                })
+                .count() as i64;
+            serial = target;
+            days -= (sign * (weeks * workdays - skipped)) as i32;
+        }
         while days != 0 {
             serial += days.signum() as i64;
             self.validate_serial(serial, cell)?;
@@ -1859,6 +1903,7 @@ impl<'a> Model<'a> {
         Ok(holiday_set)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_workday_intl(
         &mut self,
         args: &[Node],
@@ -1905,6 +1950,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_yearfrac(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(2..=3).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);

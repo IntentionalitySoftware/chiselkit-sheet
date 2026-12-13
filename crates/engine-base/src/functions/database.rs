@@ -10,6 +10,7 @@ use super::util::{compare_values, from_wildcard_to_regex, result_matches_regex};
 
 impl<'a> Model<'a> {
     // =DAVERAGE(database, field, criteria)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_daverage(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -73,6 +74,7 @@ impl<'a> Model<'a> {
 
     // =DCOUNT(database, field, criteria)
     // Counts numeric entries in the field for rows that match criteria
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dcount(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -123,6 +125,7 @@ impl<'a> Model<'a> {
 
     // =DGET(database, field, criteria)
     // Returns the (single) field value for the unique matching row
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dget(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -186,16 +189,19 @@ impl<'a> Model<'a> {
     }
 
     // =DMAX(database, field, criteria)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dmax(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.db_extreme(args, cell, true)
     }
 
     // =DMIN(database, field, criteria)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dmin(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.db_extreme(args, cell, false)
     }
 
     // =DSUM(database, field, criteria)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dsum(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -250,6 +256,7 @@ impl<'a> Model<'a> {
 
     // =DCOUNTA(database, field, criteria)
     // Counts non-empty entries (any type) in the field for rows that match criteria
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dcounta(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -297,6 +304,7 @@ impl<'a> Model<'a> {
     }
 
     // =DPRODUCT(database, field, criteria)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dproduct(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -409,6 +417,7 @@ impl<'a> Model<'a> {
 
     // =DSTDEV(database, field, criteria)
     // Sample standard deviation of matching numeric values
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dstdev(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let stats = match self.db_numeric_stats(args, cell) {
             Ok(stats) => stats,
@@ -429,6 +438,7 @@ impl<'a> Model<'a> {
 
     // =DVAR(database, field, criteria)
     // Sample variance of matching numeric values
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dvar(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let stats = match self.db_numeric_stats(args, cell) {
             Ok(stats) => stats,
@@ -449,6 +459,7 @@ impl<'a> Model<'a> {
 
     // =DSTDEVP(database, field, criteria)
     // Population standard deviation of matching numeric values
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dstdevp(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let stats = match self.db_numeric_stats(args, cell) {
             Ok(stats) => stats,
@@ -469,6 +480,7 @@ impl<'a> Model<'a> {
 
     // =DVARP(database, field, criteria)
     // Population variance of matching numeric values
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dvarp(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let stats = match self.db_numeric_stats(args, cell) {
             Ok(stats) => stats,

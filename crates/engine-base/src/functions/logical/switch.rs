@@ -7,6 +7,7 @@ use crate::{
 
 impl<'a> Model<'a> {
     /// =SWITCH(expression, case1, value1, [case, value]*, [default])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_switch(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let args_count = args.len();
         if args_count < 3 {

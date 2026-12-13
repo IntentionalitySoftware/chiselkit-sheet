@@ -8,6 +8,7 @@ mod escape;
 mod shared_strings;
 mod styles;
 mod styles_util;
+mod tables;
 mod theme;
 mod value_metadata;
 mod workbook;
@@ -28,13 +29,18 @@ use ironcalc_base::types::{SheetState, Workbook};
 use ironcalc_base::{get_milliseconds_since_epoch, Model};
 
 use self::xml_constants::XML_DECLARATION;
+use crate::import::CalcProperties;
 
 use crate::error::XlsxError;
 
 #[cfg(test)]
 mod test;
 
-fn get_content_types_xml(workbook: &Workbook, has_value_metadata: bool) -> String {
+fn get_content_types_xml(
+    workbook: &Workbook,
+    has_value_metadata: bool,
+    table_count: usize,
+) -> String {
     // A list of all files in the zip
     let mut content = vec![
         r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#.to_string(),
@@ -48,6 +54,11 @@ fn get_content_types_xml(workbook: &Workbook, has_value_metadata: bool) -> Strin
             worksheet + 1
         );
         content.push(sheet);
+    }
+    for id in 1..=table_count {
+        content.push(format!(
+            r#"<Override PartName="/xl/tables/table{id}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>"#
+        ));
     }
     content.push(
         r#"<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>"#.to_string(),
@@ -97,6 +108,16 @@ fn write_xml(writer: &mut impl Write, xml: &str) -> Result<(), XlsxError> {
 }
 
 pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<W, XlsxError> {
+    save_xlsx_to_writer_with_calc(model, &CalcProperties::default(), writer)
+}
+
+/// Like [save_xlsx_to_writer], writing back the calculation settings `calc`
+/// that the workbook was imported with.
+pub fn save_xlsx_to_writer_with_calc<W: Write + Seek>(
+    model: &Model,
+    calc: &CalcProperties,
+    writer: W,
+) -> Result<W, XlsxError> {
     let workbook = &model.workbook;
     // IronCalc does not keep track of the selected sheet or cell. The workbook
     // opens on the "focus on open" cell if it is set (and its sheet is
@@ -123,7 +144,9 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
 
     // root folder
     zip.start_file("[Content_Types].xml", options)?;
-    zip.write_all(get_content_types_xml(workbook, has_value_metadata).as_bytes())?;
+    let tables = tables::tables_by_sheet(workbook);
+    let table_count = tables.iter().map(Vec::len).sum();
+    zip.write_all(get_content_types_xml(workbook, has_value_metadata, table_count).as_bytes())?;
 
     zip.add_directory("docProps", options)?;
     zip.start_file("docProps/app.xml", options)?;
@@ -147,7 +170,7 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
     zip.start_file("xl/workbook.xml", options)?;
     write_xml(
         &mut zip,
-        &workbook::get_workbook_xml(workbook, selected_sheet),
+        &workbook::get_workbook_xml(workbook, selected_sheet, calc),
     )?;
     zip.start_file("xl/metadata.xml", options)?;
     let metadata_xml = if has_value_metadata {
@@ -174,11 +197,20 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
         workbook_xml_rels::get_workbook_xml_rels(workbook, has_value_metadata).as_bytes(),
     )?;
 
+    if table_count > 0 {
+        zip.add_directory("xl/tables", options)?;
+        for (id, table) in tables.iter().flatten() {
+            zip.start_file(format!("xl/tables/table{id}.xml"), options)?;
+            write_xml(&mut zip, &tables::get_table_xml(*id, table))?;
+        }
+    }
+
     zip.add_directory("xl/worksheets", options)?;
-    // sheet rels parts (one per sheet with external hyperlinks)
+    // sheet rels parts (one per sheet with external hyperlinks or tables)
     let mut has_worksheet_rels = false;
     for (sheet_index, worksheet) in workbook.worksheets.iter().enumerate() {
-        if let Some(rels_xml) = worksheets::get_worksheet_xml_rels(worksheet) {
+        if let Some(rels_xml) = worksheets::get_worksheet_xml_rels(worksheet, &tables[sheet_index])
+        {
             if !has_worksheet_rels {
                 zip.add_directory("xl/worksheets/_rels", options)?;
                 has_worksheet_rels = true;
@@ -216,6 +248,7 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
                 sheet_dimension_str,
                 is_sheet_selected,
                 selected_cell,
+                &tables[sheet_index],
             ),
         )?;
     }

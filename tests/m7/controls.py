@@ -70,6 +70,13 @@ def main():
         conform(20, "mismatch", record(load + sends + first[:1] + [("Crash", 0, 0), ("Restart", 0, 3)]))
         conform(20, "mismatch", record(landed + [("Timeout", 3, 0), ("Send", 3, 0), ("Apply", 3, 3)]))
         conform(20, "mismatch", record(load + sends + first[:2] + [("Crash", 0, 0), ("Restart", 0, 1)]))
+        # M9 snapshots: a checkpoint of the committed head, then a reopen from it.
+        conform(0, "conforms", record(load + sends + first + [("Snapshot", 0, 2), ("Restart", 0, 2),
+                                      ("Apply", 1, 3), ("JournalAppend", 1, 3), ("Ack", 1, 3)]))
+        conform(0, "conforms", record(load + sends + first[:2] + [("Snapshot", 0, 2), ("Ack", 3, 2)]))
+        conform(20, "mismatch", record(load + sends + first + [("Snapshot", 0, 3)]))
+        conform(20, "mismatch", record(load + sends + first[:1] + [("Snapshot", 0, 2)]))
+        conform(20, "mismatch", record(load + sends + first + [("Snapshot", 0, 2), ("Restart", 0, 1)]))
         mutant = Path(tmp) / SPEC.name
         source = SPEC.read_text()
         for old, bad, invariant in [
@@ -78,6 +85,7 @@ def main():
             ("saved \\cup {output}", "saved", "ReceiptAtomic"),
             ("Row(active,Len(output))", "Row(active,Len(output)-1)", "NoLostUpdate"),
             ("Entry(active,Len(live),host)", "Entry(active,1,host)", "MonotonicTx"),
+            ("\\/ Usable(k,ok) /\\ live' = Restored(k,ok)", "\\/ live' = Restored(k,ok)", "ReplayEqualsLive"),
         ]:
             assert source.count(old) == 1
             mutant.write_text(source.replace(old, bad))

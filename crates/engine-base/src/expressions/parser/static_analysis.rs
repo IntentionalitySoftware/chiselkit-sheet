@@ -330,8 +330,19 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
             let signature = get_function_args_signature(kind, arg_count);
             for index in 0..arg_count {
                 // Scalar arguments are an intersecting context; vector arguments
-                // (ranges/arrays) are not.
-                let child_add = matches!(signature[index], Signature::Scalar);
+                // (ranges/arrays) are not. Like `add_implicit_intersection_to_ranges`,
+                // import only intersects a scalar argument that may be a range:
+                // an array there is evaluated element by element, so its `@`
+                // is meaningful (`ABS(@{1,2})`).
+                let imported = match &args[index] {
+                    Node::ImplicitIntersection { child, .. } => child.as_ref(),
+                    arg => arg,
+                };
+                let child_add = matches!(signature[index], Signature::Scalar)
+                    && matches!(
+                        run_static_analysis_on_node(imported),
+                        StaticResult::Range(_, _) | StaticResult::Unknown
+                    );
                 remove_redundant_implicit_intersection(&mut args[index], child_add);
             }
         }

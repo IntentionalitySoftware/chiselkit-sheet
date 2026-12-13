@@ -9,7 +9,7 @@
 
 use engine_core::RowDelta;
 use engine_facade::{Facade as Runtime, FacadeError};
-use engine_facade_mcp::{CallHost, Endpoint, HostConfig, HostInputs};
+use engine_facade_mcp::{CallHost, Endpoint, HostConfig, HostInputs, ResultTooLarge};
 use wasm_bindgen::prelude::*;
 
 fn refuse(error: FacadeError) -> JsValue {
@@ -83,6 +83,10 @@ impl CallHost for EditHost<'_> {
         self.io.applied(id as f64, result);
     }
 
+    fn too_large(&self, refusal: ResultTooLarge) -> JsValue {
+        JsValue::from_str(&refusal.to_json())
+    }
+
     fn edit_inputs(&self) -> Result<(i64, u64), JsValue> {
         let edit = match self.edit {
             Some(configured) => configured,
@@ -123,15 +127,64 @@ impl Facade {
     /// Replays a complete journal (a JSON array of RowDeltas, the load first)
     /// with each transaction's recorded clock and seed; `host` applies only to
     /// new transactions.
+    ///
+    /// `mode` 0 replays the journal on this bundle's load (`BundleMismatch` if
+    /// the journal's load is another bundle's); 1 replays an object already
+    /// migrated to this bundle; 2 migrates it now, if `host` lists `"bundle"`
+    /// in `migrate`: this bundle's load replaces the journal's and every
+    /// committed edit is re-applied (`MigrationFailed` if one cannot be).
+    /// Unless migrating, the replayed head must reproduce `recorded`, the
+    /// object's recorded value digest, or `host` must list `"engine"`
+    /// (`EngineMismatch`). With a `checkpoint` of a committed head and its
+    /// value digest, replay starts there; if it does not reproduce its digest,
+    /// the whole journal is replayed instead.
+    #[allow(clippy::too_many_arguments)]
     pub fn restore(
         bundle: &str,
         journal: &str,
         host_json: Option<String>,
         tracing: &TraceConfig,
+        mode: u8,
+        recorded: Option<String>,
+        checkpoint: Option<String>,
+        checkpoint_digest: Option<String>,
     ) -> Result<Facade, JsValue> {
         let host = host(host_json)?;
         tracing.set_enabled(host.m7_trace);
-        let runtime = Runtime::restore_json(bundle, journal).map_err(refuse)?;
+        let journal: Vec<RowDelta> = serde_json::from_str(journal).map_err(|e| {
+            refuse(FacadeError {
+                code: "InvalidJournal",
+                message: e.to_string(),
+            })
+        })?;
+        if mode == 2 && !host.migrate.bundle {
+            return Err(refuse(FacadeError {
+                code: "BundleMismatch",
+                message: "the first journal entry is not this bundle's load".into(),
+            }));
+        }
+        let rebase = mode != 0;
+        let resumed = match (checkpoint, checkpoint_digest) {
+            (Some(checkpoint), Some(digest)) => {
+                Runtime::resume(bundle, &journal, &checkpoint, &digest, rebase).ok()
+            }
+            _ => None,
+        };
+        let runtime = match resumed {
+            Some(runtime) => runtime,
+            None if rebase => Runtime::restore_rebased(bundle, &journal).map_err(refuse)?,
+            None => Runtime::restore(bundle, &journal).map_err(refuse)?,
+        };
+        if let Some(recorded) = recorded {
+            if mode != 2 && runtime.state_digest() != recorded && !host.migrate.engine {
+                return Err(refuse(FacadeError {
+                    code: "EngineMismatch",
+                    message:
+                        "this engine cannot reproduce the recorded value digest of the workbook"
+                            .into(),
+                }));
+            }
+        }
         Ok(Facade {
             endpoint: Endpoint::new(runtime),
             host,
@@ -155,28 +208,35 @@ impl Facade {
         Ok(self.endpoint.handle(message, &host)?.unwrap_or_default())
     }
 
-    /// The whole journal as a JSON array.
-    pub fn journal(&self) -> String {
-        serde_json::to_string(self.endpoint.facade().journal()).unwrap_or_default()
+    /// The committed journal as a JSON array, or with `checkpoint` the
+    /// checkpoint of the committed head (what a restore can resume from).
+    pub fn journal(&self, checkpoint: bool) -> String {
+        let facade = self.endpoint.facade();
+        if checkpoint {
+            facade.checkpoint()
+        } else {
+            serde_json::to_string(facade.journal()).unwrap_or_default()
+        }
     }
 
-    /// The journal entries after transaction `tx`, as a JSON array of
-    /// compact RowDelta texts, one per committed transaction.
+    /// The journal entries after transaction `tx` this facade holds (those
+    /// after its checkpoint, if it resumed from one), as compact RowDelta
+    /// texts, one per committed transaction.
     #[wasm_bindgen(js_name = journalSince)]
     pub fn journal_since(&self, tx: u32) -> Vec<String> {
-        let journal: &[RowDelta] = self.endpoint.facade().journal();
+        let journal: &[RowDelta] = self.endpoint.facade().journal_since(tx as u64);
         journal
             .iter()
-            .skip(tx as usize)
             .map(|delta| serde_json::to_string(delta).unwrap_or_default())
             .collect()
     }
 
-    /// The M4 full-state SHA-256 commitment of the committed workbook, or
-    /// the empty string when the host did not ask for an audit.
+    /// The M4 full-state SHA-256 commitment (the value digest) of the
+    /// committed workbook: always with `always`, else the empty string when
+    /// the host did not ask for an audit.
     #[wasm_bindgen(js_name = stateDigest)]
-    pub fn state_digest(&self) -> String {
-        if self.host.audit {
+    pub fn state_digest(&self, always: bool) -> String {
+        if always || self.host.audit {
             self.endpoint.facade().state_digest()
         } else {
             String::new()

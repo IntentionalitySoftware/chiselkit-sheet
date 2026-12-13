@@ -6,6 +6,7 @@ use crate::{
 impl<'a> Model<'a> {
     // PROB(x_range, prob_range, lower_limit, [upper_limit])
     // Returns the probability that values in x_range fall between lower_limit and upper_limit.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_prob(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(3..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -95,11 +96,7 @@ impl<'a> Model<'a> {
             },
             CalcResult::Array(arr) => match self.values_from_array(arr) {
                 Ok(v) => Ok(v.into_iter().flatten().collect()),
-                Err(e) => Err(CalcResult::new_error(
-                    Error::VALUE,
-                    cell,
-                    format!("{:?}", e),
-                )),
+                Err(e) => Err(CalcResult::new_error(e.clone(), cell, format!("{:?}", e))),
             },
             CalcResult::Number(n) => Ok(vec![n]),
             _ => Err(CalcResult::new_error(

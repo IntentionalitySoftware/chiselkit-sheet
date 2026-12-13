@@ -37,6 +37,7 @@ fn encode_url(text: &str) -> Result<String, Error> {
 impl<'a> Model<'a> {
     // ENCODEURL(text)
     // A range or array argument is encoded element by element.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_encodeurl(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.try_apply_text_unary(args, cell, encode_url)
     }

@@ -10,7 +10,9 @@ from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
 
+import f2
 from corpus import fixed, generated
+from depth_sweep import case as depth_case
 from rules import HERE, build_stock
 from workbooks import check_replay, journal_history, rand_chain
 
@@ -119,6 +121,26 @@ def controls_on_comparison(cases):
         except AssertionError:
             continue
         raise AssertionError(f"comparator accepted a dynamic-cycle mutation at {a}")
+    # The superseded M5 static rule (pin every static SCC member) must fail every F2
+    # checkpoint that has a dormant SCC: that is the fork's current answer.
+    for case in cases:
+        if not case.label.startswith("F2/"):
+            continue
+        dormant = [a for g in case.groups for a in g if case.values.get(a) != ["error", "#CIRC!"]]
+        if not dormant:
+            continue
+        static = deepcopy(model)
+        static["cells"] = [dict(sheet_id=s, row=r, col=c,
+                                value=["error", "#CIRC!"] if (s, r, c) in dormant else v)
+                           for (s, r, c), v in case.values.items()]
+        static["diffs"] = [dict(Ok=dict(tx_id=i + 1)) for i in range(len(case.request["batches"]))]
+        static["integrity"] = [dict(kind="CircularReference", cells=[list(a) for a in g])
+                               for g in case.groups]
+        try:
+            score(case, static, True)
+        except AssertionError:
+            continue
+        raise AssertionError(f"comparator accepted the superseded static pin in {case.label}")
 
 
 def main():
@@ -135,7 +157,8 @@ def main():
     stock = build_stock("debug", "oracle")
     driver = build("property")
     journals = list(journal_history(stock))
-    controls = [*fixed(stock), *journals, *rand_chain(stock)]
+    f2_cases, f2_journals = f2.cases(stock)
+    controls = [*fixed(stock), *journals, *rand_chain(stock), *f2_cases, depth_case(stock)]
     controls_on_comparison(controls)
 
     @lru_cache(maxsize=None)
@@ -143,14 +166,16 @@ def main():
         return tuple(generated(stock, json.loads(key)))
 
     proptest(driver, args.seed, cases, lambda s: freeze_sample(json.dumps(s)))
-    print(f"M5 cycle referee OK: {len(controls)} fixed checkpoints; "
-          f"{cases} proptest graphs × 4 tier variants, seed={args.seed}; cut-oracle truth frozen",
-          flush=True)
+    print(f"M5 cycle referee OK: {len(controls)} fixed checkpoints ({len(f2_cases)} CHIS-85 F2); "
+          f"{cases} proptest graphs × 4 tier variants × 3 switch states, seed={args.seed}; "
+          f"executed-read pins and cut-oracle truth frozen", flush=True)
     if args.oracle_only:
         return
     subprocess.run(["cargo", "build", "--manifest-path", ROOT / "crates/diff-harness/m5/tier-peer/Cargo.toml",
                     "--features", "tier3_full", "--target-dir", TARGET], check=True)
     check_replay(TARGET / "debug/m5-tier-peer", journals)
+    for history in f2_journals:
+        check_replay(TARGET / "debug/m5-tier-peer", history, sheets=([1, "Sheet1"],))
     with ExitStack() as stack:
         targets = []
         for profile in ("debug", "release"):

@@ -7,7 +7,7 @@ mod scan;
 mod switch;
 
 use crate::{
-    arithmetic::bcast_idx,
+    arithmetic::{bcast_idx, broadcast_rows, broadcast_rows3, broadcast_vec},
     calc_result::CalcResult,
     expressions::{
         parser::{ArrayNode, Node},
@@ -57,7 +57,7 @@ fn if_arg_at(arg: &IfArg, row: usize, col: usize) -> ArrayNode {
 
 fn calc_result_to_array_node(result: CalcResult) -> ArrayNode {
     match result {
-        CalcResult::Number(n) => ArrayNode::Number(n),
+        CalcResult::Number(n) => crate::cast::finite_node(n),
         CalcResult::Boolean(b) => ArrayNode::Boolean(b),
         CalcResult::String(s) => ArrayNode::String(s),
         CalcResult::Error { error, .. } => ArrayNode::Error(error),
@@ -93,6 +93,7 @@ fn array_node_to_bool(node: &ArrayNode) -> Result<bool, ArrayNode> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 impl<'a> Model<'a> {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_true(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             CalcResult::Boolean(true)
@@ -101,6 +102,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_false(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             CalcResult::Boolean(false)
@@ -162,10 +164,12 @@ impl<'a> Model<'a> {
         let cond_cols = cond_array.first().map_or(0, |r| r.len());
         let (true_rows, true_cols) = if_arg_dims(&true_arg);
         let (false_rows, false_cols) = false_arg.as_ref().map_or((1, 1), if_arg_dims);
-        let max_rows = cond_rows.max(true_rows).max(false_rows);
+        let max_rows = broadcast_rows3(
+            cond_rows, cond_cols, true_rows, true_cols, false_rows, false_cols,
+        );
         let max_cols = cond_cols.max(true_cols).max(false_cols);
 
-        let mut output: Vec<Vec<ArrayNode>> = Vec::with_capacity(max_rows);
+        let mut output: Vec<Vec<ArrayNode>> = broadcast_vec(max_rows, max_cols);
         for r in 0..max_rows {
             let mut row: Vec<ArrayNode> = Vec::with_capacity(max_cols);
             for c in 0..max_cols {
@@ -193,11 +197,13 @@ impl<'a> Model<'a> {
         CalcResult::Array(output)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_iferror(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // IFERROR replaces every kind of error with the fallback.
         self.if_error_like(args, cell, |_| true)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_ifna(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // IFNA replaces only #N/A; every other error passes through.
         self.if_error_like(args, cell, |error| error == &Error::NA)
@@ -249,10 +255,10 @@ impl<'a> Model<'a> {
         let value_rows = value_array.len();
         let value_cols = value_array.first().map_or(0, |r| r.len());
         let (fb_rows, fb_cols) = if_arg_dims(&fallback_arg);
-        let max_rows = value_rows.max(fb_rows);
+        let max_rows = broadcast_rows(value_rows, value_cols, fb_rows, fb_cols);
         let max_cols = value_cols.max(fb_cols);
 
-        let mut output: Vec<Vec<ArrayNode>> = Vec::with_capacity(max_rows);
+        let mut output: Vec<Vec<ArrayNode>> = broadcast_vec(max_rows, max_cols);
         for r in 0..max_rows {
             let mut row: Vec<ArrayNode> = Vec::with_capacity(max_cols);
             for c in 0..max_cols {
@@ -280,6 +286,7 @@ impl<'a> Model<'a> {
     }
 
     /// =IFS(condition1, value, [condition, value]*)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_ifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let args_count = args.len();
         if args_count < 2 {

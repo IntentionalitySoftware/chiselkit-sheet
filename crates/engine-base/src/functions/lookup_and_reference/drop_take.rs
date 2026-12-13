@@ -17,6 +17,7 @@ impl<'a> Model<'a> {
     ///   * rows > 0 → take from the top;  rows < 0 → take from the bottom
     ///   * cols > 0 → take from the left; cols < 0 → take from the right
     ///   * If |rows| or |cols| exceeds the array size, all rows/cols are returned.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_take(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
@@ -84,6 +85,7 @@ impl<'a> Model<'a> {
     /// Returns the array with the first (or last, when negative) N rows and/or M columns removed.
     ///   * rows > 0 → drop from the top;  rows < 0 → drop from the bottom
     ///   * cols > 0 → drop from the left; cols < 0 → drop from the right
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_drop(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
