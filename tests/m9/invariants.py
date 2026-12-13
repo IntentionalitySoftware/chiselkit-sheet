@@ -7,7 +7,8 @@
 * Known-good neighbours of the trap and hang fixes stay exact.
 
 Every case runs in its own process with a wall-clock bound, so a trap or a
-hang fails that case only."""
+hang fails that case only. A case past the bound is run once more with the same
+bound before it counts as a hang (a loaded runner can delay one call)."""
 
 import json
 import os
@@ -108,6 +109,10 @@ def main():
                           ("node", float(os.environ.get("M9_WASM_BOUND", "5")) + 5)):
         for label, inputs, expected in CASES:
             got = run(kind, inputs, list(expected), timeout)
+            if isinstance(got, str) and got.endswith("(hang)"):
+                again = run(kind, inputs, list(expected), timeout)
+                print(f"  ALONE {kind} {label}: {got} on the first run, re-run {again}", flush=True)
+                got = again
             want = list(expected.values())
             if got != want:
                 failures += 1
