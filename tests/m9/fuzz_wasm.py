@@ -285,12 +285,54 @@ LITERAL = re.compile(r"(?<![A-Za-z_$0-9.])[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)
 SHEET_ROWS = 1_048_576
 
 
+# Noggin 2026-12-13: an inverse distribution's shape or degrees-of-freedom parameter of 1E6 or
+# more is not a realistic model input either, 1,048,576 included (BETAINV(0.5,0.5,1E9) hangs
+# pristine and the fork). The probability, location, scale and bounds arguments are not shape.
+SHAPE_ARGS = {"T.INV": (1,), "T.INV.2T": (1,), "TINV": (1,), "CHISQ.INV": (1,), "CHISQ.INV.RT": (1,),
+              "CHIINV": (1,), "F.INV": (1, 2), "F.INV.RT": (1, 2), "FINV": (1, 2), "BETA.INV": (1, 2),
+              "BETAINV": (1, 2), "GAMMA.INV": (1,), "GAMMAINV": (1,)}
+CALL = re.compile(r"(?<![A-Za-z_.0-9])(" + "|".join(sorted(map(re.escape, SHAPE_ARGS), key=len, reverse=True))
+                  + r")\(", re.I)
+
+
+def call_args(formula, open_paren):
+    """The top-level argument texts of the call whose '(' is at open_paren."""
+    args, depth, quoted, begin = [], 0, False, open_paren + 1
+    for i in range(open_paren, len(formula)):
+        ch = formula[i]
+        if ch == '"':
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif ch in "({":
+            depth += 1
+        elif ch in ")}":
+            depth -= 1
+            if depth == 0:
+                args.append(formula[begin:i])
+                return args
+        elif ch == "," and depth == 1:
+            args.append(formula[begin:i])
+            begin = i + 1
+    return args
+
+
+def absurd_shape(formula):
+    for m in CALL.finditer(formula):
+        args = call_args(formula, m.end() - 1)
+        for k in SHAPE_ARGS[m[1].upper()]:
+            text = args[k].strip().lstrip("+") if k < len(args) else ""
+            if LITERAL.fullmatch(text) and float(text) >= 1e6:
+                return True
+    return False
+
+
 def absurd(formula):
     for text in LITERAL.findall(formula):
         x = float(text)
         if x >= 1e15 or (x >= 1e6 and x != SHEET_ROWS):
             return True
-    return False
+    return absurd_shape(formula)
 
 
 def grade(results, session, jobs):
@@ -533,7 +575,12 @@ def controls(jobs):
             detail = failures[0]["detail"][:140] if failures else ""
             print(f"control wasm-leg {name}: {what} over {len(cases)} cases {detail}", flush=True)
     for formula, want in ((TRIGGER, False), (SPLIT, True), ("=TAKE(2,-1E308)", True), ("=SEQUENCE(1000000)", True),
-                          ("=WRAPCOLS(SEQUENCE(8),524288)", False), ("=SUM(DA1:DA9)", False)):
+                          ("=WRAPCOLS(SEQUENCE(8),524288)", False), ("=SUM(DA1:DA9)", False),
+                          ("=BETAINV(0.5,0.5,1E9)", True), ("=SKEW.P(BETAINV(0.5,0.5,1048576))", True),
+                          ("=T.INV(0.5,1048576)", True), ("=F.INV(0.5,2,+1048576)", True),
+                          ("=T.INV(0.5,999999)", False), ("=T.INV(1E-308,2)", False),
+                          ("=NORM.INV(0.5,1048576,1)", False), ("=BETA.INV(0.5,2,3,0,1048576)", False),
+                          ("=T.INV(1048576,2)", False), ("=T.INV(0.5,SEQUENCE(1048576))", False)):
         if absurd(formula) != want:
             problems.append(f"absurd({formula}) is {not want}")
     for problem in problems:

@@ -12,7 +12,9 @@ hang, allocation abort or crash, skipping that function; a case past the bound i
 on a fresh session host, under the same bound or, when its result has 250,000 to 1,000,000
 cells, under the 30 s hang ceiling, and when it answers the sweep continues with that function), the dimension cases (array
 constructors sized across the wasm32 usize wrap, resumed after each fatal case), then random proptest
-formulas seeded from M9_SEED in J parallel jobs. --m9-fuzz multiplies the random
+formulas seeded from M9_SEED in J parallel jobs. In every phase a failure whose formula needs
+absurd arguments (fuzz_wasm.absurd) is listed as a known gap, not gated, and the sweep goes on
+with that function. --m9-fuzz multiplies the random
 budget by 20, or runs M9_FUZZ_SECONDS of wall clock when that is set.
 wasm: the WASM leg (tests/m9/fuzz_wasm.py): a sample of the generator's sweep seeded
 from M9_SEED (K of the 168 cases per function, --wasm-per-fn K or M9_FUZZ_WASM_PER_FN,
@@ -92,7 +94,32 @@ def controls(jobs):
         print(f"M9 fuzz controls FAILED (exit {code})")
         return False
     print(f"M9 fuzz controls OK ({time.time() - t:.1f}s)", flush=True)
-    return fuzz_wasm.controls(jobs)
+    return gap_controls() and fuzz_wasm.controls(jobs)
+
+
+def gap(failure, label):
+    """David 2026-12-13 (CREW.md), extended to the native phases by Noggin 2026-12-13: a failure
+    whose formula needs absurd arguments (fuzz_wasm.absurd: a number of 1E15 or more, a dimension
+    or count of 1E6 or more other than 1,048,576, an inverse distribution's shape or degrees of
+    freedom of 1E6 or more) is listed as a known gap, not gated. Realistic arguments stay gated."""
+    if not fuzz_wasm.absurd(failure.get("formula") or ""):
+        return False
+    print(f"  LISTED {label} gap {failure.get('fn')}: {failure['formula'][:160]} -> {failure.get('kind')} "
+          f"{str(failure.get('detail', ''))[:200]}", flush=True)
+    return True
+
+
+def gap_controls():
+    """A hang on an absurd formula is listed while the same hang on a realistic one is gated."""
+    hang = lambda formula: {"fn": "C", "formula": formula, "kind": "hang", "detail": "control"}
+    cases = (("=BETAINV(0.5,0.5,1E9)", True), ("=TINV(0.5,9007199254740992)", True),
+             ("=T.INV(0.5,1048576)", True), ("=SEQUENCE(1000,1001)", False), ("=T.INV(1E-308,2)", False),
+             ("=SEQUENCE(1048576,4096)", False), ("?", False))
+    problems = [f"{formula}: listed={not want}" for formula, want in cases if gap(hang(formula), "control") != want]
+    for problem in problems:
+        print(f"control native gap FAILED: {problem}", flush=True)
+    print(f"M9 fuzz native gap controls {'OK' if not problems else 'FAILED'}", flush=True)
+    return not problems
 
 
 def large(fatal):
@@ -128,7 +155,7 @@ def sweep(registry, work):
             break
         fatal = tagged(stdout, "M9-FATAL")
         fatal = fatal[0] if fatal else unreported(code, stderr, progress)
-        cleared = large(fatal)
+        cleared = gap(fatal, "sweep") or large(fatal)
         if not cleared:
             failures.append(fatal)
         if fatal.get("case") is None:
@@ -141,6 +168,7 @@ def sweep(registry, work):
         exercised.add(fatal["fn"])
         cases += fatal["case"] - start + 1
         start, skip = fatal["case"] + 1, skip + ([] if cleared else [fatal["fn"]])
+    failures = [f for f in failures if not gap(f, "sweep")]
     by_fn = {}
     for f in failures:
         by_fn.setdefault(f["fn"], []).append(f)
@@ -175,13 +203,14 @@ def dims(work):
             break
         fatal = tagged(stdout, "M9-FATAL")
         fatal = fatal[0] if fatal else unreported(code, stderr, progress)
-        if not large(fatal):
+        if not (gap(fatal, "dims") or large(fatal)):
             failures.append(fatal)
         if fatal.get("case") is None:
             print(f"M9 fuzz dims: unattributed death {fatal}")
             break
         cases += fatal["case"] - start + 1
         start = fatal["case"] + 1
+    failures = [f for f in failures if not gap(f, "dims")]
     for f in failures:
         print(f"  FAIL dims {f['fn']}: {f['formula']} -> {f['kind']} {f['detail']}")
     print(f"M9 fuzz dims: {cases} cases, {runs} process(es), {len(failures)} failure(s), {time.time() - t:.1f}s")
@@ -221,7 +250,7 @@ def random(seed, cases, seconds, jobs, work):
                 fail = [unreported(code, stderr, progress)]
             total += (fail[0].get("case") or 0) + 1
         failures += fail
-    failures = [f for f in failures if not large(f)]
+    failures = [f for f in failures if not gap(f, "random") and not large(f)]
     for f in failures:
         print(f"  FAIL random {f['fn']}: {f['formula']} -> {f['kind']} {f['detail']}")
     print(f"M9 fuzz random: {total} cases in {jobs} job(s), {len(failures)} failure(s), {time.time() - t:.1f}s")
