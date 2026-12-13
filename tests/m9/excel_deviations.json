@@ -2667,6 +2667,118 @@
    "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: XLOOKUP's text match ignores case, so east2 matches East2 (row 3). LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
    "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
    "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=T.INV(1E-308,2)",
+   "id": "inv-beta-domain-t-inv-1e-308",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CI fuzz random phase, run 49154102847 (seed 49154102847), as =RANDARRAY(T.INV(1E-308,2))"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=T.INV(1E-300,2)",
+   "id": "inv-beta-domain-t-inv-1e-300",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CHIS-89 probe of the CI fuzz finding"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=T.INV(1E-200,10)",
+   "id": "inv-beta-domain-t-inv-df10",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CHIS-89 probe of the CI fuzz finding"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=RANDARRAY(T.INV(1E-308,2))",
+   "id": "inv-beta-domain-randarray",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CI fuzz random phase, run 49154102847 (seed 49154102847)"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=BETA.INV(1E-300,2,3)",
+   "id": "inv-beta-domain-beta-inv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CHIS-89 probe of the CI fuzz finding"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=BETAINV(1E-308,0.5,0.5)",
+   "id": "inv-beta-domain-betainv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CHIS-89 probe of the CI fuzz finding"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=F.INV(1E-200,10,2)",
+   "id": "inv-beta-domain-f-inv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CHIS-89 probe of the CI fuzz finding"
   }
  ],
  "version": 1

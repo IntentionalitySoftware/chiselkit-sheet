@@ -48,6 +48,11 @@ CASES = [
      {"A1": ["boolean", True], "A2": NUM}),
     ("DAY at Excel's last serial", {"A1": "=DAY(2958465)", "A2": "=YEAR(2958465)"},
      {"A1": num("403f000000000000"), "A2": num("40c3878000000000")}),
+    # Neighbours of the inverse-beta domain guard (T.INV/BETA.INV/F.INV at a tiny probability are
+    # register entries, Noggin 2026-12-13): the Cauchy case and the two-tailed forms keep answering.
+    ("inverse-beta guard neighbours", {"A1": "=T.INV(1E-308,1)", "A2": "=TINV(1E-308,2)",
+                                       "A3": "=T.INV.2T(1E-308,2)"},
+     {"A1": num("ffc6aa172e512d4a"), "A2": NUM, "A3": NUM}),
     ("FIXED at 127 decimals is still text", {"A1": "=LEN(FIXED(2,127))"},
      {"A1": num("4060200000000000")}),
 ]
