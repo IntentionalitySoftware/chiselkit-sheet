@@ -10,6 +10,70 @@ use crate::{
 
 use super::r#let::assign_variable_ids;
 
+/// Excel's LAMBDA stack has 1,024 entries. A call takes one per parameter and
+/// one more while its body runs, so a LAMBDA with two parameters recurses
+/// 341 deep, and a call that does not fit is #NUM!.
+const LAMBDA_STACK: usize = 1024;
+
+/// A body nested deeper than this takes more of the host's stack on every
+/// call than Excel's count allows for. It is the depth of
+/// `IF(n=0,0,f(f,n-1)+1)`, which keeps Excel's limit.
+const PLAIN_BODY: usize = 5;
+
+/// The entries a call takes for each level its body is nested past
+/// [`PLAIN_BODY`], so that the deepest recursion any body is allowed fits
+/// the stack of every host, the same on all of them (M9).
+const ENTRIES_PER_LEVEL: usize = 2;
+
+/// The levels a LAMBDA written in a body counts for (see [`depth`]): MAP,
+/// BYROW and the like call it through more of the host's stack than a
+/// function call.
+const LAMBDA_DEPTH: usize = 4;
+
+/// How deeply `node` is nested: 1 for a value, a reference or a name. The
+/// body of a LAMBDA in it counts once that LAMBDA is called, as its own; the
+/// LAMBDA counts as [`LAMBDA_DEPTH`] levels, for what it takes to call it.
+fn depth(node: &Node) -> usize {
+    let deepest = |nodes: &[Node]| nodes.iter().map(depth).max().unwrap_or(0);
+    1 + match node {
+        Node::OpRangeKind { left, right }
+        | Node::OpIntersectKind { left, right }
+        | Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right }
+        | Node::CompareKind { left, right, .. } => depth(left).max(depth(right)),
+        Node::UnaryKind { right: child, .. }
+        | Node::SpillRangeOperator { child }
+        | Node::ImplicitIntersection { child, .. } => depth(child),
+        Node::LambdaDefKind { .. } => LAMBDA_DEPTH - 1,
+        Node::OpUnionKind(nodes)
+        | Node::FunctionKind { args: nodes, .. }
+        | Node::NamedFunctionKind { args: nodes, .. } => deepest(nodes),
+        Node::LambdaCallKind { lambda, args } => depth(lambda).max(deepest(args)),
+        _ => 0,
+    }
+}
+
+/// The entries a call of a LAMBDA with `parameters` and `body` takes, or
+/// #NUM! if the stack has no room for them.
+fn lambda_entries(
+    taken: usize,
+    parameters: &[NamedVariable],
+    body: &Node,
+    cell: CellReferenceIndex,
+) -> Result<usize, CalcResult> {
+    let entries = parameters.len() + 1 + ENTRIES_PER_LEVEL * depth(body).saturating_sub(PLAIN_BODY);
+    if taken + entries > LAMBDA_STACK {
+        return Err(CalcResult::new_error(
+            Error::NUM,
+            cell,
+            "LAMBDA calls nest too deep".to_string(),
+        ));
+    }
+    Ok(entries)
+}
+
 impl<'a> Model<'a> {
     /// Evaluates the body of a named lambda with the given call-site argument nodes.
     /// Optional parameters not covered by call_args receive EmptyArg.
@@ -37,6 +101,10 @@ impl<'a> Model<'a> {
         if let Err(e) = check_arg_count(&parameters, call_args.len(), cell) {
             return e;
         }
+        let entries = match lambda_entries(self.lambda_stack, &parameters, &body, cell) {
+            Ok(entries) => entries,
+            Err(e) => return e,
+        };
 
         let mut patched_body = body;
         let mut bound_ids: Vec<usize> = Vec::with_capacity(parameters.len());
@@ -59,7 +127,9 @@ impl<'a> Model<'a> {
             self.variable_stack.insert(*raw_id, val);
         }
 
+        self.lambda_stack += entries;
         let result = self.evaluate_node_in_context(&patched_body, cell);
+        self.lambda_stack -= entries;
 
         for raw_id in bound_ids {
             self.variable_stack.remove(&raw_id);
@@ -94,6 +164,10 @@ impl<'a> Model<'a> {
         if let Err(e) = check_arg_count(&parameters, values.len(), cell) {
             return e;
         }
+        let entries = match lambda_entries(self.lambda_stack, &parameters, &body, cell) {
+            Ok(entries) => entries,
+            Err(e) => return e,
+        };
 
         let mut patched_body = body;
         let mut bound_ids: Vec<usize> = Vec::with_capacity(parameters.len());
@@ -113,7 +187,9 @@ impl<'a> Model<'a> {
             self.variable_stack.insert(*raw_id, val);
         }
 
+        self.lambda_stack += entries;
         let result = self.evaluate_node_in_context(&patched_body, cell);
+        self.lambda_stack -= entries;
 
         for raw_id in bound_ids {
             self.variable_stack.remove(&raw_id);

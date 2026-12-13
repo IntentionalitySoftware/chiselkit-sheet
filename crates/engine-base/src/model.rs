@@ -282,6 +282,9 @@ pub struct Model<'a> {
     /// apply Excel's cancellation to zero when that sum is its final
     /// operation (`final_sum_value`).
     pub(crate) last_sum: Option<(CellReferenceIndex, f64, f64, f64)>,
+    /// M9: the entries of Excel's LAMBDA stack the calls running right now
+    /// take, one per parameter and one for the call (`call_lambda`).
+    pub(crate) lambda_stack: usize,
 }
 
 /// Formula text to index in `Worksheet::shared_formulas`, for one sheet.
@@ -2190,6 +2193,7 @@ impl<'a> Model<'a> {
             parsed_formulas,
             shared_formula_lookup: Vec::new(),
             last_sum: None,
+            lambda_stack: 0,
             shared_strings,
             parsed_defined_names: HashMap::new(),
             parsed_named_functions: HashMap::new(),
