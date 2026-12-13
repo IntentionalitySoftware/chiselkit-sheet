@@ -85,6 +85,27 @@ pub(crate) fn broadcast_rows(n1: usize, m1: usize, n2: usize, m2: usize) -> usiz
     n1.max(n2)
 }
 
+/// [`broadcast_rows`] for three operands (IF, DATE).
+#[inline(never)]
+pub(crate) fn broadcast_rows3(
+    n1: usize,
+    m1: usize,
+    n2: usize,
+    m2: usize,
+    n3: usize,
+    m3: usize,
+) -> usize {
+    let rows = n1.max(n2).max(n3);
+    let size = rows as u64 * m1.max(m2).max(m3) as u64;
+    let largest = (n1 as u64 * m1 as u64)
+        .max(n2 as u64 * m2 as u64)
+        .max(n3 as u64 * m3 as u64);
+    if size > MAX_SIZE && size > largest {
+        return 0;
+    }
+    rows
+}
+
 /// The result of `&` over two arrays whose rows came from [`broadcast_rows`]:
 /// no rows but some columns is its refusal.
 #[inline(never)]
@@ -99,7 +120,7 @@ pub(crate) fn broadcast_array(array: Vec<Vec<ArrayNode>>, cols: usize, sheet: u3
     CalcResult::Array(array)
 }
 
-/// The array a comparison of two arrays whose rows came from
+/// The array a comparison (or IF, IFERROR, IFNA, DATE) whose rows came from
 /// [`broadcast_rows`] is built in: no rows but some columns is its refusal,
 /// a single `#ERROR!`.
 #[inline(never)]
