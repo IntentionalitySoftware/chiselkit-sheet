@@ -263,6 +263,18 @@ impl<'a> Model<'a> {
             return CalcResult::Number(x);
         }
 
+        // statrs inverts the regularized beta function from the square of the
+        // tail probability: below about 1E-162 it underflows to 0 and statrs
+        // panics, so T.INV that deep in the tail is #NUM!.
+        let tail = 2.0 * p.min(1.0 - p);
+        if tail * tail == 0.0 {
+            return CalcResult::Error {
+                error: Error::NUM,
+                origin: cell,
+                message: "Invalid parameters for T.INV".to_string(),
+            };
+        }
+
         let dist = match StudentsT::new(0.0, 1.0, df) {
             Ok(d) => d,
             Err(_) => {
