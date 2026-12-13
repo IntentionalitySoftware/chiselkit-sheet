@@ -211,17 +211,6 @@ fn reads_whole_column(node: &Node, cell: CellReferenceIndex) -> bool {
     !found.columns.is_empty()
 }
 
-/// A node that evaluates to `value`, if it is a single value.
-fn literal(value: CalcResult) -> Option<Node> {
-    Some(match value {
-        CalcResult::Number(value) => Node::NumberKind(value),
-        CalcResult::Boolean(value) => Node::BooleanKind(value),
-        CalcResult::String(value) => Node::StringKind(value.replace('"', "\"\"")),
-        CalcResult::Error { error, .. } => Node::ErrorKind(error),
-        _ => return None,
-    })
-}
-
 impl Model<'_> {
     /// An argument that is an element-wise expression over whole columns,
     /// evaluated over the sheet's used rows and one more; `None` for any
@@ -266,7 +255,12 @@ impl Model<'_> {
         // Everything the expression reads is evaluated first, in its order,
         // so that no other formula runs while arrays of the cut's height
         // stand for whole columns.
-        let node = self.cut_node(node, cell, cut)?;
+        // Once evaluation starts the expression is always cut, so that
+        // nothing it reads runs twice. A value without a literal becomes a
+        // node that only reads cells: a cell below the cut is empty.
+        let (sheet, column, _) = found.columns[0];
+        let empty = absolute_range(sheet, (LAST_ROW, column), (LAST_ROW, column));
+        let node = self.cut_node(node, cell, cut, &empty);
         let result = {
             let _restore = Restore(CUT.with(|current| current.replace(Some(cut))));
             self.evaluate_node_in_context(&node, cell)
@@ -289,15 +283,21 @@ impl Model<'_> {
     /// `node` with every whole column cut to its first `cut` rows, and every
     /// single-valued function or implicit intersection replaced by its value.
     /// What it reads is evaluated now, before the cut applies.
-    fn cut_node(&mut self, node: &Node, cell: CellReferenceIndex, cut: usize) -> Option<Node> {
+    fn cut_node(
+        &mut self,
+        node: &Node,
+        cell: CellReferenceIndex,
+        cut: usize,
+        empty: &Node,
+    ) -> Node {
         use Node::*;
         let pair = |model: &mut Self, left: &Node, right: &Node| {
-            Some((
-                Box::new(model.cut_node(left, cell, cut)?),
-                Box::new(model.cut_node(right, cell, cut)?),
-            ))
+            (
+                Box::new(model.cut_node(left, cell, cut, empty)),
+                Box::new(model.cut_node(right, cell, cut, empty)),
+            )
         };
-        Some(match node {
+        match node {
             RangeKind {
                 sheet_name,
                 sheet_index,
@@ -306,32 +306,28 @@ impl Model<'_> {
                 absolute_column2,
                 column2,
                 ..
-            } if area(node, cell).is_some_and(is_whole_column) => {
-                let (sheet, _, first, _, last) = area(node, cell)?;
-                let corner = |row, column| CellReferenceIndex { sheet, row, column };
-                self.evaluate_range(corner(1, first), corner(cut as i32, last));
-                RangeKind {
-                    sheet_name: sheet_name.clone(),
-                    sheet_index: *sheet_index,
-                    absolute_row1: true,
-                    absolute_column1: *absolute_column1,
-                    row1: 1,
-                    column1: *column1,
-                    absolute_row2: true,
-                    absolute_column2: *absolute_column2,
-                    row2: cut as i32,
-                    column2: *column2,
+            } => match area(node, cell) {
+                Some(found @ (sheet, _, first, _, last)) if is_whole_column(found) => {
+                    let corner = |row, column| CellReferenceIndex { sheet, row, column };
+                    self.evaluate_range(corner(1, first), corner(cut as i32, last));
+                    RangeKind {
+                        sheet_name: sheet_name.clone(),
+                        sheet_index: *sheet_index,
+                        absolute_row1: true,
+                        absolute_column1: *absolute_column1,
+                        row1: 1,
+                        column1: *column1,
+                        absolute_row2: true,
+                        absolute_column2: *absolute_column2,
+                        row2: cut as i32,
+                        column2: *column2,
+                    }
                 }
-            }
-            RangeKind { .. } | ReferenceKind { .. } => {
-                if let CalcResult::Range { left, right } = self.evaluate_node_in_context(node, cell)
-                {
-                    self.evaluate_range(left, right);
-                }
-                node.clone()
-            }
+                _ => self.read_reference(node, cell),
+            },
+            ReferenceKind { .. } => self.read_reference(node, cell),
             OpSumKind { kind, left, right } => {
-                let (left, right) = pair(self, left, right)?;
+                let (left, right) = pair(self, left, right);
                 OpSumKind {
                     kind: kind.clone(),
                     left,
@@ -339,7 +335,7 @@ impl Model<'_> {
                 }
             }
             OpProductKind { kind, left, right } => {
-                let (left, right) = pair(self, left, right)?;
+                let (left, right) = pair(self, left, right);
                 OpProductKind {
                     kind: kind.clone(),
                     left,
@@ -347,15 +343,15 @@ impl Model<'_> {
                 }
             }
             OpPowerKind { left, right } => {
-                let (left, right) = pair(self, left, right)?;
+                let (left, right) = pair(self, left, right);
                 OpPowerKind { left, right }
             }
             OpConcatenateKind { left, right } => {
-                let (left, right) = pair(self, left, right)?;
+                let (left, right) = pair(self, left, right);
                 OpConcatenateKind { left, right }
             }
             CompareKind { kind, left, right } => {
-                let (left, right) = pair(self, left, right)?;
+                let (left, right) = pair(self, left, right);
                 CompareKind {
                     kind: kind.clone(),
                     left,
@@ -364,7 +360,7 @@ impl Model<'_> {
             }
             UnaryKind { kind, right } => UnaryKind {
                 kind: kind.clone(),
-                right: Box::new(self.cut_node(right, cell, cut)?),
+                right: Box::new(self.cut_node(right, cell, cut, empty)),
             },
             // A condition without a whole column is evaluated now: if it is
             // a single value, only the arm it picks is read, as IF reads it.
@@ -373,21 +369,18 @@ impl Model<'_> {
                 args,
             } if (2..=3).contains(&args.len()) && !reads_whole_column(&args[0], cell) => {
                 match self.evaluate_node_in_context(&args[0], cell) {
-                    CalcResult::Range { left, right } => {
-                        let condition = ArrayKind(self.evaluate_range(left, right));
-                        self.cut_arguments(kind, condition, &args[1..], cell, cut)?
+                    condition @ (CalcResult::Range { .. } | CalcResult::Array(_)) => {
+                        let condition = self.value_node(condition, empty);
+                        self.cut_arguments(kind, condition, &args[1..], cell, cut, empty)
                     }
-                    CalcResult::Array(array) => {
-                        self.cut_arguments(kind, ArrayKind(array), &args[1..], cell, cut)?
-                    }
-                    error @ CalcResult::Error { .. } => literal(error)?,
+                    error @ CalcResult::Error { .. } => self.value_node(error, empty),
                     value => match self.cast_to_bool(value, cell) {
-                        Ok(true) => self.cut_node(&args[1], cell, cut)?,
+                        Ok(true) => self.cut_node(&args[1], cell, cut, empty),
                         Ok(false) => match args.get(2) {
-                            Some(arm) => self.cut_node(arm, cell, cut)?,
+                            Some(arm) => self.cut_node(arm, cell, cut, empty),
                             None => BooleanKind(false),
                         },
-                        Err(error) => literal(error)?,
+                        Err(error) => self.value_node(error, empty),
                     },
                 }
             }
@@ -398,40 +391,31 @@ impl Model<'_> {
                 args,
             } if args.len() == 2 && !reads_whole_column(&args[0], cell) => {
                 match self.evaluate_node_in_context(&args[0], cell) {
-                    CalcResult::Range { left, right } => {
-                        let value = ArrayKind(self.evaluate_range(left, right));
-                        self.cut_arguments(kind, value, &args[1..], cell, cut)?
-                    }
-                    CalcResult::Array(array) => {
-                        self.cut_arguments(kind, ArrayKind(array), &args[1..], cell, cut)?
+                    value @ (CalcResult::Range { .. } | CalcResult::Array(_)) => {
+                        let value = self.value_node(value, empty);
+                        self.cut_arguments(kind, value, &args[1..], cell, cut, empty)
                     }
                     CalcResult::Error { error, .. }
                         if *kind == Function::Iferror || error == Error::NA =>
                     {
-                        self.cut_node(&args[1], cell, cut)?
+                        self.cut_node(&args[1], cell, cut, empty)
                     }
-                    value => literal(value)?,
+                    value => self.value_node(value, empty),
                 }
             }
             FunctionKind { kind, args } if element_wise(kind) => FunctionKind {
                 kind: kind.clone(),
                 args: args
                     .iter()
-                    .map(|arg| self.cut_node(arg, cell, cut))
-                    .collect::<Option<_>>()?,
+                    .map(|arg| self.cut_node(arg, cell, cut, empty))
+                    .collect(),
             },
-            FunctionKind { .. } => literal(self.evaluate_node_in_context(node, cell))?,
-            // An implicit intersection of a reference reads one cell, already
-            // evaluated: an empty one stays as it is.
-            ImplicitIntersection { .. } => {
+            FunctionKind { .. } | ImplicitIntersection { .. } => {
                 let value = self.evaluate_node_in_context(node, cell);
-                match value {
-                    CalcResult::EmptyCell => node.clone(),
-                    value => literal(value)?,
-                }
+                self.value_node(value, empty)
             }
             other => other.clone(),
-        })
+        }
     }
 
     /// A function node whose first argument is `first`, already evaluated,
@@ -443,14 +427,62 @@ impl Model<'_> {
         rest: &[Node],
         cell: CellReferenceIndex,
         cut: usize,
-    ) -> Option<Node> {
+        empty: &Node,
+    ) -> Node {
         let mut args = vec![first];
         for arg in rest {
-            args.push(self.cut_node(arg, cell, cut)?);
+            args.push(self.cut_node(arg, cell, cut, empty));
         }
-        Some(Node::FunctionKind {
+        Node::FunctionKind {
             kind: kind.clone(),
             args,
-        })
+        }
+    }
+
+    /// A reference or range, its cells evaluated now.
+    fn read_reference(&mut self, node: &Node, cell: CellReferenceIndex) -> Node {
+        if let CalcResult::Range { left, right } = self.evaluate_node_in_context(node, cell) {
+            self.evaluate_range(left, right);
+        }
+        node.clone()
+    }
+
+    /// A node that evaluates to `value` without evaluating anything else:
+    /// `empty` for an empty cell.
+    fn value_node(&mut self, value: CalcResult, empty: &Node) -> Node {
+        match value {
+            CalcResult::Number(value) => Node::NumberKind(value),
+            CalcResult::Boolean(value) => Node::BooleanKind(value),
+            CalcResult::String(value) => Node::StringKind(value.replace('"', "\"\"")),
+            CalcResult::Error { error, .. } => Node::ErrorKind(error),
+            CalcResult::Range { left, right } => {
+                self.evaluate_range(left, right);
+                absolute_range(
+                    left.sheet,
+                    (left.row, left.column),
+                    (right.row, right.column),
+                )
+            }
+            CalcResult::Array(array) => Node::ArrayKind(array),
+            CalcResult::EmptyCell => empty.clone(),
+            CalcResult::EmptyArg => Node::EmptyArgKind,
+            CalcResult::Union(_) | CalcResult::Lambda(_) => Node::ErrorKind(Error::VALUE),
+        }
+    }
+}
+
+/// The range from `first` to `last`, (row, column), on `sheet`.
+fn absolute_range(sheet: u32, first: (i32, i32), last: (i32, i32)) -> Node {
+    Node::RangeKind {
+        sheet_name: None,
+        sheet_index: sheet,
+        absolute_row1: true,
+        absolute_column1: true,
+        row1: first.0,
+        column1: first.1,
+        absolute_row2: true,
+        absolute_column2: true,
+        row2: last.0,
+        column2: last.1,
     }
 }
