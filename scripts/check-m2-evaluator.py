@@ -245,6 +245,14 @@ M9B_PATCHES: dict[Path, tuple[str, str]] = {
         "db50b542571524d17aad44a6a6148d7290b8bd54e2cff3b3c39d0fb3d99d0283"),
     Path("lib.rs"): ("d58e055f0493cb2be8bc2d0c9dcd503f707be2b009b33da2f2f5977de34b94e7",
         "8f2c369de9db5b9b8eea9cff290bc1eaa7edfdbe6a8668d177acf5cacb479a7e"),
+    # Inverse-beta domain guard (Noggin ruling 2026-12-13, builder 07be5b9): M9-pinned files whose
+    # M9b pin supersedes the M9 one.
+    Path("functions/statistical/beta.rs"): ("460b1ddb7344e62ea6a5e2f22394be900a224ee8ebf181be64dda847325b5e69",
+        "d3beeeba71c42319a57e53126a1e80e143d8fd8d4c479b72797829fb9452af3a"),
+    Path("functions/statistical/fisher.rs"): ("479b85f4514dc6eab7685bdbe11388e1487c952c25a33f1a3364fb8602bc847d",
+        "0dcbf99256b3f4bb3f5cc1b4302b380c54f54499ba6a0e0dfe6ad04e7366155b"),
+    Path("functions/statistical/t_dist.rs"): ("3b2f31ea8dd4f133623a2ab0e0f5bd276cfdef9866b8bd61dde5c2a9ed810d05",
+        "422e5547eb4f2a5aab15ba0f1ba358bfa1300400af3127beb752f51d73b4d74b"),
 }
 M9B_NEW_FILES: dict[Path, str] = {
     Path("whole_columns.rs"): "a0453f1351e68e10bc929cb8eddce6fd75b786e874025c0952cac88cfecfda27",
