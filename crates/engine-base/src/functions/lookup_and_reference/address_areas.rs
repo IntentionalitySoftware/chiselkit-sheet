@@ -114,7 +114,7 @@ impl<'a> Model<'a> {
             format!("{}{}{}", sheet_prefix, row_part, col_part)
         };
 
-        CalcResult::String(address)
+        crate::cast::capped_text(address, cell)
     }
 
     // ── AREAS ─────────────────────────────────────────────────────────────────

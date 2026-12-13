@@ -190,9 +190,8 @@ fn find_element(
 fn rept_element(text: &ArrayNode, number_times: Result<f64, Error>) -> Result<ArrayNode, Error> {
     let text = array_node_to_string(text)?;
     let number_times = number_times?.floor();
-    // We normally don't follow Excel's sometimes archaic size's restrictions
-    // But this might be a security issue
-    if number_times < 0.0 || text.len() as f64 * number_times > 32767.0 {
+    // Excel's limit, in the characters Excel counts (UTF-16 code units)
+    if number_times < 0.0 || text.encode_utf16().count() as f64 * number_times > 32767.0 {
         return Err(Error::VALUE);
     }
     Ok(ArrayNode::String(text.repeat(number_times as usize)))
