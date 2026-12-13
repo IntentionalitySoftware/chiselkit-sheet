@@ -244,21 +244,9 @@ impl Model<'_> {
         for &(sheet, column1, column2) in &found.columns {
             self.record_seen_empty_range(sheet, cut as i32 + 1, column1, LAST_ROW, column2);
         }
-        // The cells of the cut are evaluated first, so that no other formula
-        // runs while arrays of the cut's height stand for whole columns.
-        for &(sheet, column1, column2) in &found.columns {
-            let left = CellReferenceIndex {
-                sheet,
-                row: 1,
-                column: column1,
-            };
-            let right = CellReferenceIndex {
-                sheet,
-                row: cut as i32,
-                column: column2,
-            };
-            self.evaluate_range(left, right);
-        }
+        // Everything the expression reads is evaluated first, in its order,
+        // so that no other formula runs while arrays of the cut's height
+        // stand for whole columns.
         let node = self.cut_node(node, cell, cut)?;
         let result = {
             let _restore = Restore(CUT.with(|current| current.replace(Some(cut))));
@@ -280,7 +268,8 @@ impl Model<'_> {
     }
 
     /// `node` with every whole column cut to its first `cut` rows, and every
-    /// single-valued function replaced by its value, computed now.
+    /// single-valued function or implicit intersection replaced by its value.
+    /// What it reads is evaluated now, before the cut applies.
     fn cut_node(&mut self, node: &Node, cell: CellReferenceIndex, cut: usize) -> Option<Node> {
         use Node::*;
         let pair = |model: &mut Self, left: &Node, right: &Node| {
@@ -298,18 +287,30 @@ impl Model<'_> {
                 absolute_column2,
                 column2,
                 ..
-            } if area(node, cell).is_some_and(is_whole_column) => RangeKind {
-                sheet_name: sheet_name.clone(),
-                sheet_index: *sheet_index,
-                absolute_row1: true,
-                absolute_column1: *absolute_column1,
-                row1: 1,
-                column1: *column1,
-                absolute_row2: true,
-                absolute_column2: *absolute_column2,
-                row2: cut as i32,
-                column2: *column2,
-            },
+            } if area(node, cell).is_some_and(is_whole_column) => {
+                let (sheet, _, first, _, last) = area(node, cell)?;
+                let corner = |row, column| CellReferenceIndex { sheet, row, column };
+                self.evaluate_range(corner(1, first), corner(cut as i32, last));
+                RangeKind {
+                    sheet_name: sheet_name.clone(),
+                    sheet_index: *sheet_index,
+                    absolute_row1: true,
+                    absolute_column1: *absolute_column1,
+                    row1: 1,
+                    column1: *column1,
+                    absolute_row2: true,
+                    absolute_column2: *absolute_column2,
+                    row2: cut as i32,
+                    column2: *column2,
+                }
+            }
+            RangeKind { .. } | ReferenceKind { .. } => {
+                if let CalcResult::Range { left, right } = self.evaluate_node_in_context(node, cell)
+                {
+                    self.evaluate_range(left, right);
+                }
+                node.clone()
+            }
             OpSumKind { kind, left, right } => {
                 let (left, right) = pair(self, left, right)?;
                 OpSumKind {
@@ -353,13 +354,15 @@ impl Model<'_> {
                     .map(|arg| self.cut_node(arg, cell, cut))
                     .collect::<Option<_>>()?,
             },
-            FunctionKind { .. } => match self.evaluate_node_in_context(node, cell) {
-                CalcResult::Number(value) => NumberKind(value),
-                CalcResult::Boolean(value) => BooleanKind(value),
-                CalcResult::String(value) => StringKind(value.replace('"', "\"\"")),
-                CalcResult::Error { error, .. } => ErrorKind(error),
-                _ => return None,
-            },
+            FunctionKind { .. } | ImplicitIntersection { .. } => {
+                match self.evaluate_node_in_context(node, cell) {
+                    CalcResult::Number(value) => NumberKind(value),
+                    CalcResult::Boolean(value) => BooleanKind(value),
+                    CalcResult::String(value) => StringKind(value.replace('"', "\"\"")),
+                    CalcResult::Error { error, .. } => ErrorKind(error),
+                    _ => return None,
+                }
+            }
             other => other.clone(),
         })
     }
