@@ -1,5 +1,6 @@
 use crate::cast::finite_node;
 use crate::number_format::parse_finite_number;
+use crate::whole_columns::full_rows;
 use crate::{
     calc_result::CalcResult,
     cast::{array_node_to_string, NumberOrArray, StringOrArray, ValueOrArray},
@@ -66,6 +67,7 @@ pub(crate) fn broadcast_limit(
     m2: usize,
     cell: CellReferenceIndex,
 ) -> Option<CalcResult> {
+    let (n1, n2) = (full_rows(n1, cell), full_rows(n2, cell));
     let size = n1.max(n2) as u64 * m1.max(m2) as u64;
     let largest = (n1 as u64 * m1 as u64).max(n2 as u64 * m2 as u64);
     broadcast_refusal(size, largest, cell)
@@ -76,9 +78,16 @@ pub(crate) fn broadcast_limit(
 /// their operands themselves, take this shape with [`broadcast_array`] and
 /// [`broadcast_vec`] so that their frames stay pristine's.
 #[inline(never)]
-pub(crate) fn broadcast_rows(n1: usize, m1: usize, n2: usize, m2: usize) -> usize {
-    let size = n1.max(n2) as u64 * m1.max(m2) as u64;
-    let largest = (n1 as u64 * m1 as u64).max(n2 as u64 * m2 as u64);
+pub(crate) fn broadcast_rows(
+    n1: usize,
+    m1: usize,
+    n2: usize,
+    m2: usize,
+    cell: CellReferenceIndex,
+) -> usize {
+    let (f1, f2) = (full_rows(n1, cell), full_rows(n2, cell));
+    let size = f1.max(f2) as u64 * m1.max(m2) as u64;
+    let largest = (f1 as u64 * m1 as u64).max(f2 as u64 * m2 as u64);
     if size > MAX_SIZE && size > largest {
         return 0;
     }
@@ -94,12 +103,18 @@ pub(crate) fn broadcast_rows3(
     m2: usize,
     n3: usize,
     m3: usize,
+    cell: CellReferenceIndex,
 ) -> usize {
     let rows = n1.max(n2).max(n3);
-    let size = rows as u64 * m1.max(m2).max(m3) as u64;
-    let largest = (n1 as u64 * m1 as u64)
-        .max(n2 as u64 * m2 as u64)
-        .max(n3 as u64 * m3 as u64);
+    let (f1, f2, f3) = (
+        full_rows(n1, cell),
+        full_rows(n2, cell),
+        full_rows(n3, cell),
+    );
+    let size = f1.max(f2).max(f3) as u64 * m1.max(m2).max(m3) as u64;
+    let largest = (f1 as u64 * m1 as u64)
+        .max(f2 as u64 * m2 as u64)
+        .max(f3 as u64 * m3 as u64);
     if size > MAX_SIZE && size > largest {
         return 0;
     }
@@ -430,7 +445,7 @@ impl<'a> Model<'a> {
                 let m1 = a1.first().map(|r| r.len()).unwrap_or(0);
                 let n2 = a2.len();
                 let m2 = a2.first().map(|r| r.len()).unwrap_or(0);
-                let rows = broadcast_rows(n1, m1, n2, m2);
+                let rows = broadcast_rows(n1, m1, n2, m2, cell);
                 let cols = m1.max(m2);
                 let mut array = Vec::with_capacity(rows);
                 for ri in 0..rows {
@@ -544,7 +559,7 @@ impl<'a> Model<'a> {
                 let m1 = la.first().map(|r| r.len()).unwrap_or(0);
                 let n2 = ra.len();
                 let m2 = ra.first().map(|r| r.len()).unwrap_or(0);
-                let rows = broadcast_rows(n1, m1, n2, m2);
+                let rows = broadcast_rows(n1, m1, n2, m2, cell);
                 let cols = m1.max(m2);
                 let mut array = broadcast_vec(rows, cols);
                 for ri in 0..rows {

@@ -16,6 +16,7 @@ use crate::{
     },
     model::Model,
     number_format::{number_to_text, to_precision},
+    whole_columns::full_rows,
 };
 
 /// An argument of a text function that works element by element (LEFT, MID,
@@ -250,14 +251,17 @@ pub(super) fn broadcast_text(
 ) -> CalcResult {
     let mut rows = 1;
     let mut cols = 1;
+    let mut full = 1;
     let mut largest = 1;
     for operand in operands {
         let (r, c) = operand.dims();
         rows = rows.max(r);
         cols = cols.max(c);
+        let r = full_rows(r, cell);
+        full = full.max(r);
         largest = largest.max(r as u64 * c as u64);
     }
-    if let Some(error) = broadcast_refusal(rows as u64 * cols as u64, largest, cell) {
+    if let Some(error) = broadcast_refusal(full as u64 * cols as u64, largest, cell) {
         return error;
     }
 

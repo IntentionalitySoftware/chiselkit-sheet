@@ -887,7 +887,7 @@ impl<'a> Model<'a> {
                 let (month_rows, month_cols) = dims(&month_na);
                 let (day_rows, day_cols) = dims(&day_na);
                 let max_rows = broadcast_rows3(
-                    year_rows, year_cols, month_rows, month_cols, day_rows, day_cols,
+                    year_rows, year_cols, month_rows, month_cols, day_rows, day_cols, cell,
                 );
                 let max_cols = year_cols.max(month_cols).max(day_cols);
 

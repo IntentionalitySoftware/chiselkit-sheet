@@ -67,6 +67,7 @@ mod tz;
 mod units;
 mod user_model;
 mod utils;
+mod whole_columns;
 mod workbook;
 
 #[cfg(test)]
