@@ -165,8 +165,15 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             copy = Path(tmp) / "contract.ts"
             copy.write_text(ts.read_text())
-            code, output = tsc(["--noEmit", "--strict", "--target", "es2022", "--module", "esnext",
-                                "--moduleResolution", "bundler", "--skipLibCheck", "--types", "", str(copy)], tmp)
+            alone = Path(tmp) / "alone"
+            alone.mkdir()
+            (alone / "contract.ts").write_text(ts.read_text())
+            (alone / "tsconfig.json").write_text(json.dumps({
+                "compilerOptions": {"noEmit": True, "strict": True, "target": "es2022", "module": "esnext",
+                                    "moduleResolution": "bundler", "types": [], "skipLibCheck": True,
+                                    "verbatimModuleSyntax": True, "erasableSyntaxOnly": True},
+                "files": ["contract.ts"]}))
+            code, output = tsc(["-p", str(alone / "tsconfig.json")], alone)
             failures.check("contract.ts compiles alone under tsc --strict", code == 0, output)
             check = Path(tmp) / "implements.ts"
             check.write_text(
