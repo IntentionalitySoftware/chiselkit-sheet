@@ -180,7 +180,7 @@ macro_rules! time_part_fn {
     };
 }
 
-use crate::arithmetic::{array_of_errors, bcast_idx};
+use crate::arithmetic::{array_of_errors, bcast_idx, broadcast_rows3, broadcast_vec};
 use crate::cast::NumberOrArray;
 use crate::constants::MAXIMUM_DATE_SERIAL_NUMBER;
 use crate::expressions::types::CellReferenceIndex;
@@ -881,8 +881,13 @@ impl<'a> Model<'a> {
                         NumberOrArray::Array(a) => (a.len(), a.first().map_or(0, |r| r.len())),
                     }
                 };
-                let max_rows = dims(&year_na).0.max(dims(&month_na).0).max(dims(&day_na).0);
-                let max_cols = dims(&year_na).1.max(dims(&month_na).1).max(dims(&day_na).1);
+                let (year_rows, year_cols) = dims(&year_na);
+                let (month_rows, month_cols) = dims(&month_na);
+                let (day_rows, day_cols) = dims(&day_na);
+                let max_rows = broadcast_rows3(
+                    year_rows, year_cols, month_rows, month_cols, day_rows, day_cols,
+                );
+                let max_cols = year_cols.max(month_cols).max(day_cols);
 
                 // Extract a scalar f64 from a NumberOrArray element at (row, col),
                 // applying Excel's size-1 broadcasting so a singleton row/column
@@ -913,7 +918,7 @@ impl<'a> Model<'a> {
                     };
                 }
 
-                let mut output = Vec::with_capacity(max_rows);
+                let mut output = broadcast_vec(max_rows, max_cols);
                 for r in 0..max_rows {
                     let mut row = Vec::with_capacity(max_cols);
                     for c in 0..max_cols {
