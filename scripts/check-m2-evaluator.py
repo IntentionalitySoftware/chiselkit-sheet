@@ -230,8 +230,25 @@ M9_NEW_FILES: dict[Path, str] = {}
 # M9b (docs/contracts/m9b.md): bounded whole-column and whole-row operands. Same rule as M9: the
 # builder proposes path -> (pristine SHA-256, patched SHA-256) and the gatekeeper pins it after
 # review. An M9b pin replaces the M9 or M8 pin of its path (the patched bytes build on them).
-M9B_PATCHES: dict[Path, tuple[str, str]] = {}
-M9B_NEW_FILES: dict[Path, str] = {}
+M9B_PATCHES: dict[Path, tuple[str, str]] = {
+    Path("arithmetic.rs"): ("14ba55f34b7c904e6532f252fe6b47aa8bfb206b7877da9ca5f9883682836de1",
+        "315583da58e833062623d1400975704fb25cd455239d7e5a9e0275226ba3779a"),
+    Path("functions/math_and_trigonometry/mathematical.rs"): ("27eb41121bd3f9db68c74c6195fa878858cc6b896091be3af76b03709b12fcfb",
+        "dab742922550bb11d43b060e4edab2d9ebf201387c6e15afe3011622bef38d06"),
+    Path("functions/math_and_trigonometry/sumproduct.rs"): ("40c72964b0d0741660efcb6da715348628e071626891fd53077d5c2811f99f13",
+        "34108326d51bc3dc2c663932e88d86ad30f056932ae1da8a5585ccff655dbea4"),
+    Path("functions/statistical/count_and_average.rs"): ("15c14d0154fc80a3b0ee2bedaf63082bd931c32bfb5cbb348c6ccf4144511431",
+        "9aadc55159513ab80e4cff20f7b9ffb29c2a4253b913e06c2c59b5c434846c70"),
+    Path("functions/text/common.rs"): ("922e5a273825a05e265f04c439e2f536e71c620e2be49913d27af8894c3f9615",
+        "e658f567cfd80fbb193e7886b797c006a68b420a9fc905e73e46f4f6d78170cc"),
+    Path("functions/xlookup.rs"): ("fceafa2c16717f1acf841b7e15c6e2f6deb0f8eeb70b8f9e04f3eefa1e06efc4",
+        "db50b542571524d17aad44a6a6148d7290b8bd54e2cff3b3c39d0fb3d99d0283"),
+    Path("lib.rs"): ("d58e055f0493cb2be8bc2d0c9dcd503f707be2b009b33da2f2f5977de34b94e7",
+        "8f2c369de9db5b9b8eea9cff290bc1eaa7edfdbe6a8668d177acf5cacb479a7e"),
+}
+M9B_NEW_FILES: dict[Path, str] = {
+    Path("whole_columns.rs"): "7c69a917bae482e4f4354791b15b800bdb95707b2c2569e1b08520880b32b669",
+}
 TIER_DISPATCH = b"        crate::tiers::tier_dispatch!(self, kind, args, cell);\n"
 DISPATCH_POINT = b"        match kind {\n            Function::And => self.fn_and(args, cell),"
 TZ_SELECTOR = b"""#[cfg(feature = "tz_db")]
