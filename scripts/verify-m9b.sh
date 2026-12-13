@@ -27,14 +27,16 @@ echo '==> M9b evaluator pins and oracle-side controls'
 python3 -B scripts/check-m2-evaluator.py
 python3 -B tests/m9b/parity.py --oracle-only
 python3 -B tests/m9b/memory.py --oracle-only
-echo 'M9b controls OK (M9b pins, pristine on both targets, naive-clip discrimination, grader, pristine WASM and hosted materializing-book memory controls)'
+python3 -B tests/m9/register_check.py --only xlookup-computed- --oracle-only
+echo 'M9b controls OK (M9b pins, pristine on both targets, naive-clip discrimination, grader, pristine WASM and hosted materializing-book memory controls, XLOOKUP register entries and their cut wiring)'
 if (( oracle_only )); then exit 0; fi
 
 echo '==> Starting M9b candidate steps'
 python3 -B tests/m9/build.py
-parity=0; memory=0
+parity=0; memory=0; xlookup=0
 python3 -B tests/m9b/parity.py --no-build || parity=$?
 python3 -B tests/m9b/memory.py || memory=$?
-echo "M9b candidate exit codes: parity=$parity memory=$memory"
-((parity == 0 && memory == 0))
+python3 -B tests/m9/register_check.py --only xlookup-computed- || xlookup=$?
+echo "M9b candidate exit codes: parity=$parity memory=$memory xlookup_register=$xlookup"
+((parity == 0 && memory == 0 && xlookup == 0))
 echo 'M9b gate OK'

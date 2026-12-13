@@ -73,6 +73,13 @@ SESSION = [
     ("=SUM(-A:A)", "=SUM(-A1:A5)"),
     ("=AVERAGE(IF(A:A>2,B:B))", "=AVERAGE(IF(A1:A5>2,B1:B5))"),
     ("=MAX(IF(B:B>0,A:A))", "=MAX(IF(B1:B5>0,A1:A5))"),
+    # Element-wise functions over a whole column (Noggin ruling 2026-12-13).
+    ("=SUM(LEN(A:A))", "=SUM(LEN(A1:A5))"),
+    ("=SUMPRODUCT(--ISNUMBER(A:A))", "=SUMPRODUCT(--ISNUMBER(A1:A5))"),
+    ("=SUMPRODUCT(--ISTEXT(A:A))", "=SUMPRODUCT(--ISTEXT(A1:A5))"),
+    ("=SUM(ABS(A:A))", "=SUM(ABS(A1:A5))"),
+    # A concatenated-key lookup (register entries xlookup-computed-*): A&B is "43" in row 4.
+    ("=XLOOKUP(\"43\",A:A&B:B,B:B)", "=XLOOKUP(\"43\",A1:A5&B1:B5,B1:B5)"),
 ]
 ROW_FIVE = [(f"{c}1", str(i)) for i, c in enumerate("ABCDE", 1)] + [("B2", "10"), ("D2", "3")]
 SESSION_ROWS = [
@@ -143,6 +150,15 @@ def summary(n):
         ("Largest gizmo order", "gizmo_max", "=MAX(IF(Data!C:C=\"Gizmo\",Data!F:F))",
          f"=MAX(IF({d('C')}=\"Gizmo\",{d('F')}))", "Data"),
         ("Discounted revenue", "discounted", "=SUM(Data!F:F*0.9)", f"=SUM({d('F')}*0.9)", "Data"),
+        ("Product name characters", "name_chars", "=SUM(LEN(Data!C:C))", f"=SUM(LEN({d('C')}))", "Data"),
+        ("Numeric quantities", "numeric_qty", "=SUMPRODUCT(--ISNUMBER(Data!D:D))",
+         f"=SUMPRODUCT(--ISNUMBER({d('D')}))", "Data"),
+        ("Text regions", "text_regions", "=SUMPRODUCT(--ISTEXT(Data!B:B))", f"=SUMPRODUCT(--ISTEXT({d('B')}))",
+         "Data"),
+        ("Absolute amounts", "abs_amounts", "=SUM(IFERROR(ABS(Data!F:F),0))", f"=SUM(IFERROR(ABS({d('F')}),0))",
+         "Data"),
+        ("West gizmo quantity", "west_gizmo", "=XLOOKUP(\"WestGizmo\",Data!B:B&Data!C:C,Data!D:D)",
+         f"=XLOOKUP(\"WestGizmo\",{d('B')}&{d('C')},{d('D')})", "Data"),
         ("Planned revenue", "planned", "=SUMPRODUCT(Inputs!2:2*Inputs!3:3)",
          f"=SUMPRODUCT({i(2)}*{i(3)})", "Inputs"),
         ("Planned volume", "volume", "=SUM(Inputs!2:2*1.1)", f"=SUM({i(2)}*1.1)", "Inputs"),

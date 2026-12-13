@@ -36,7 +36,7 @@ Data is sparse:
 * `=SEQUENCE(k)` spills extend the used range past the last typed cell.
 * Sometimes a cell sits on the sheet's last row (1,048,576) or last column (XFD).
 
-**Formulas.** Each book has 3-6 formulas drawn from 55 templates. In each template:
+**Formulas.** Each book has 3-6 formulas drawn from 65 templates. In each template:
 
 * X is a whole line, sometimes written `$A:$A`, `Sheet1!A:A` or two lines wide (`A:B`).
 * Y is another whole line, a scalar, or a bounded slice of a line.
@@ -44,14 +44,18 @@ Data is sparse:
   * the operators `* + - / ^ & %`, the six comparisons and unary minus;
   * the wrappers `SUM`, `SUMPRODUCT` (product and comma forms), `COUNT`, `COUNTA`, `COUNTIF`, `AVERAGE`, `MAX`, `MIN`, `OR`, `AND`;
   * `AVERAGE/MAX/SUM(IF(...))`, `IFERROR`, `ISNUMBER`, `LEN`, `N`;
-  * `FILTER` (spilled, or wrapped in `ROWS`/`COLUMNS`), `ROWS`/`COLUMNS` of the result itself, `INDEX`/`MATCH` over a computed column, and `UNIQUE`.
+  * `FILTER` (spilled, or wrapped in `ROWS`/`COLUMNS`), `ROWS`/`COLUMNS` of the result itself, `INDEX`/`MATCH` over a computed column, and `UNIQUE`;
+  * element-wise functions over a whole line: `SUM(LEN(X))`, `SUMPRODUCT(--ISNUMBER(X))`, `SUMPRODUCT(--ISTEXT(X))`, `SUM(ABS(X))`, and the blank-sensitive `SUMPRODUCT(--ISBLANK(X))`;
+  * `XLOOKUP` over a computed key column: `X&""`, the concatenated key `X&W`, and `X*2`, returning another whole line.
 * No template spills a whole column at top level, because nobody writes `=A:A*2` into a cell.
-* There are 21 fixed books. They include the brief's cases: `COUNTIF(A:A*1,0)`, `SUM(--(A:A=""))`, `ROWS(A:A*1)`, `SUM(A:A*2)`, `SUM(A:A*B:B)`, `SUMPRODUCT((A:A="x")*B:B)`, `COUNT(A:A>0)` and the `1:1` forms. They also cover:
+* There are 24 fixed books. They include the brief's cases: `COUNTIF(A:A*1,0)`, `SUM(--(A:A=""))`, `ROWS(A:A*1)`, `SUM(A:A*2)`, `SUM(A:A*B:B)`, `SUMPRODUCT((A:A="x")*B:B)`, `COUNT(A:A>0)` and the `1:1` forms. They also cover:
   * an empty column;
   * data on the last row or column;
   * a spill that extends the used range;
   * mismatched operand sizes (`A:A*B1:B2`);
-  * headers and errors in the data.
+  * headers and errors in the data;
+  * the element-wise forms, with `ISBLANK` as a blank-sensitive fixed book;
+  * concatenated-key `XLOOKUP`, including a lookup of `""` that matches the first blank row.
 * By default there are 60 generated books, seeded from `M9B_SEED` (`M9B_BOOKS` overrides the count).
 
 **Grading.** Every cell a formula writes, its value and its spill, must equal
@@ -64,10 +68,10 @@ M9 hang ceiling. Parity is not a speed target. Data goes in 500-edit batches
 and the formulas in the last batch. Each formula's area is read separately,
 within the 10,000-cell read limit.
 
-**M9 count rule.** M9 changed COUNT over an array to count the array's numbers, as Excel does (in the pinned
-`count_and_average.rs`). Pristine counts none, so `COUNT({1,2,3})` is 0 there. The oracle copy of a
-top-level single-argument `COUNT(x)` is therefore `SUMPRODUCT(--ISNUMBER(x))`, which pristine
-evaluates the way Excel evaluates COUNT. No other fork change reaches these templates.
+**Oracle rewrites, where the fork follows Excel and pristine does not.** The oracle copy of a formula is rewritten in two cases, and no other fork change reaches these templates:
+
+* **M9 COUNT.** M9 changed COUNT over an array to count the array's numbers, as Excel does (in the pinned `count_and_average.rs`). Pristine counts none, so `COUNT({1,2,3})` is 0 there. A top-level single-argument `COUNT(x)` becomes `SUMPRODUCT(--ISNUMBER(x))`, which pristine evaluates the way Excel evaluates COUNT.
+* **M9b XLOOKUP (§4).** A top-level exact-match `XLOOKUP(k,lookup,return)` becomes `INDEX(return,MATCH(k,lookup,0))`, which pristine evaluates over arrays. The generator's keys contain no wildcard characters, so MATCH's wildcard matching never applies.
 
 **Controls (oracle phase, run first).**
 
@@ -80,9 +84,9 @@ evaluates the way Excel evaluates COUNT. No other fork change reaches these temp
 Linear memory is measured on two hosts. WASM memory only grows, so each reading is the instance's high-water mark.
 
 * **Production session WASM on Node** (`tests/m9/durable/memory.mjs`), one fresh instance per formula:
-  * Column formulas run over `A1:A5` = 1..5 with `B2` = 10 and `B4` = 3: `SUM(A:A*2)`, `SUM(A:A*B:B)`, `SUMPRODUCT((A:A>2)*B:B)`, `SUMPRODUCT(A:A,B:B)`, `COUNT(A:A>0)`, `SUM(--(A:A=3))`, `SUM(-A:A)`, `AVERAGE(IF(A:A>2,B:B))`, and `MAX(IF(B:B>0,A:A))`.
+  * Column formulas run over `A1:A5` = 1..5 with `B2` = 10 and `B4` = 3: `SUM(A:A*2)`, `SUM(A:A*B:B)`, `SUMPRODUCT((A:A>2)*B:B)`, `SUMPRODUCT(A:A,B:B)`, `COUNT(A:A>0)`, `SUM(--(A:A=3))`, `SUM(-A:A)`, `AVERAGE(IF(A:A>2,B:B))`, `MAX(IF(B:B>0,A:A))`, the element-wise `SUM(LEN(A:A))`, `SUMPRODUCT(--ISNUMBER(A:A))`, `SUMPRODUCT(--ISTEXT(A:A))` and `SUM(ABS(A:A))`, and the concatenated-key `XLOOKUP("43",A:A&B:B,B:B)`, which must answer 3.
   * Row formulas are three `1:1`/`2:2` forms: `SUM(1:1*2)`, `SUMPRODUCT(1:1*2:2)` and `SUMPRODUCT(--(1:1>2),2:2)`.
-  * Every gated formula is one whose value the blank rows past the used range cannot change. Where they can change it (`COUNTIF(A:A*1,0)`, `SUM(--(A:A=""))`, `ROWS(A:A*1)`, `AVERAGE(A:A*1)`), the brief lets a bounded path fall back to the unbounded evaluation. Those forms are graded for value by parity and not for memory.
+  * Every gated formula is one whose value the blank rows past the used range cannot change. This includes the element-wise forms (Noggin ruling 2026-12-13). Where they can change it (`COUNTIF(A:A*1,0)`, `SUM(--(A:A=""))`, `ROWS(A:A*1)`, `AVERAGE(A:A*1)`, `ISBLANK(A:A)`), the brief lets a bounded path fall back to the unbounded evaluation. Those forms are graded for value by parity and not for memory.
   * Each formula must answer pristine's value and use **at most 16 MiB more than its bounded twin**, which is the same formula over `A1:A5`/`A1:E1`. This is the M9 §6.6 slack.
 * **Hosted Worker in local workerd.** This is the unmodified production Worker under `tests/m9/trap-entry.mjs`, generated and served as in `tests/m9/durable`. Deployed Cloudflare is never required. After load and one read, a book's linear memory must stay **within its bounded twin + 16 MiB and at most 64 MiB**. That leaves at least 64 MB of the 128 MB isolate for the JS heap and the runtime. Every output must equal pristine, computed from single-sheet equivalents of the book.
   * **five**: `Data!A1:A5` = 1..5 with `SUM(Data!A:A*2)` = 30, plus `SUM(Data!A:A*Data!1:1)`. That product is 1,048,576 × 16,384 elements, past M9's 1E6 broadcast cap (§1, ruling 3), so it must stay `#ERROR!` whatever the used range. Bounding the operands must not turn it into a value.
@@ -98,6 +102,11 @@ Linear memory is measured on two hosts. WASM memory only grows, so each reading 
     * `SUM(Data!F:F*0.9)`
     * `SUMPRODUCT(Inputs!2:2*Inputs!3:3)`
     * `SUM(Inputs!2:2*1.1)`
+    * `SUM(LEN(Data!C:C))`
+    * `SUMPRODUCT(--ISNUMBER(Data!D:D))`
+    * `SUMPRODUCT(--ISTEXT(Data!B:B))`
+    * `SUM(IFERROR(ABS(Data!F:F),0))`
+    * `XLOOKUP("WestGizmo",Data!B:B&Data!C:C,Data!D:D)`
 
 **Controls (oracle phase, run first).**
 
@@ -122,6 +131,20 @@ pin. The negative controls (`m9b_controls`) check that:
 * an extra edit, unchanged bytes, changed upstream bytes and the wrong path all fail;
 * a new file needs its own M9b pin.
 
+## 4. XLOOKUP over a computed lookup array (register)
+
+Noggin ruling, 2026-12-13: `XLOOKUP(k, A:A&B:B, C:C)` is a standard concatenated-key pattern. Pristine IronCalc answers `#N/A` whenever the lookup array is computed rather than a range, whatever the key, match mode or `if_not_found`. This is an Excel divergence to fix.
+
+Fourteen entries `xlookup-computed-*` in `tests/m9/excel_deviations.toml` (class `excel-function`) record Excel's documented value. LibreOffice 24.8.7 gives the same value for every entry (CHIS-89 diagnostic run). Every entry uses the context B1:B4 = East, West, East, North; C1:C4 = 1, 1, 2, 1; D1:D4 = 10, 20, 30, 40. They cover:
+
+* whole-column and bounded forms of the concatenated key: `B:B&C:C` and `B1:B4&C1:C4`;
+* `B1:B4&""`, and the numeric `C:C*2`;
+* match mode 0, including the case-insensitive text match;
+* `if_not_found`, both found and unused, and missing and used;
+* match modes -1 and 1. They are well defined here because the next smaller or larger key is unique, and the blank rows' `""` (or 0) can never be the answer.
+
+A missing key without `if_not_found` is `#N/A` in both pristine and Excel, so it is not listed. Like every register entry, these entries drive the oracle-side cut in every parity oracle, and M9's `register_check.py` grades them. `verify-m9b.sh` runs just this subset with `register_check.py --only xlookup-computed-`, which keeps the oracle controls and cut wiring of the full run.
+
 ## Running the gate
 
 ```sh
@@ -137,7 +160,7 @@ scripts/verify.sh --m9b-oracle-only   # controls only
 1. the pin check;
 2. both oracle phases;
 3. `tests/m9/build.py`;
-4. the two candidate steps, parity and then memory. Each reports its own failures before the gate exits non-zero.
+4. the three candidate steps: parity, memory, then the XLOOKUP register entries. Each reports its own failures before the gate exits non-zero.
 
 The full `scripts/verify.sh` runs M9b after M9. In CI, the `whole-column` job
 runs on the self-hosted `[self-hosted, linux, ARM64, chiselkit-heavy]` runners
@@ -147,19 +170,19 @@ including M9's `register`, `verify_round1` broadcast cases and
 
 ## Known gaps and notes (not gated)
 
-* **Function lifting over a whole column** also materializes. Examples are `SUM(LEN(A:A))` at 94 MiB on Node and `ISNUMBER(A:A)` inside `SUM(IF(ISNUMBER(A:A),A:A))`. Values are parity-gated. Memory is gated only for the operator, comparison, unary and direct-argument forms above. If a ruling extends it, lifting is a later step.
+* **Blank-sensitive forms** (`ISBLANK(A:A)`, `COUNTIF(A:A*1,0)`, `SUM(--(A:A=""))`, `ROWS(A:A*1)`, `AVERAGE(A:A*1)`) are graded for value only. A bounded path may fall back to the unbounded evaluation for them.
 * **`COUNTIF` over a computed array** (`COUNTIF(A:A*1,0)`) is `#VALUE!` in pristine and the candidate. Excel refuses the formula at entry, because COUNTIF needs a range. It is gated for parity and memory as the brief asks.
-* **Pristine divergences from Excel** seen while building the gate, logged and not gated:
-  * `XLOOKUP("West",A1:A2&"",B1:B2)` is `#N/A` in pristine and in the fork. Excel returns the match, so XLOOKUP over a computed lookup array is unsupported.
-  * `COUNT` over an array is already fixed in the fork by M9.
+* **COUNT over an array** diverges from Excel in pristine. M9 already fixed it in the fork.
 
 ## Expected candidate failures at lock
 
-These are on main e435ba4, unchanged, on a 4-CPU x86_64 machine. The oracle
-and every control pass, and the candidate fails only at the memory step:
+These results are on main e435ba4, unchanged, with seed 147297677090911744 on a 4-CPU x86_64 machine; the run took 17m44s. The oracle and every control pass. The candidate fails only at candidate steps:
 
 | Step | Result at e435ba4 |
 | --- | --- |
-| parity | 0/81 books (21 fixed + 60 generated, native and WASM): whole-column values already equal pristine |
-| memory, session | 9/12 formulas over the twin + 16 MiB. The column forms take 89-269 MiB against a 17 MiB twin; for example, `SUM(A:A*2)` is 126 MiB and `SUM(A:A*B:B)` is 269 MiB. The three `1:1` forms are already within 2 MiB of their twins. |
-| memory, hosted | five: 111 MiB against a 2 MiB twin. sales10k: 271 MiB against a 38 MiB twin. |
+| parity | 6/84 books (24 fixed and 60 generated, native and WASM), all of them computed-array XLOOKUP (§4): the candidate answers `#N/A` where Excel finds the key. Every other whole-column and whole-row value already equals pristine. |
+| memory, session | 14/17 formulas exceed the twin + 16 MiB. The column forms take 89-269 MiB against a 17 MiB twin: `SUM(A:A*2)` 126 MiB, `SUM(A:A*B:B)` 269 MiB, `SUM(LEN(A:A))` 89 MiB, `SUM(ABS(A:A))` 101 MiB. The concatenated-key `XLOOKUP` also fails on value (`#N/A` against 3). The three `1:1` forms are already within 2 MiB of their twins. |
+| memory, hosted | five: 111 MiB against a 2 MiB twin. sales10k: 271 MiB against a 38 MiB twin; its `XLOOKUP` output is `#N/A` against 25. |
+| XLOOKUP register | 14/14 entries not implemented (native and WASM). |
+
+The first lock (090b0b8, without the §4 entries or the element-wise forms) had parity at 0/81 and session memory at 9/12.

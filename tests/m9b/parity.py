@@ -133,6 +133,15 @@ FIXED = [
      ["=SUM(A:A*B1:B2)", "=SUM(IFERROR(A:A*B1:B10,0))", "=SUM(A1:A3*B:B)"], False),
     ("lookup-over-ops", "col", CLEAN, ["=MATCH(20,B:B*1,0)", "=XLOOKUP(\"West\",A:A&\"\",B:B)",
                                        "=INDEX(B:B*2,3)", "=MATCH(0,B:B*1,0)"], False),
+    ("element-wise", "col", CLEAN, ["=SUM(LEN(A:A))", "=SUMPRODUCT(--ISNUMBER(B:B))", "=SUMPRODUCT(--ISTEXT(A:A))",
+                                    "=SUM(ABS(B:B))"], False),
+    ("element-wise-blank", "col", CLEAN, ["=SUMPRODUCT(--ISBLANK(A:A))", "=SUM(--ISBLANK(B:B))",
+                                          "=SUMPRODUCT(--NOT(ISTEXT(A:A)))"], True),
+    ("xlookup-concatenated", "col", [("A1", "East"), ("A2", "West"), ("A3", "East"), ("A4", "North"),
+                                     ("B1", "1"), ("B2", "1"), ("B3", "2"), ("B4", "1"),
+                                     ("C1", "10"), ("C2", "20"), ("C3", "30"), ("C4", "40")],
+     ["=XLOOKUP(\"East2\",A:A&B:B,C:C)", "=XLOOKUP(\"North1\",$A:$A&$B:$B,$C:$C)",
+      "=XLOOKUP(\"South1\",A:A&B:B,C:C)", "=XLOOKUP(4,B:B*2,C:C)", "=XLOOKUP(\"\",A:A&B:B,C:C)"], True),
     ("row-sum", "row", ROW5, ["=SUM(1:1*2)", "=SUMPRODUCT((1:1>2)*1:1)", "=SUM($1:$1*Sheet1!1:1)"], False),
     ("row-virtual", "row", ROW5, ["=COUNTIF(1:1*1,0)", "=COLUMNS(1:1*1)", "=AVERAGE(1:1*1)",
                                   "=SUM(--(1:1=\"\"))"], True),
@@ -166,6 +175,11 @@ TEMPLATES = [
     "=SUM(LEN({X}&\"\"))", "=OR({X}>5)", "=AND({X}*0=0)", "=SUM(({X}>0)+({Y}>0))", "=SUMPRODUCT({X}*({Y}+1))",
     "=INDEX({X}*2,3)", "=MATCH(4,{X}*2,0)", "=SUM({X}{OP}{Y})", "=COUNTIF({X}{OP}{Y},TRUE)",
     "=SUM(IFERROR({X}{OP}{Y},0))", "=SUM(N(+{X}))", "=ROWS(UNIQUE({X}*1))",
+    # Element-wise functions over a whole line (Noggin ruling 2026-12-13); ISBLANK is blank-sensitive.
+    "=SUM(LEN({X}))", "=SUMPRODUCT(--ISNUMBER({X}))", "=SUMPRODUCT(--ISTEXT({X}))", "=SUM(ABS({X}))",
+    "=SUMPRODUCT(--ISBLANK({X}))", "=SUM(IFERROR(ABS({X}),0))", "=SUMPRODUCT(LEN({X})*({X}<>\"\"))",
+    # XLOOKUP over a computed key column (concatenated keys), returning another whole line.
+    "=XLOOKUP(\"x\",{X}&\"\",{W})", "=XLOOKUP(\"East1\",{X}&{W},{W})", "=XLOOKUP(4,{X}*2,{W})",
 ]
 
 
@@ -224,6 +238,7 @@ def random_book(rng, kind):
         formula = rng.choice(TEMPLATES)
         formula = formula.replace("{OP}", rng.choice(WHOLE_OPS))
         formula = formula.replace("{X}", x).replace("{Y}", scalar_or_bounded(rng, kind, other))
+        formula = formula.replace("{W}", line(kind, other))
         formulas.append(formula)
     return book(kind, data, formulas)
 
@@ -288,23 +303,54 @@ def inputs(entry):
     return [*entry["data"], *entry["formulas"]]
 
 
-def m9_count(formula):
-    """M9 changed COUNT over an array to count its numbers, as Excel does (pinned
-    count_and_average.rs, §3.1); pristine counts none. The oracle copy of a top-level COUNT(x)
-    is SUMPRODUCT(--ISNUMBER(x)), which pristine evaluates as Excel's COUNT."""
-    if formula.startswith("=COUNT(") and formula.endswith(")"):
-        body, depth = formula[7:-1], 0
-        for ch in body:
-            depth += (ch == "(") - (ch == ")")
-            if depth < 0 or (ch == "," and depth == 0):
-                return formula
-        return f"=SUMPRODUCT(--ISNUMBER({body}))"
+def top_call(formula, name):
+    """The top-level arguments of `=NAME(...)` when the whole formula is that one call, else None."""
+    head = f"={name}("
+    if not (formula.startswith(head) and formula.endswith(")")):
+        return None
+    args, depth, quoted, current = [], 0, False, ""
+    for ch in formula[len(head):-1]:
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    return None
+            elif ch == "," and depth == 0:
+                args.append(current)
+                current = ""
+                continue
+        current += ch
+    return [*args, current] if depth == 0 and not quoted else None
+
+
+def oracle_formula(formula):
+    """The oracle copy of a formula where the fork follows Excel and pristine does not.
+
+    * M9 changed COUNT over an array to count its numbers, as Excel does (pinned
+      count_and_average.rs, §3.1); pristine counts none. A top-level COUNT(x) becomes
+      SUMPRODUCT(--ISNUMBER(x)).
+    * M9b: XLOOKUP over a computed lookup array is #N/A in pristine; Excel looks it up (register
+      entries xlookup-computed-*). A top-level exact-match XLOOKUP(k,lookup,return) becomes
+      INDEX(return,MATCH(k,lookup,0)), which pristine evaluates over arrays. The generator's keys
+      hold no wildcard characters, so MATCH's wildcards do not apply.
+    """
+    count = top_call(formula, "COUNT")
+    if count is not None and len(count) == 1:
+        return f"=SUMPRODUCT(--ISNUMBER({count[0]}))"
+    xlookup = top_call(formula, "XLOOKUP")
+    if xlookup is not None and len(xlookup) == 3:
+        key, lookup, result = xlookup
+        return f"=INDEX({result},MATCH({key},{lookup},0))"
     return formula
 
 
 def pristine(target, entry):
     argv = [rc.NATIVE_DRIVER] if target == "native" else ["node", ROOT / "tests/m9/pristine.mjs", rc.GLUE]
-    cells = [*entry["data"], *[(a, m9_count(f)) for a, f in entry["formulas"]]]
+    cells = [*entry["data"], *[(a, oracle_formula(f)) for a, f in entry["formulas"]]]
     kind, out = rc.isolated(argv, json.dumps({"cut": True, "cells": [list(c) for c in cells]}),
                             timeout=CEILING)
     return (kind, json.loads(out)["cells"]) if kind == "ok" else (kind, out)

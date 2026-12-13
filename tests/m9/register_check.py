@@ -411,6 +411,8 @@ def main():
     parser.add_argument("--oracle-only", action="store_true")
     parser.add_argument("--record", action="store_true")
     parser.add_argument("--target", choices=("native", "wasm", "both"), default="both")
+    parser.add_argument("--only", metavar="PREFIX", help="grade only the entries whose id starts with PREFIX "
+                        "(the M9b gate runs its xlookup-computed- entries this way)")
     args = parser.parse_args()
     if shutil.which("wasm-bindgen") is None:
         tools = Path.home() / ".cache/sheet-m5-tools/bin"
@@ -424,6 +426,10 @@ def main():
     for e in entries:
         e.setdefault("cells", {})
         BY_FORMULA[e["formula"]] = e
+    if args.only:
+        entries = [e for e in entries if e["id"].startswith(args.only)]
+        if not entries:
+            raise SystemExit(f"no register entry id starts with {args.only!r}")
     if args.record:
         build_drivers()
         record(entries, measure(entries))
