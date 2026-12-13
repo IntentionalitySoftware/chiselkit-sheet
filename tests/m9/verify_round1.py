@@ -64,6 +64,22 @@ CASES = [
     ("broadcast-1e8", "hang: unbounded operator broadcasting",
      "=SUM(SEQUENCE(100000)*SEQUENCE(1,1000))", [num(5000050000 * 500500), ANY_ERROR],
      "exact sum, or a typed refusal"),
+    # m9.md §6.5 (round 2): a text formula result longer than 32,767 characters is #VALUE!, as in
+    # Excel ("REPT, & and the like"). Only & and REPT are capped; these return the long text.
+    # Excel: CONCAT and TEXTJOIN "If the resulting string exceeds 32767 characters (cell limit),
+    # ... returns the #VALUE! error" (Microsoft support, CONCAT function and TEXTJOIN function).
+    ("text-cap-concat", "limit: text results over 32,767 characters",
+     '=LEN(CONCAT(REPT("x",32767),"x"))', [err("#VALUE!")], "Excel CONCAT help"),
+    ("text-cap-concatenate", "limit: text results over 32,767 characters",
+     '=LEN(CONCATENATE(REPT("x",32767),"x"))', [err("#VALUE!")], "Excel cell limit"),
+    ("text-cap-textjoin", "limit: text results over 32,767 characters",
+     '=LEN(TEXTJOIN(",",TRUE,SEQUENCE(100000)))', [err("#VALUE!")], "Excel TEXTJOIN help"),
+    ("text-cap-substitute", "limit: text results over 32,767 characters",
+     '=LEN(SUBSTITUTE(REPT("x",32767),"x","xx"))', [err("#VALUE!")], "Excel cell limit"),
+    ("text-cap-replace", "limit: text results over 32,767 characters",
+     '=LEN(REPLACE(REPT("x",30000),1,0,REPT("y",30000)))', [err("#VALUE!")], "Excel cell limit"),
+    ("text-cap-arraytotext", "limit: text results over 32,767 characters",
+     '=LEN(ARRAYTOTEXT(SEQUENCE(100000)))', [err("#VALUE!")], "Excel cell limit"),
     ("broadcast-compare-1e9", "hang: unbounded operator broadcasting",
      "=SUM(--(SEQUENCE(100000)>SEQUENCE(1,10000)))", [num(949995000), ANY_ERROR],
      "exact count, or a typed refusal"),
