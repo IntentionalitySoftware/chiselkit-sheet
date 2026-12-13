@@ -19,6 +19,7 @@ use std::cell::Cell;
 use crate::calc_result::CalcResult;
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::{ArrayNode, Node};
+use crate::expressions::token::Error;
 use crate::expressions::types::CellReferenceIndex;
 use crate::functions::Function;
 use crate::model::Model;
@@ -203,6 +204,24 @@ fn scan(node: &Node, cell: CellReferenceIndex, scan_: &mut Scan) -> bool {
     }
 }
 
+/// Whether `node` reads a whole column.
+fn reads_whole_column(node: &Node, cell: CellReferenceIndex) -> bool {
+    let mut found = Scan::default();
+    scan(node, cell, &mut found);
+    !found.columns.is_empty()
+}
+
+/// A node that evaluates to `value`, if it is a single value.
+fn literal(value: CalcResult) -> Option<Node> {
+    Some(match value {
+        CalcResult::Number(value) => Node::NumberKind(value),
+        CalcResult::Boolean(value) => Node::BooleanKind(value),
+        CalcResult::String(value) => Node::StringKind(value.replace('"', "\"\"")),
+        CalcResult::Error { error, .. } => Node::ErrorKind(error),
+        _ => return None,
+    })
+}
+
 impl Model<'_> {
     /// An argument that is an element-wise expression over whole columns,
     /// evaluated over the sheet's used rows and one more; `None` for any
@@ -347,6 +366,53 @@ impl Model<'_> {
                 kind: kind.clone(),
                 right: Box::new(self.cut_node(right, cell, cut)?),
             },
+            // A condition without a whole column is evaluated now: if it is
+            // a single value, only the arm it picks is read, as IF reads it.
+            FunctionKind {
+                kind: kind @ Function::If,
+                args,
+            } if (2..=3).contains(&args.len()) && !reads_whole_column(&args[0], cell) => {
+                match self.evaluate_node_in_context(&args[0], cell) {
+                    CalcResult::Range { left, right } => {
+                        let condition = ArrayKind(self.evaluate_range(left, right));
+                        self.cut_arguments(kind, condition, &args[1..], cell, cut)?
+                    }
+                    CalcResult::Array(array) => {
+                        self.cut_arguments(kind, ArrayKind(array), &args[1..], cell, cut)?
+                    }
+                    error @ CalcResult::Error { .. } => literal(error)?,
+                    value => match self.cast_to_bool(value, cell) {
+                        Ok(true) => self.cut_node(&args[1], cell, cut)?,
+                        Ok(false) => match args.get(2) {
+                            Some(arm) => self.cut_node(arm, cell, cut)?,
+                            None => BooleanKind(false),
+                        },
+                        Err(error) => literal(error)?,
+                    },
+                }
+            }
+            // Likewise a value without a whole column: the fallback is read
+            // only if the value is an array or an error the function handles.
+            FunctionKind {
+                kind: kind @ (Function::Iferror | Function::Ifna),
+                args,
+            } if args.len() == 2 && !reads_whole_column(&args[0], cell) => {
+                match self.evaluate_node_in_context(&args[0], cell) {
+                    CalcResult::Range { left, right } => {
+                        let value = ArrayKind(self.evaluate_range(left, right));
+                        self.cut_arguments(kind, value, &args[1..], cell, cut)?
+                    }
+                    CalcResult::Array(array) => {
+                        self.cut_arguments(kind, ArrayKind(array), &args[1..], cell, cut)?
+                    }
+                    CalcResult::Error { error, .. }
+                        if *kind == Function::Iferror || error == Error::NA =>
+                    {
+                        self.cut_node(&args[1], cell, cut)?
+                    }
+                    value => literal(value)?,
+                }
+            }
             FunctionKind { kind, args } if element_wise(kind) => FunctionKind {
                 kind: kind.clone(),
                 args: args
@@ -354,16 +420,37 @@ impl Model<'_> {
                     .map(|arg| self.cut_node(arg, cell, cut))
                     .collect::<Option<_>>()?,
             },
-            FunctionKind { .. } | ImplicitIntersection { .. } => {
-                match self.evaluate_node_in_context(node, cell) {
-                    CalcResult::Number(value) => NumberKind(value),
-                    CalcResult::Boolean(value) => BooleanKind(value),
-                    CalcResult::String(value) => StringKind(value.replace('"', "\"\"")),
-                    CalcResult::Error { error, .. } => ErrorKind(error),
-                    _ => return None,
+            FunctionKind { .. } => literal(self.evaluate_node_in_context(node, cell))?,
+            // An implicit intersection of a reference reads one cell, already
+            // evaluated: an empty one stays as it is.
+            ImplicitIntersection { .. } => {
+                let value = self.evaluate_node_in_context(node, cell);
+                match value {
+                    CalcResult::EmptyCell => node.clone(),
+                    value => literal(value)?,
                 }
             }
             other => other.clone(),
+        })
+    }
+
+    /// A function node whose first argument is `first`, already evaluated,
+    /// and whose other arguments are `rest`, cut.
+    fn cut_arguments(
+        &mut self,
+        kind: &Function,
+        first: Node,
+        rest: &[Node],
+        cell: CellReferenceIndex,
+        cut: usize,
+    ) -> Option<Node> {
+        let mut args = vec![first];
+        for arg in rest {
+            args.push(self.cut_node(arg, cell, cut)?);
+        }
+        Some(Node::FunctionKind {
+            kind: kind.clone(),
+            args,
         })
     }
 }
