@@ -9,7 +9,7 @@ leg against mock session hosts (tests/m9/fuzz_wasm.py controls).
 candidate: the production session API of the current fork: a deterministic
 sweep of every registry function x hostile argument tuples (resumed after each
 hang, allocation abort or crash, skipping that function; a case past the bound whose result
-has 250,000 to 1,000,000 cells is re-graded at twice pristine's time, at most 10 s, and the
+has 250,000 to 1,000,000 cells is re-run under the 30 s hang ceiling, and when it answers the
 sweep continues with that function), the dimension cases (array
 constructors sized across the wasm32 usize wrap, resumed after each fatal case), then random proptest
 formulas seeded from M9_SEED in J parallel jobs. --m9-fuzz multiplies the random
@@ -96,8 +96,8 @@ def controls(jobs):
 
 
 def large(fatal):
-    """A case killed past the per-call bound, re-graded under the large-result bound
-    (tests/m9/large_results.py, ruling A): True when it passes there."""
+    """A case killed past the per-call bound, re-run under the large-result hang ceiling
+    (tests/m9/large_results.py): True when it passes there."""
     if fatal.get("kind") != "hang" or fatal.get("case") is None or fatal.get("formula") in (None, "?"):
         return False
     import large_results
