@@ -138,15 +138,6 @@ function refusalCode(error: unknown): string | undefined {
   }
 }
 
-/**
- * The largest result a write may commit, in UTF-8 bytes of its JSON-RPC
- * response; a larger one is refused with ResultTooLarge (409) before anything
- * commits. Its receipt is stored in parts of at most PART_BYTES. Building a
- * response takes about 6.5 times its size in WASM memory, so 10 MiB keeps a
- * write well within a 128 MB isolate.
- */
-const MAX_RESULT = 10 * 1024 * 1024;
-
 /** The UTF-8 length of `text`, without encoding it. */
 function utf8Length(text: string): number {
   let bytes = text.length;
@@ -467,20 +458,16 @@ export class FacadeObject extends DurableObject<Env> {
         },
         applied: (rid: number, result: string) => { receipt = { rid, result }; },
       });
-      const size = utf8Length(reply);
-      if (size > MAX_RESULT && (receipt !== undefined || facade.journalSince(this.persisted).length > 0)) {
-        // Nothing of this write is committed: the next request replays the journal.
-        this.facade = undefined;
-        facade.free();
-        return new Response(JSON.stringify({
-          code: "ResultTooLarge",
-          message: `the write's result is ${size} bytes, over the ${MAX_RESULT}-byte bound; nothing was committed`,
-        }), { status: 409, headers: { "content-type": "application/json" } });
-      }
       await this.commit(facade, false, key, receipt);
     } catch (error) {
+      // Nothing of this request is committed: the next one replays the journal.
       this.facade = undefined;
       facade.free();
+      // A write whose result is over engine_facade::MAX_RESULT, refused
+      // before its result was built; a keyed retry is refused the same way.
+      if (refusalCode(error) === "ResultTooLarge") {
+        return new Response(error as string, { status: 409, headers: { "content-type": "application/json" } });
+      }
       throw error;
     }
     if (reply === "") return new Response(null, { status: 202 });
