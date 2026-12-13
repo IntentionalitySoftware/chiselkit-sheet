@@ -115,7 +115,10 @@ impl<'a> Model<'a> {
                 )
             }
         };
-        CalcResult::String(re.replace_all(&text, replacement.as_str()).into_owned())
+        crate::cast::capped_text(
+            re.replace_all(&text, replacement.as_str()).into_owned(),
+            cell,
+        )
     }
 
     /// REGEXTEST(text, regular_expression)
