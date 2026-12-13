@@ -1,14 +1,24 @@
 """M9 fuzz gate (P0, crash and hang class) over the 497-name pristine registry.
 
-    python3 tests/m9/fuzz.py [controls|candidate|all] [--m9-fuzz] [--cases N] [--jobs J] [--bound-ms MS] [--no-build]
+    python3 tests/m9/fuzz.py [controls|candidate|wasm|all] [--m9-fuzz] [--cases N] [--jobs J] [--bound-ms MS]
+                             [--wasm-per-fn K] [--wasm-random N] [--no-build]
 
 Builds crates/diff-harness/m9/fuzz in release (CARGO_TARGET_DIR=$ROOT/target).
-controls: the checker against mock engines (oracle side, must pass).
+controls: the checker against mock engines (oracle side, must pass), then the WASM
+leg against mock session hosts (tests/m9/fuzz_wasm.py controls).
 candidate: the production session API of the current fork: a deterministic
 sweep of every registry function x hostile argument tuples (resumed after each
-hang, allocation abort or crash, skipping that function), then random proptest
+hang, allocation abort or crash, skipping that function), the dimension cases (array
+constructors sized across the wasm32 usize wrap, resumed after each fatal case), then random proptest
 formulas seeded from M9_SEED in J parallel jobs. --m9-fuzz multiplies the random
 budget by 20, or runs M9_FUZZ_SECONDS of wall clock when that is set.
+wasm: the WASM leg (tests/m9/fuzz_wasm.py): a sample of the generator's sweep seeded
+from M9_SEED (K of the 168 cases per function, --wasm-per-fn K or M9_FUZZ_WASM_PER_FN,
+default 84; 0 or --m9-fuzz runs all of it), its dimension cases and N seeded random
+formulas (--wasm-random N or M9_FUZZ_WASM_RANDOM, default 3000; x20 with --m9-fuzz) on
+target/m5/wasm/tier3_xlsx.wasm (Node) and m8-native, with the native checks plus
+WASM == native for every case (or each target == its own pristine where pristine
+splits). Requires python3 -B tests/m9/build.py.
 Env: M9_SEED (default 9009), M9_FUZZ_CASES (random cases, default 150000),
 M9_FUZZ_BOUND_MS (per-case bound, default 2000), M9_FUZZ_AS_GIB (default 4)."""
 
@@ -20,6 +30,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fuzz_wasm  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "crates/diff-harness/m9/fuzz"
@@ -68,7 +81,7 @@ def build():
     print(f"M9 fuzz build: {time.time() - t:.1f}s")
 
 
-def controls():
+def controls(jobs):
     t = time.time()
     code, stdout, stderr = run(["controls"], timeout=600)
     sys.stdout.write(stdout)
@@ -76,8 +89,8 @@ def controls():
         sys.stdout.write(stderr[-4000:])
         print(f"M9 fuzz controls FAILED (exit {code})")
         return False
-    print(f"M9 fuzz controls OK ({time.time() - t:.1f}s)")
-    return True
+    print(f"M9 fuzz controls OK ({time.time() - t:.1f}s)", flush=True)
+    return fuzz_wasm.controls(jobs)
 
 
 def sweep(registry, work):
@@ -124,6 +137,37 @@ def sweep(registry, work):
     if not ok:
         print(f"M9 fuzz sweep: names not exercised: {sorted(set(registry) - exercised)[:20]}")
     return by_fn, ok
+
+
+def dims(work):
+    """The dimension cases (array constructors across the wasm32 usize wrap and the sheet
+    and array-size limits), resumed after each fatal case."""
+    failures, start, runs, cases = [], 0, 0, 0
+    t = time.time()
+    while True:
+        runs += 1
+        progress = work / f"dims-{runs}.json"
+        code, stdout, stderr = run(["candidate", "--phase", "dims", "--start", str(start)], timeout=1800,
+                                   progress=progress)
+        failures += tagged(stdout, "M9-FAIL")
+        summary = tagged(stdout, "M9-DIMS")
+        if summary:
+            cases += summary[0]["cases"]
+            if code not in (0, 1):
+                failures.append({"fn": "?", "formula": "?", "kind": f"exit {code}", "detail": stderr[-400:]})
+            break
+        fatal = tagged(stdout, "M9-FATAL")
+        fatal = fatal[0] if fatal else unreported(code, stderr, progress)
+        failures.append(fatal)
+        if fatal.get("case") is None:
+            print(f"M9 fuzz dims: unattributed death {fatal}")
+            break
+        cases += fatal["case"] - start + 1
+        start = fatal["case"] + 1
+    for f in failures:
+        print(f"  FAIL dims {f['fn']}: {f['formula']} -> {f['kind']} {f['detail']}")
+    print(f"M9 fuzz dims: {cases} cases, {runs} process(es), {len(failures)} failure(s), {time.time() - t:.1f}s")
+    return failures
 
 
 def random(seed, cases, seconds, jobs, work):
@@ -175,10 +219,11 @@ def candidate(long, cases, jobs):
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         by_fn, covered = sweep(registry, work)
+        dim = dims(work)
         rand = random(seed, cases, seconds, jobs, work)
-    count = len(by_fn) + len(rand) + (0 if covered else 1)
+    count = len(by_fn) + len(dim) + len(rand) + (0 if covered else 1)
     print(f"M9 fuzz candidate: {count} failures ({len(by_fn)} failing functions in the sweep, "
-          f"{len(rand)} in the random phase, seed {seed})")
+          f"{len(dim)} dimension cases, {len(rand)} in the random phase, seed {seed})")
     if by_fn:
         print("M9 fuzz failing functions: " + " ".join(sorted(by_fn)))
     return count == 0
@@ -186,7 +231,7 @@ def candidate(long, cases, jobs):
 
 def main():
     args = sys.argv[1:]
-    mode = next((a for a in args if a in ("controls", "candidate", "all")), "all")
+    mode = next((a for a in args if a in ("controls", "candidate", "wasm", "all")), "all")
     long = "--m9-fuzz" in args
     def opt(name, default):
         return int(args[args.index(name) + 1]) if name in args else default
@@ -197,9 +242,14 @@ def main():
         build()
     ok = True
     if mode in ("controls", "all"):
-        ok = controls() and ok
+        ok = controls(jobs) and ok
     if mode in ("candidate", "all"):
         ok = candidate(long, cases, jobs) and ok
+    if mode in ("wasm", "all"):
+        seed = int(os.environ.get("M9_SEED", "9009"))
+        wasm_random = opt("--wasm-random", int(os.environ.get("M9_FUZZ_WASM_RANDOM", "3000")))
+        per_fn = opt("--wasm-per-fn", 0 if long else int(os.environ.get("M9_FUZZ_WASM_PER_FN", "84")))
+        ok = fuzz_wasm.candidate(seed, per_fn, wasm_random * (20 if long else 1), jobs) and ok
     sys.exit(0 if ok else 1)
 
 
