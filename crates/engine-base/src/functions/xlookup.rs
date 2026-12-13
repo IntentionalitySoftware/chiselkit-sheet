@@ -157,7 +157,7 @@ impl<'a> Model<'a> {
     ) -> Result<CalcResult, CalcResult> {
         let not_a_vector = || {
             Ok(CalcResult::new_error(
-                Error::VALUE,
+                Error::ERROR,
                 cell,
                 "Second argument must be a vector".to_string(),
             ))
