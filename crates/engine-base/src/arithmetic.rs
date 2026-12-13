@@ -31,6 +31,85 @@ pub(crate) fn bcast_idx(len: usize, i: usize) -> Option<usize> {
     }
 }
 
+/// The array constructors' size limit (`check_array_size`).
+const MAX_SIZE: u64 = 1_000_000;
+
+/// M9: an operator or a function that broadcasts arrays to a result of
+/// `size` elements, larger than the largest of them (`largest`), is refused
+/// past the same size limit as the array constructors, before anything is
+/// allocated. A result no larger than an operand costs no more than it did.
+pub(crate) fn broadcast_refusal(
+    size: u64,
+    largest: u64,
+    cell: CellReferenceIndex,
+) -> Option<CalcResult> {
+    if size <= MAX_SIZE || size <= largest {
+        return None;
+    }
+    Some(refusal(cell))
+}
+
+fn refusal(cell: CellReferenceIndex) -> CalcResult {
+    CalcResult::new_error(
+        Error::ERROR,
+        cell,
+        format!("rows * columns exceeds matrix size limit of {MAX_SIZE}"),
+    )
+}
+
+/// [`broadcast_refusal`] for two arrays of `n1`×`m1` and `n2`×`m2`.
+#[inline(never)]
+pub(crate) fn broadcast_limit(
+    n1: usize,
+    m1: usize,
+    n2: usize,
+    m2: usize,
+    cell: CellReferenceIndex,
+) -> Option<CalcResult> {
+    let size = n1.max(n2) as u64 * m1.max(m2) as u64;
+    let largest = (n1 as u64 * m1 as u64).max(n2 as u64 * m2 as u64);
+    broadcast_refusal(size, largest, cell)
+}
+
+/// The rows of a broadcast of two arrays, `n1.max(n2)`, or none if
+/// [`broadcast_limit`] refuses it. `&` and the comparisons, which evaluate
+/// their operands themselves, take this shape with [`broadcast_array`] and
+/// [`broadcast_vec`] so that their frames stay pristine's.
+#[inline(never)]
+pub(crate) fn broadcast_rows(n1: usize, m1: usize, n2: usize, m2: usize) -> usize {
+    let size = n1.max(n2) as u64 * m1.max(m2) as u64;
+    let largest = (n1 as u64 * m1 as u64).max(n2 as u64 * m2 as u64);
+    if size > MAX_SIZE && size > largest {
+        return 0;
+    }
+    n1.max(n2)
+}
+
+/// The result of `&` over two arrays whose rows came from [`broadcast_rows`]:
+/// no rows but some columns is its refusal.
+#[inline(never)]
+pub(crate) fn broadcast_array(array: Vec<Vec<ArrayNode>>, cols: usize, sheet: u32) -> CalcResult {
+    if array.is_empty() && cols > 0 {
+        return refusal(CellReferenceIndex {
+            sheet,
+            row: 1,
+            column: 1,
+        });
+    }
+    CalcResult::Array(array)
+}
+
+/// The array a comparison of two arrays whose rows came from
+/// [`broadcast_rows`] is built in: no rows but some columns is its refusal,
+/// a single `#ERROR!`.
+#[inline(never)]
+pub(crate) fn broadcast_vec(rows: usize, cols: usize) -> Vec<Vec<ArrayNode>> {
+    if rows == 0 && cols > 0 {
+        return vec![vec![ArrayNode::Error(Error::ERROR)]];
+    }
+    Vec::with_capacity(rows)
+}
+
 /// What an array has beyond its end, when it is combined with a larger one:
 /// `#N/A`, as in Excel. It is an error like any other, so if the element on
 /// the other side is an error too, the one on the left comes first.
@@ -222,6 +301,9 @@ impl<'a> Model<'a> {
                 let m1 = a1.first().map(|r| r.len()).unwrap_or(0);
                 let n2 = a2.len();
                 let m2 = a2.first().map(|r| r.len()).unwrap_or(0);
+                if let Some(error) = broadcast_limit(n1, m1, n2, m2, cell) {
+                    return error;
+                }
                 let n = n1.max(n2);
                 let m = m1.max(m2);
 
@@ -327,7 +409,7 @@ impl<'a> Model<'a> {
                 let m1 = a1.first().map(|r| r.len()).unwrap_or(0);
                 let n2 = a2.len();
                 let m2 = a2.first().map(|r| r.len()).unwrap_or(0);
-                let rows = n1.max(n2);
+                let rows = broadcast_rows(n1, m1, n2, m2);
                 let cols = m1.max(m2);
                 let mut array = Vec::with_capacity(rows);
                 for ri in 0..rows {
@@ -345,7 +427,7 @@ impl<'a> Model<'a> {
                     }
                     array.push(data_row);
                 }
-                CalcResult::Array(array)
+                broadcast_array(array, cols, cell.sheet)
             }
         }
     }
@@ -441,9 +523,9 @@ impl<'a> Model<'a> {
                 let m1 = la.first().map(|r| r.len()).unwrap_or(0);
                 let n2 = ra.len();
                 let m2 = ra.first().map(|r| r.len()).unwrap_or(0);
-                let rows = n1.max(n2);
+                let rows = broadcast_rows(n1, m1, n2, m2);
                 let cols = m1.max(m2);
-                let mut array = Vec::with_capacity(rows);
+                let mut array = broadcast_vec(rows, cols);
                 for ri in 0..rows {
                     let lrow = bcast_idx(n1, ri).and_then(|i| la.get(i));
                     let rrow = bcast_idx(n2, ri).and_then(|i| ra.get(i));
