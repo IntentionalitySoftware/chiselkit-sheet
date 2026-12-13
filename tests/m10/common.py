@@ -29,8 +29,8 @@ import schema  # noqa: E402
 WORKER = ROOT / "sheets/worker"
 DIST = WORKER / "dist"
 UNIQUE = "m10-sheets"
-METHODS = ["create", "open", "inspect", "resolve", "read", "apply", "export", "lastEdited"]
-WRITES = {"create", "open", "apply"}
+METHODS = ["create", "open", "inspect", "resolve", "read", "apply", "export", "lastEdited", "destroy"]
+WRITES = {"create", "open", "apply", "destroy"}
 LIMITS = {"maxRequestBytes": 1048576, "maxEdits": 500, "maxReadCells": 10000, "maxCellText": 32767,
           "maxDeltaBytes": 4194304, "maxResultBytes": 10485760, "maxFormulaNesting": 64,
           "contextMaxAgeMs": 30000, "contextMaxFutureMs": 5000, "maxRequestId": 9007199254740991,
@@ -41,7 +41,8 @@ SIZE_CODES = {"RequestTooLarge": "maxRequestBytes", "BatchLimitExceeded": "maxEd
 RETRYABLE = {"EngineUnavailable", "EngineMismatch", "MigrationFailed"}
 REQUIRED_CODES = {
     "InvalidContext": set(METHODS), "TenantMismatch": set(METHODS), "RoleForbidden": WRITES,
-    "WorkbookNotFound": set(METHODS) - {"create", "open"}, "WorkbookExists": {"create", "open"},
+    "WorkbookNotFound": set(METHODS) - {"create", "open", "destroy"}, "WorkbookExists": {"create", "open"},
+    "Deleted": set(METHODS) - {"destroy"},
     "InvalidRequest": set(METHODS), "RequestTooLarge": set(METHODS) - {"open"}, "RequestMismatch": {"apply"},
     "InvalidXlsx": {"open"}, "InvalidCsv": {"open"}, "ExportFailed": {"export"},
     "MissingSheet": {"resolve", "read", "apply", "lastEdited"},
@@ -52,7 +53,8 @@ REQUIRED_CODES = {
     "NotSingleCell": {"apply"}, "InvalidEdit": {"apply"}, "BatchLimitExceeded": {"apply"},
     "ReadLimitExceeded": {"read", "lastEdited"}, "CellTooLong": {"open", "apply"}, "DeltaTooLarge": {"apply"},
     "FormulaNestingExceeded": {"open", "apply"}, "ResultTooLarge": {"apply", "read", "lastEdited", "export"},
-    "EngineMismatch": set(METHODS), "MigrationFailed": set(METHODS), "EngineUnavailable": set(METHODS),
+    "EngineMismatch": set(METHODS) - {"destroy"}, "MigrationFailed": set(METHODS) - {"destroy"},
+    "EngineUnavailable": set(METHODS),
 }
 HOST = {"load": {"clock_ms": "1704067200000", "seed": "73"},
         "edit": {"clock_ms": "1740787200000", "seed": "227"}}

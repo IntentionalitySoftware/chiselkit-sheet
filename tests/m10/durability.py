@@ -183,6 +183,15 @@ def main():
         finally:
             book.stop()
         failures.check("EngineMismatch wrote nothing", tables(database(state)) == before)
+        # Destroy never needs the engine: an EngineMismatch workbook can still be erased.
+        erased = variant("mismatch-destroy", lambda h: h.execute("UPDATE identity SET value_digest = ?", ("0" * 64,)))
+        bridge = book.start(state=erased)
+        try:
+            gone = bridge.call("destroy", ctx(workbook), {})
+            failures.check("destroy of an EngineMismatch workbook", gone.ok, gone.describe())
+            failures.expect("then it is Deleted", bridge.call("read", ctx(workbook), {"ref": "A1"}).code, "Deleted")
+        finally:
+            book.stop()
         bridge = book.start(host={**HOST, "migrate": ["engine"]}, state=state)
         try:
             failures.expect("migrated values", picture(bridge, workbook), live)

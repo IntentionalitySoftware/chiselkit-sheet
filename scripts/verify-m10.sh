@@ -46,7 +46,7 @@ if (( build == 0 )); then
     fi
 fi
 export M10_BUILT=1
-steps=(deploy contract envelope sessions tenancy exactly_once durability recycling)
+steps=(deploy contract envelope sessions tenancy exactly_once durability recycling destroy)
 codes=("build=$build")
 failed=$build
 for step in "${steps[@]}"; do

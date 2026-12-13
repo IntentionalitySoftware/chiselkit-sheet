@@ -18,7 +18,7 @@ def inputs(n):
     """One valid input per method; apply uses request id n."""
     return {"create": {}, "open": {"format": "csv", "bytes": b(b"1,2\n")}, "inspect": {}, "resolve": {"ref": "A1"},
             "read": {"ref": "A1:B2"}, "apply": {"requestId": n, "edits": [{"ref": "A1", "input": str(n)}]},
-            "export": {}, "lastEdited": {"ref": "A1:B2"}}
+            "export": {}, "lastEdited": {"ref": "A1:B2"}, "destroy": {}}
 
 
 def head(bridge, workbook):
@@ -74,7 +74,7 @@ def main():
             # Unknown, well-formed ids.
             unknown = new_workbook()
             for method in METHODS:
-                if method in ("create", "open"):
+                if method in ("create", "open", "destroy"):
                     continue
                 result = bridge.call(method, ctx(unknown, organization=ORG, canvas=CANVAS), inputs(9)[method])
                 failures.expect(f"unknown workbook: {method}", result.code, "WorkbookNotFound")
@@ -121,9 +121,11 @@ def main():
 
             # Roles: viewers read but never write, even a committed key; every other role writes.
             fresh = new_workbook()
-            for method in ("create", "open"):
+            for method in ("create", "open", "destroy"):
                 result = bridge.call(method, ctx(fresh, organization=ORG, canvas=CANVAS, role="viewer"), inputs(14)[method])
                 failures.expect(f"viewer {method}", result.code, "RoleForbidden")
+            failures.expect("viewer destroy of the pinned workbook", bridge.call(
+                "destroy", mine(role="viewer"), {}).code, "RoleForbidden")
             failures.expect("viewer create left nothing", bridge.call(
                 "inspect", ctx(fresh, organization=ORG, canvas=CANVAS), {}).code, "WorkbookNotFound")
             for request in (1, 15):

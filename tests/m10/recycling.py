@@ -66,9 +66,21 @@ def main():
             fresh = new_workbook()
             bridge.control("armTrap", 0)
             first = bridge.call("create", ctx(fresh), {})
+            bridge.control("armTrap", -1)
             failures.check("a trapped create is EngineUnavailable or done",
                            first.code == "EngineUnavailable" or first.ok, first.describe())
             failures.check("its retry creates", bridge.call("create", ctx(fresh), {}).ok)
+
+            # A trap during destroy: never a half-erased workbook that answers.
+            doomed = new_workbook()
+            failures.check("create a workbook to destroy", bridge.call("create", ctx(doomed), {}).ok)
+            bridge.control("armTrap", 0)
+            first = bridge.call("destroy", ctx(doomed), {})
+            bridge.control("armTrap", -1)
+            failures.check("a trapped destroy is EngineUnavailable or done",
+                           first.code == "EngineUnavailable" or first.ok, first.describe())
+            failures.check("its retry destroys", bridge.call("destroy", ctx(doomed), {}).ok)
+            failures.expect("then it is Deleted", bridge.call("read", ctx(doomed), {"ref": "A1"}).code, "Deleted")
 
             # Overloaded, lost and reset Durable Object stubs.
             for n, method, payload in ((0, "read", {"ref": "A1"}), (1, "apply", {"requestId": 20, "edits": edits("A", 20)}),

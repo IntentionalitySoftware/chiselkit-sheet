@@ -186,7 +186,9 @@ def main():
             (Path(tmp) / "tsconfig.json").write_text(json.dumps({
                 "extends": (WORKER / "tsconfig.json").as_posix(),
                 "compilerOptions": {"noEmit": True, "allowImportingTsExtensions": True, "strict": True,
-                                    "rootDir": "/", "skipLibCheck": True},
+                                    "rootDir": "/", "skipLibCheck": True,
+                                    "typeRoots": [(WORKER / "node_modules/@types").as_posix(),
+                                                  (WORKER / "node_modules").as_posix()]},
                 "files": [check.as_posix()],
                 "include": [(WORKER / "src").as_posix() + "/**/*"],
             }))

@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from common import HOST, ROOT, Failures, build, ctx, b, new_workbook, session, short, unbytes
+from common import HOST, ROOT, Failures, build, ctx, b, f64, new_workbook, session, short, unbytes
 from reference import Reference
 
 LOAD, EDIT = HOST["load"], HOST["edit"]
@@ -80,7 +80,7 @@ def main():
             same(failures, "read default limit and formulas", bridge.call("read", ctx(book), {"ref": "A1:B2"}),
                  ref.ok({"op": "read", "handle": handle, "ref": "A1:B2", "limit": 10000, "formulas": False}), tx=head)
             refusal(failures, "read over its limit", bridge.call("read", ctx(book), {"ref": "A1:A3", "limit": 2}),
-                    ref.send({"op": "read", "handle": handle, "ref": "A1:A3", "limit": 2}), "ReadLimitExceeded")
+                    ref.send({"op": "read", "handle": handle, "ref": "A1:A3", "limit": 2, "formulas": False}), "ReadLimitExceeded")
             same(failures, "inspect", bridge.call("inspect", ctx(book), {}), ref.ok({"op": "inspect", "handle": handle}),
                  tx=head)
             for ref_text in ("Sheet1!B2", "A:A", "$A$1:$C$3", "'Sheet1'!3:4"):
@@ -124,11 +124,13 @@ def main():
             if failures.check("export answers XLSX bytes", data and data[:4] == b"PK\x03\x04", exported.describe()):
                 failures.expect("export head tx", exported.value.get("tx"), "5")
                 reopened = ref.ok({"op": "open", **LOAD}, data)["handle"]
-                failures.expect("export reopened by M8",
-                                ref.ok({"op": "read", "handle": reopened, "ref": "A1:H5", "limit": 10000,
-                                        "formulas": True}),
-                                ref.ok({"op": "read", "handle": handle, "ref": "A1:H5", "limit": 10000,
-                                        "formulas": True}))
+                again = ref.ok({"op": "read", "handle": reopened, "ref": "A1:H5", "limit": 10000, "formulas": True})
+                live = ref.ok({"op": "read", "handle": handle, "ref": "A1:H5", "limit": 10000, "formulas": True})
+                failures.expect("export reopened by M8: formulas", again["formulas"], live["formulas"])
+                # Reopening evaluates a new load, so only the volatile cells (B2 RAND, C1 NOW) may differ.
+                for cells in (again["values"], live["values"]):
+                    cells[1][1] = cells[0][2] = "volatile"
+                failures.expect("export reopened by M8: values", again["values"], live["values"])
             failures.expect("reads never move the head",
                             (bridge.call("read", ctx(book), {"ref": "A1"}).value or {}).get("tx"), "5")
 
@@ -188,6 +190,11 @@ def main():
             ref.ok({"op": "apply", "handle": twin, "edits": edits, **EDIT})
             same(failures, "open csv read", bridge.call("read", ctx(csv_book), {"ref": "A1:E7", "formulas": True}),
                  ref.ok({"op": "read", "handle": twin, "ref": "A1:E7", "limit": 10000, "formulas": True}), tx="0")
+            live = bridge.call("read", ctx(csv_book), {"ref": "D2:D4", "formulas": True})
+            failures.expect("csv formulas load live, as Excel opens them (Bryce 2026-12-13)",
+                            live.value and {"formulas": live.value.get("formulas"), "values": live.value.get("values")},
+                            {"formulas": [["=B2*C2"], ["=B3*C3"], ["=SUM(D2:D3)"]],
+                             "values": [[["number", f64(7.5)]], [["number", f64(0)]], [["number", f64(7.5)]]]})
             inspected = bridge.call("inspect", ctx(csv_book), {})
             same(failures, "open csv inspect", inspected, {"sheets": [[1, "Sheet1"]], "names": []}, tx="0")
             edited = bridge.call("lastEdited", ctx(csv_book), {"ref": "A1:D6"})

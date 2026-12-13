@@ -17,7 +17,7 @@ def valid_inputs(n):
     return {"create": {}, "open": {"format": "csv", "bytes": b(b"1,2\n3,=A1+B1\n")}, "inspect": {},
             "resolve": {"ref": "B2"}, "read": {"ref": "A1:B2", "limit": 4, "formulas": True},
             "apply": {"requestId": n, "edits": [{"ref": "A1", "input": str(n)}]}, "export": {},
-            "lastEdited": {"ref": "A1:B2", "limit": 4}}
+            "lastEdited": {"ref": "A1:B2", "limit": 4}, "destroy": {}}
 
 
 BAD_INPUTS = {
@@ -35,6 +35,7 @@ BAD_INPUTS = {
               {"requestId": 1, "edits": ["A1=1"]}, {"requestId": -1, "edits": []}, {"requestId": 1, "edits": [], "tx": "1"}],
     "export": [{"format": "csv"}],
     "lastEdited": [{}, {"ref": 3}, {"ref": "A1", "limit": -1}, {"ref": "A1", "formulas": True}],
+    "destroy": [{"force": True}, {"workbook": "wb_00000000000000000000000000000000"}],
 }
 SHAPE_ONLY = [None, 7, "text", [], [1, 2], True]
 
@@ -55,20 +56,22 @@ def main():
             agreement = []
             for i, method in enumerate(METHODS):
                 payload = valid_inputs(100 + i)[method]
-                fresh = ctx(new_workbook()) if method == "open" else pinned
+                fresh = ctx(new_workbook()) if method in ("open", "destroy") else pinned
                 result = bridge.call(method, fresh, payload)
                 failures.check(f"valid {method} succeeds", result.ok, result.describe())
                 agreement.append((method, payload, result))
                 for bad in BAD_INPUTS[method] + SHAPE_ONLY:
-                    target = ctx(new_workbook()) if method in ("create", "open") else pinned
+                    target = ctx(new_workbook()) if method in ("create", "open", "destroy") else pinned
                     result = bridge.call(method, target, bad)
                     failures.expect(f"{method} input {str(bad)[:80]}", result.code, "InvalidRequest")
                     agreement.append((method, bad, result))
                 for label, args in (("no arguments", []), ("no input", [pinned]), ("undefined input", [pinned, UNDEF]),
                                     ("undefined context", [UNDEF, payload]), ("null context", [None, payload]),
                                     ("context as text", ["wb", payload])):
+                    if method == "destroy":
+                        args = [ctx(new_workbook()) if a is pinned else a for a in args]
                     result = bridge.raw(method, args)
-                    want = "InvalidContext" if label.endswith("context") or label == "no arguments" else "InvalidRequest"
+                    want = "InvalidContext" if "context" in label or label == "no arguments" else "InvalidRequest"
                     failures.expect(f"{method} with {label}", result.code, want)
             # The contract's input schemas agree with the Worker's InvalidRequest verdicts.
             for method, payload, result in agreement:
