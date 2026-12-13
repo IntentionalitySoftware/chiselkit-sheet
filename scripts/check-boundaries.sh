@@ -76,7 +76,13 @@ classify() {
 }
 
 # Controls: a merge with the same parents and subject but another sha is unclassified, and the
-# per-path test refuses a merge whose tree adds a path neither parent has.
+# per-path test refuses a merge whose tree adds a path neither parent has. The control commits
+# are written as raw objects with a fixed gate identity, so they need no git identity on the
+# runner and are never referenced.
+control_commit() {
+    printf 'tree %s\nparent %s\nparent %s\nauthor gate <gate@invalid> 0 +0000\ncommitter gate <gate@invalid> 0 +0000\n\n%s\n' \
+        "$1" "$2" "$3" "$4" | git hash-object -t commit -w --stdin
+}
 if git cat-file -e "$split_merge^{commit}" 2>/dev/null; then
     read -r p1 p2 <<< "$(git show -s --format=%P "$split_merge")"
     tree=$(git show -s --format=%T "$split_merge")
@@ -84,7 +90,7 @@ if git cat-file -e "$split_merge^{commit}" 2>/dev/null; then
 else
     p1=$(git rev-parse HEAD); p2=$p1; tree=$(git rev-parse "HEAD^{tree}"); subject="Merge branch 'x' into m9b"
 fi
-other=$(git commit-tree "$tree" -p "$p1" -p "$p2" -m "$subject" 2>/dev/null)
+other=$(control_commit "$tree" "$p1" "$p2" "$subject")
 if [[ $other == "$split_merge" ]] || (classify "$other") 2>/dev/null; then
     echo "Boundaries control failed: an unclassified merge ($other) passes" >&2
     exit 1
@@ -94,7 +100,7 @@ if [[ $p1 != "$p2" ]]; then
     GIT_INDEX_FILE="$tmp/index" git read-tree "$tree"
     blob=$(echo control | git hash-object -w --stdin)
     GIT_INDEX_FILE="$tmp/index" git update-index --add --cacheinfo "100644,$blob,crates/engine-base/src/control.rs"
-    extra=$(git commit-tree "$(GIT_INDEX_FILE="$tmp/index" git write-tree)" -p "$p1" -p "$p2" -m "$subject")
+    extra=$(control_commit "$(GIT_INDEX_FILE="$tmp/index" git write-tree)" "$p1" "$p2" "$subject")
     if check_merge_paths "$extra" 2>/dev/null; then
         echo "Boundaries control failed: a merge adding a path neither parent has ($extra) passes" >&2
         exit 1
