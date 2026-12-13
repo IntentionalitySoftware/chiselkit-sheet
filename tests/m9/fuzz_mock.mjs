@@ -5,6 +5,7 @@
 //   trap      a real WebAssembly trap (unreachable) inside a call, uncaught
 //   alloc     a 6 GiB buffer, which the 4 GiB address-space limit must refuse
 //   hang      never answers
+//   slow      answers after VALUE milliseconds
 //   mismatch  A1 is the next float after 1
 //   nan       A1 is a NaN
 //   value     A1 is VALUE (a JSON cell value)
@@ -44,6 +45,8 @@ function handle(request) {
         huge[huge.length - 1] = 1;
       }
       if (formula === trigger && fault === "hang") for (;;);
+      if (formula === trigger && fault === "slow")
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(value));
       return {ok: {diff: {tx_id: "2"}, delta: {}}};
     }
     case "read":

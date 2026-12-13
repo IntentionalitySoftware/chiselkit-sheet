@@ -8,7 +8,9 @@ controls: the checker against mock engines (oracle side, must pass), then the WA
 leg against mock session hosts (tests/m9/fuzz_wasm.py controls).
 candidate: the production session API of the current fork: a deterministic
 sweep of every registry function x hostile argument tuples (resumed after each
-hang, allocation abort or crash, skipping that function), the dimension cases (array
+hang, allocation abort or crash, skipping that function; a case past the bound whose result
+has 250,000 to 1,000,000 cells is re-graded at twice pristine's time, at most 10 s, and the
+sweep continues with that function), the dimension cases (array
 constructors sized across the wasm32 usize wrap, resumed after each fatal case), then random proptest
 formulas seeded from M9_SEED in J parallel jobs. --m9-fuzz multiplies the random
 budget by 20, or runs M9_FUZZ_SECONDS of wall clock when that is set.
@@ -93,6 +95,19 @@ def controls(jobs):
     return fuzz_wasm.controls(jobs)
 
 
+def large(fatal):
+    """A case killed past the per-call bound, re-graded under the large-result bound
+    (tests/m9/large_results.py, ruling A): True when it passes there."""
+    if fatal.get("kind") != "hang" or fatal.get("case") is None or fatal.get("formula") in (None, "?"):
+        return False
+    import large_results
+    outcome = large_results.regrade(fatal["formula"], fuzz_wasm.session_shape(), "native")
+    if outcome[0] == "fail":
+        fatal["detail"] = f"{fatal.get('detail', '')}; {outcome[2]}"
+        return False
+    return True
+
+
 def sweep(registry, work):
     failures, exercised, start, skip, runs, cases = [], set(), 0, [], 0, 0
     t = time.time()
@@ -113,7 +128,9 @@ def sweep(registry, work):
             break
         fatal = tagged(stdout, "M9-FATAL")
         fatal = fatal[0] if fatal else unreported(code, stderr, progress)
-        failures.append(fatal)
+        cleared = large(fatal)
+        if not cleared:
+            failures.append(fatal)
         if fatal.get("case") is None:
             print(f"M9 fuzz sweep: unattributed death {fatal}")
             break
@@ -123,7 +140,7 @@ def sweep(registry, work):
             exercised |= {name for name in ran if name not in skip}
         exercised.add(fatal["fn"])
         cases += fatal["case"] - start + 1
-        start, skip = fatal["case"] + 1, skip + [fatal["fn"]]
+        start, skip = fatal["case"] + 1, skip + ([] if cleared else [fatal["fn"]])
     by_fn = {}
     for f in failures:
         by_fn.setdefault(f["fn"], []).append(f)
@@ -158,7 +175,8 @@ def dims(work):
             break
         fatal = tagged(stdout, "M9-FATAL")
         fatal = fatal[0] if fatal else unreported(code, stderr, progress)
-        failures.append(fatal)
+        if not large(fatal):
+            failures.append(fatal)
         if fatal.get("case") is None:
             print(f"M9 fuzz dims: unattributed death {fatal}")
             break
@@ -202,7 +220,7 @@ def random(seed, cases, seconds, jobs, work):
             if not fail:
                 fail = [unreported(code, stderr, progress)]
             total += (fail[0].get("case") or 0) + 1
-        failures += fail
+        failures += [f for f in fail if not large(f)]
     for f in failures:
         print(f"  FAIL random {f['fn']}: {f['formula']} -> {f['kind']} {f['detail']}")
     print(f"M9 fuzz random: {total} cases in {jobs} job(s), {len(failures)} failure(s), {time.time() - t:.1f}s")

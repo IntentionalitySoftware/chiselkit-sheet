@@ -4,19 +4,24 @@ The cases come from crates/diff-harness/m9/fuzz (`m9-fuzz cases`), so they are t
 native gate's own generator output: a seeded per-function sample of the deterministic
 sweep, every dimension case (array constructors sized across the wasm32 usize wrap)
 and seeded random formulas. Each case runs on two session hosts in the same order:
-the production WASM (target/m5/wasm/tier3_xlsx.wasm on Node, tests/m8/node.mjs) and
+the production WASM (target/m5/wasm/tier3_xlsx.wasm on Node, tests/m9/fuzz_host.mjs: the
+tests/m8/node.mjs protocol, responses written through unparsed) and
 the native peer (target/release/m8-native). Both use the native gate's session shape
 (`m9-fuzz session`: context cells, A1, the reads of A:CV and 1:1).
 
 Checks per case: the WASM host neither dies (a trap, an abort, an allocation refused
 by the 4 GiB address-space limit) nor runs past its bound (5 s, the apply and the
 reads), and no response holds a non-finite number or NaN/inf text. The native host
-gets the same checks with its 2 s bound. Cross-target: when both answer, WASM's
+gets the same checks with its 2 s bound. A case past its bound whose result has 250,000
+to 1,000,000 cells is re-graded at twice pristine's time, at most 10 s
+(tests/m9/large_results.py, ruling A). Cross-target: when both answer, WASM's
 outcome (A1's value, or the refusal code of the apply) equals native's bit for bit,
 unless pristine IronCalc (tests/m9/register_check.py drivers, the same context and
-formula) splits on that case too: then each candidate target must equal its own
-pristine target bit for bit (no tolerance), and the case is listed as an inherited
-split for a ruling. Pristine's RAND/RANDBETWEEN/RANDARRAY are unseeded, so in a formula
+formula) splits on that case by libm last bits only (numbers within 16 ulps, or texts
+whose numbers are): then each candidate target must equal its own pristine target bit
+for bit (no tolerance), and the case is listed as an inherited split. Any other pristine
+split (the wasm32 casts of TAKE/DROP/SEQUENCE/MUNIT/ROWS at 2^32) fails: WASM answers
+what native answers (ruling B). Pristine's RAND/RANDBETWEEN/RANDARRAY are unseeded, so in a formula
 calling one a number or text is compared with pristine by type only. A host that dies or hangs is killed and both hosts restart; the
 leg resumes with the next case.
 """
@@ -27,6 +32,7 @@ import random
 import re
 import resource
 import select
+import struct
 import subprocess
 import tempfile
 import threading
@@ -40,7 +46,7 @@ BINARY = ROOT / "target/release/m9-fuzz"
 M8_NATIVE = ROOT / "target/release/m8-native"
 MODULE = ROOT / "target/m5/wasm/tier3_xlsx.wasm"
 MOCK = ROOT / "tests/m9/fuzz_mock.mjs"
-CANDIDATE = {"native": [str(M8_NATIVE)], "wasm": ["node", str(ROOT / "tests/m8/node.mjs"), str(MODULE)]}
+CANDIDATE = {"native": [str(M8_NATIVE)], "wasm": ["node", str(ROOT / "tests/m9/fuzz_host.mjs"), str(MODULE)]}
 BOUND = {"native": 2.0, "wasm": 5.0}
 TARGETS = ("native", "wasm")
 STARTUP = 60.0
@@ -48,6 +54,7 @@ AS_BYTES = int(os.environ.get("M9_FUZZ_AS_GIB", "4")) << 30
 TRIGGER = "=SEQUENCE(1048576,4096)"
 AGREE = "=SEQUENCE(1000,1001)"
 SPLIT = "=MUNIT(4294967296)"
+LIBM = "=SECH(1)"
 RANDOM = re.compile(r"\bRAND(BETWEEN|ARRAY)?\(")
 
 
@@ -230,6 +237,10 @@ def worker(cases, argv, session, results):
     try:
         for case in cases:
             outcome = {t: run_case(hosts, argv, session, t, case["formula"]) for t in TARGETS}
+            for t in TARGETS:
+                if outcome[t][:2] == ("fail", "hang"):
+                    import large_results
+                    outcome[t] = large_results.regrade(case["formula"], session, t, argv)
             if any(hosts.get(t) is None for t in TARGETS):
                 for t in TARGETS:
                     if hosts.get(t) is not None:
@@ -292,13 +303,36 @@ def grade(results, session, jobs):
                              "detail": f"candidate native {json.dumps(got['native'])} wasm {json.dumps(got['wasm'])}; "
                                        f"pristine {json.dumps(p['native'])} on both"})
         elif all(outcome[t][0] == "value" and pinned(case["formula"], outcome[t][1]) == pinned(case["formula"], p[t])
-                 for t in TARGETS):
+                 for t in TARGETS) and last_bits(p["native"], p["wasm"]):
             splits.append(row)
+        elif all(outcome[t][0] == "value" and pinned(case["formula"], outcome[t][1]) == pinned(case["formula"], p[t])
+                 for t in TARGETS):
+            failures.append({**row, "kind": "mismatch-wasm32",
+                             "detail": f"pristine splits too ({json.dumps(p['native'])} / {json.dumps(p['wasm'])}), "
+                                       "beyond libm last bits: WASM must answer what native answers (ruling B)"})
         else:
             failures.append({**row, "kind": "mismatch-vs-pristine",
                              "detail": f"candidate native {json.dumps(got['native'])} wasm {json.dumps(got['wasm'])}; "
                                        f"pristine native {json.dumps(p['native'])} wasm {json.dumps(p['wasm'])}"})
     return failures, splits
+
+
+NUMBER = re.compile(r"[-+]?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?")
+
+
+def last_bits(a, b, most=16):
+    """Pristine's own libm split (Noggin ruling B: matched per target): two numbers within
+    `most` ulps, or two texts identical but for numbers within `most` ulps (IMCOT)."""
+    if isinstance(a, list) and isinstance(b, list) and a[:1] == b[:1] == ["number"]:
+        close = ulps(a, b)
+        return close is not None and close <= most
+    if isinstance(a, list) and isinstance(b, list) and a[:1] == b[:1] == ["text"]:
+        xs, ys = NUMBER.findall(a[1]), NUMBER.findall(b[1])
+        if NUMBER.sub("#", a[1]) != NUMBER.sub("#", b[1]) or len(xs) != len(ys):
+            return False
+        pack = lambda s: ["number", struct.pack(">d", float(s)).hex()]
+        return all(ulps(pack(x), pack(y)) is not None and ulps(pack(x), pack(y)) <= most for x, y in zip(xs, ys))
+    return False
 
 
 def ulps(a, b):
@@ -408,18 +442,25 @@ def controls(jobs):
     """The WASM leg against mock session hosts on the real case list. A real WASM trap, an
     allocation past the address-space limit, a hang past the bound, a NaN, a native trap and
     a WASM/native mismatch where pristine agrees must each fail on the trigger case only, with
-    every later case still run. A split that pristine has too (MUNIT(4294967296): #VALUE!
-    natively, #CALC! on wasm32) passes when each target answers its own pristine value, and
-    fails when WASM answers anything else. A clean mock passes."""
+    every later case still run. A wasm32 cast split that pristine has too (MUNIT(4294967296):
+    #VALUE! natively, #CALC! on wasm32) fails even when each target answers its own pristine
+    value (ruling B); a libm last-bit split (SECH(1)) passes when each target answers its own
+    pristine value, and fails when WASM answers anything else. A clean mock passes. Then the
+    large-result bound's controls (tests/m9/large_results.py)."""
     t0 = time.monotonic()
     sweep, dims, rand = case_set(9009, 2, 200)
     cases = sweep + dims + rand
+    if not any(c["formula"] == LIBM for c in cases):
+        cases.append({"fn": "SECH", "formula": LIBM, "phase": "control", "case": 0})
     session = session_shape()
     problems = []
-    for trigger in (TRIGGER, AGREE, SPLIT):
+    for trigger in (TRIGGER, AGREE, SPLIT, LIBM):
         if sum(c["formula"] == trigger for c in cases) != 1:
             problems.append(f"control trigger {trigger} is not one case of the case list")
-    p = pristine_outcomes([AGREE, SPLIT], session, jobs)
+    p = pristine_outcomes([AGREE, SPLIT, LIBM], session, jobs)
+    if p[LIBM, "native"] == p[LIBM, "wasm"] or not last_bits(p[LIBM, "native"], p[LIBM, "wasm"]):
+        problems.append(f"precondition: pristine has no libm last-bit split on {LIBM}: "
+                        f"{p[LIBM, 'native']} / {p[LIBM, 'wasm']}")
     if p[AGREE, "native"] != p[AGREE, "wasm"] or p[AGREE, "native"] in ("trap", "hang"):
         problems.append(f"precondition: pristine splits on {AGREE}: {p[AGREE, 'native']} / {p[AGREE, 'wasm']}")
     if p[SPLIT, "native"] == p[SPLIT, "wasm"] or "trap" in (p[SPLIT, "native"], p[SPLIT, "wasm"]) \
@@ -436,7 +477,9 @@ def controls(jobs):
         "nan": (clean, mock("nan", TRIGGER), [("wasm-non-finite", TRIGGER)], 0),
         "native-trap": (mock("trap", TRIGGER), clean, [("native-trap", TRIGGER)], 0),
         "mismatch": (clean, mock("value", AGREE, other), [("mismatch", AGREE)], 0),
-        "inherited-split": (mock("value", SPLIT, p[SPLIT, "native"]), mock("value", SPLIT, p[SPLIT, "wasm"]), [], 1),
+        "cast-split": (mock("value", SPLIT, p[SPLIT, "native"]), mock("value", SPLIT, p[SPLIT, "wasm"]),
+                       [("mismatch-wasm32", SPLIT)], 0),
+        "libm-split": (mock("value", LIBM, p[LIBM, "native"]), mock("value", LIBM, p[LIBM, "wasm"]), [], 1),
         "split-off-pristine": (mock("value", SPLIT, p[SPLIT, "native"]), mock("value", SPLIT, other),
                                [("mismatch-vs-pristine", SPLIT)], 0),
     }
@@ -456,4 +499,5 @@ def controls(jobs):
     for problem in problems:
         print(f"control wasm-leg FAILED: {problem}", flush=True)
     print(f"M9 fuzz WASM-leg controls {'OK' if not problems else 'FAILED'} ({time.monotonic() - t0:.1f}s)", flush=True)
-    return not problems
+    import large_results
+    return large_results.controls() and not problems
