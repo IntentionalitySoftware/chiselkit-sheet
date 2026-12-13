@@ -47,6 +47,7 @@ impl<'a> Model<'a> {
     ///
     /// Returns `(n1 + n2 + ... + nk)! / (n1! * n2! * ... * nk!)`.
     /// All arguments must be non-negative integers (or numbers truncated to int).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_multinomial(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);

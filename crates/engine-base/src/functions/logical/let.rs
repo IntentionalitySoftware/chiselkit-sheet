@@ -96,6 +96,7 @@ pub(super) fn assign_variable_ids(node: &mut Node, target: &str, id: u32) {
 }
 
 impl<'a> Model<'a> {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_let(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // LET requires an odd number of args >= 3: name1, value1, [name2, value2, ...], body
         if args.len() < 3 || args.len().is_multiple_of(2) {

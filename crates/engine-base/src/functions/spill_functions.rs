@@ -202,6 +202,7 @@ impl<'a> Model<'a> {
     ///   * sort_index – 1-based column/row index to sort by (default 1)
     ///   * sort_order – 1 = ascending, -1 = descending (default 1)
     ///   * by_col     – FALSE = sort rows, TRUE = sort columns (default FALSE)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_sort(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 4 {
             return CalcResult::new_args_number_error(cell);
@@ -315,6 +316,7 @@ impl<'a> Model<'a> {
     ///   * sort_order values: 1 = ascending (default), -1 = descending
     ///   * by_array must have the same number of rows as array
     ///   * Valid argument counts: 2, 3, 5, 7, … (additional keys in pairs)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_sortby(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let n = args.len();
         // Valid: 2, 3, 5, 7, ... (n==2 || n==3 || n>=5 with odd count)
@@ -432,6 +434,7 @@ impl<'a> Model<'a> {
     ///   * by_col       – FALSE = deduplicate rows, TRUE = deduplicate columns (default FALSE)
     ///   * exactly_once – FALSE = return one copy of every distinct value (default)
     ///     TRUE  = return only rows/columns that appear exactly once
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_unique(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
@@ -542,6 +545,7 @@ impl<'a> Model<'a> {
     /// Note: include must be a range reference or inline array containing boolean/numeric
     /// values. For comparison-based filtering (e.g. A1:A5>3) store the comparison result
     /// in a helper column first.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_filter(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);

@@ -62,10 +62,12 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_forecast(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.fn_forecast_linear_impl(args, cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_forecast_linear(
         &mut self,
         args: &[Node],
@@ -76,6 +78,7 @@ impl<'a> Model<'a> {
 
     // The FORECAST.ETS family (exponential triple smoothing) is recognized but
     // not yet implemented; it returns the #N/IMPL! error.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_forecast_ets(
         &mut self,
         _args: &[Node],
@@ -88,6 +91,7 @@ impl<'a> Model<'a> {
         )
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_forecast_ets_confint(
         &mut self,
         _args: &[Node],
@@ -100,6 +104,7 @@ impl<'a> Model<'a> {
         )
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_forecast_ets_seasonality(
         &mut self,
         _args: &[Node],
@@ -112,6 +117,7 @@ impl<'a> Model<'a> {
         )
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_forecast_ets_stat(
         &mut self,
         _args: &[Node],

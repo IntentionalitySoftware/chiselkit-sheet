@@ -71,6 +71,7 @@ fn convert_temperature(
 
 impl<'a> Model<'a> {
     // CONVERT(number, from_unit, to_unit)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_convert(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);

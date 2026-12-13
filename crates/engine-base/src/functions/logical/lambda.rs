@@ -198,6 +198,7 @@ impl<'a> Model<'a> {
         result
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_lambda(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // Reached when LAMBDA is stored as FunctionKind::Lambda (e.g. imported from xlsx).
         if args.is_empty() {

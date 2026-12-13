@@ -823,6 +823,7 @@ fn parse_coupon_args(
 
 impl<'a> Model<'a> {
     // DURATION(settlement, maturity, coupon, yld, frequency, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_duration(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let arg_count = args.len();
@@ -919,6 +920,7 @@ impl<'a> Model<'a> {
     }
 
     // MDURATION(settlement, maturity, coupon, yld, frequency, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_mduration(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(5..=6).contains(&arg_count) {
@@ -940,6 +942,7 @@ impl<'a> Model<'a> {
     }
 
     // PRICE(settlement, maturity, rate, yld, redemption, frequency, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_price(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let arg_count = args.len();
@@ -1009,6 +1012,7 @@ impl<'a> Model<'a> {
     }
 
     // YIELD(settlement, maturity, rate, pr, redemption, frequency, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_yield(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let arg_count = args.len();
@@ -1078,6 +1082,7 @@ impl<'a> Model<'a> {
     }
 
     // ODDFPRICE(settlement, maturity, issue, first_coupon, rate, yld, redemption, frequency, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_oddfprice(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let arg_count = args.len();
@@ -1163,6 +1168,7 @@ impl<'a> Model<'a> {
     }
 
     // ODDFYIELD(settlement, maturity, issue, first_coupon, rate, pr, redemption, frequency, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_oddfyield(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let arg_count = args.len();
@@ -1253,6 +1259,7 @@ impl<'a> Model<'a> {
     }
 
     // ODDLPRICE(settlement, maturity, last_interest, rate, yld, redemption, frequency, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_oddlprice(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let arg_count = args.len();
@@ -1330,6 +1337,7 @@ impl<'a> Model<'a> {
     }
 
     // ODDLYIELD(settlement, maturity, last_interest, rate, pr, redemption, frequency, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_oddlyield(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let arg_count = args.len();
@@ -1409,6 +1417,7 @@ impl<'a> Model<'a> {
 
     // COUPDAYBS(settlement, maturity, frequency, [basis])
     // Days from the beginning of the coupon period to settlement.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_coupdaybs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let (settlement, maturity, frequency, basis) = match parse_coupon_args(self, args, cell) {
@@ -1423,6 +1432,7 @@ impl<'a> Model<'a> {
 
     // COUPDAYS(settlement, maturity, frequency, [basis])
     // Total days in the coupon period that contains settlement.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_coupdays(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let (settlement, maturity, frequency, basis) = match parse_coupon_args(self, args, cell) {
@@ -1442,6 +1452,7 @@ impl<'a> Model<'a> {
 
     // COUPDAYSNC(settlement, maturity, frequency, [basis])
     // Days from settlement to the next coupon date.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_coupdaysnc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let (settlement, maturity, frequency, basis) = match parse_coupon_args(self, args, cell) {
@@ -1482,6 +1493,7 @@ impl<'a> Model<'a> {
 
     // COUPNCD(settlement, maturity, frequency, [basis])
     // Next coupon date after settlement (returned as an Excel serial date).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_coupncd(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let (settlement, maturity, frequency, _basis) = match parse_coupon_args(self, args, cell) {
@@ -1496,6 +1508,7 @@ impl<'a> Model<'a> {
 
     // COUPNUM(settlement, maturity, frequency, [basis])
     // Number of coupons payable between settlement and maturity.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_coupnum(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let (settlement, maturity, frequency, _basis) = match parse_coupon_args(self, args, cell) {
@@ -1512,6 +1525,7 @@ impl<'a> Model<'a> {
     // Most recent coupon date at or before settlement (returned as an Excel serial date).
     // Excel reports a coupon date before the first day of the date system as
     // serial 0.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_couppcd(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let system = self.date_system();
         let (settlement, maturity, frequency, _basis) = match parse_coupon_args(self, args, cell) {

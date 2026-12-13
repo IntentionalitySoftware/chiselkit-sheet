@@ -598,6 +598,7 @@ fn build_output_array(reg: RegResult, stats: bool) -> CalcResult {
 
 impl<'a> Model<'a> {
     // LINEST(known_y's, [known_x's], [const], [stats])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_linest(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(1..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -635,6 +636,7 @@ impl<'a> Model<'a> {
 
     // LOGEST(known_y's, [known_x's], [const], [stats])
     // Fits y = b * m1^x1 * m2^x2 * ... via linear regression on ln(y).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_logest(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(1..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -691,6 +693,7 @@ impl<'a> Model<'a> {
 
     // TREND(known_y's, [known_x's], [new_x's], [const])
     // Returns an array of predicted y values from linear regression.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_trend(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(1..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -739,6 +742,7 @@ impl<'a> Model<'a> {
 
     // GROWTH(known_y's, [known_x's], [new_x's], [const])
     // Returns predicted values from exponential regression: y = b * m^x.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_growth(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(1..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);

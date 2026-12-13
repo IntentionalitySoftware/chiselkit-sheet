@@ -294,6 +294,7 @@ impl<'a> Model<'a> {
     // Boundary case: when `settlement` coincides with a coupon boundary
     // (issue = settlement, or accrual reduces to zero days), return 0.
     // The `issue >= settlement` case still errors per the MS spec.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_accrint(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(6..=8).contains(&arg_count) {

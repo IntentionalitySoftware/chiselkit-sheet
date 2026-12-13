@@ -113,6 +113,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_base(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(2..=3).contains(&arg_count) {
@@ -219,6 +220,7 @@ impl<'a> Model<'a> {
         CalcResult::String(buf)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_decimal(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -410,6 +412,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_sumsq(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -502,6 +505,7 @@ impl<'a> Model<'a> {
     /// - **Node::ReferenceKind args**: Similar to ranges, conversions are not performed on the evaulated value of the
     ///   referenced cell and errors are propagated.
     /// - **Args evaluating to CalcResult::Error**: Errors are propagated.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_product(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // A union of references, `(A1:A3,C1:C3)`, is taken area by area
         let args = self.union_areas_as_arguments(args, cell);
@@ -602,6 +606,7 @@ impl<'a> Model<'a> {
     ///
     /// The `criteria` argument may be a single value, a range or an array; in the
     /// latter two cases SUMIF spills one sum per criterion (see [`Model::sumif`]).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_sumif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // When sum_range is missing, criteria_range doubles as the sum_range.
         let (criteria_range, criteria, sum_range) = match args.len() {
@@ -613,6 +618,7 @@ impl<'a> Model<'a> {
     }
 
     /// SUMIFS(sum_range, criteria_range1, criteria1, [criteria_range2, criteria2], ...)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_sumifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut total = 0.0;
         let sum = |value| total += value;
@@ -644,6 +650,7 @@ impl<'a> Model<'a> {
         round_result(value, number_of_digits, Rounding::Nearest, cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_roundup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -665,6 +672,7 @@ impl<'a> Model<'a> {
         round_result(value, number_of_digits, Rounding::AwayFromZero, cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_rounddown(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -687,6 +695,7 @@ impl<'a> Model<'a> {
     }
 
     // (number, divisor)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_mod(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -710,6 +719,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_quotient(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -734,6 +744,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result.signum() * result.abs().floor())
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_floor(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -770,6 +781,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_ceiling(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -801,6 +813,7 @@ impl<'a> Model<'a> {
 
     /// ECMA.CEILING(number, significance) — the OpenFormula/ECMA-376 name for
     /// Excel's regular two-argument CEILING.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_ecma_ceiling(
         &mut self,
         args: &[Node],
@@ -809,6 +822,7 @@ impl<'a> Model<'a> {
         self.fn_ceiling(args, cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_ceiling_math(
         &mut self,
         args: &[Node],
@@ -854,6 +868,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_ceiling_precise(
         &mut self,
         args: &[Node],
@@ -884,11 +899,13 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_iso_ceiling(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // ISO.CEILING is equivalent to CEILING.PRECISE
         self.fn_ceiling_precise(args, cell)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_floor_math(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(1..=3).contains(&arg_count) {
@@ -931,6 +948,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_floor_precise(
         &mut self,
         args: &[Node],
@@ -962,6 +980,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_mround(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // MROUND(number, multiple)
         if args.len() != 2 {
@@ -1012,6 +1031,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_trunc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(1..=2).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -1167,6 +1187,7 @@ impl<'a> Model<'a> {
         * 2.0));
     single_number_fn!(fn_int, |f| Ok(f64::floor(f)));
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_pi(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -1174,6 +1195,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(PI)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_atan2(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -1196,6 +1218,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(f64::atan2(y, x))
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_log(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let n_args = args.len();
         if !(1..=2).contains(&n_args) {
@@ -1239,6 +1262,7 @@ impl<'a> Model<'a> {
 
     // POWER(number, power)
     // If the number or the power are arrays it works element by element.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_power(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -1269,6 +1293,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_combin(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -1309,6 +1334,7 @@ impl<'a> Model<'a> {
     }
 
     // PERCENTOF(part, total) — returns SUM(part) / SUM(total) as a decimal fraction.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_percentof(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -1327,6 +1353,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(part / total)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_combina(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);

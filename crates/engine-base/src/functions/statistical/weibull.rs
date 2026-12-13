@@ -7,6 +7,7 @@ use crate::{
 
 impl<'a> Model<'a> {
     // WEIBULL.DIST(x, alpha, beta, cumulative)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_weibull_dist(
         &mut self,
         args: &[Node],

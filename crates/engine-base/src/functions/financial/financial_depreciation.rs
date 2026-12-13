@@ -346,6 +346,7 @@ impl<'a> Model<'a> {
     // `end_period`. By default (no_switch = FALSE) the calculation switches to
     // straight-line depreciation when that is more advantageous; passing
     // no_switch = TRUE keeps it on declining balance throughout.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_vdb(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(5..=7).contains(&arg_count) {
@@ -421,6 +422,7 @@ impl<'a> Model<'a> {
     //
     // French linear depreciation: a (possibly prorated) first period followed
     // by a constant `rate * cost` charge each subsequent period.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_amorlinc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(6..=7).contains(&arg_count) {
@@ -498,6 +500,7 @@ impl<'a> Model<'a> {
     // French degressive depreciation: like AMORLINC but the rate is scaled by a
     // coefficient that depends on the asset life and the result of each period
     // is rounded to the nearest integer.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_amordegrc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(6..=7).contains(&arg_count) {

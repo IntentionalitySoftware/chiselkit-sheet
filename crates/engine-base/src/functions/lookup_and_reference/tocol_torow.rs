@@ -16,6 +16,7 @@ impl<'a> Model<'a> {
     /// Flattens an array into a single column.
     ///   * ignore: 0=keep all (default), 1=ignore blanks, 2=ignore errors, 3=ignore both
     ///   * scan_by_col: FALSE=row-by-row (default), TRUE=column-by-column
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_tocol(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         match self.flatten_array_impl(args, cell) {
             Ok(flat) => CalcResult::Array(flat.into_iter().map(|v| vec![v]).collect()),
@@ -30,6 +31,7 @@ impl<'a> Model<'a> {
     /// Flattens an array into a single row.
     ///   * ignore: 0=keep all (default), 1=ignore blanks, 2=ignore errors, 3=ignore both
     ///   * scan_by_col: FALSE=row-by-row (default), TRUE=column-by-column
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_torow(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         match self.flatten_array_impl(args, cell) {
             Ok(flat) => CalcResult::Array(vec![flat]),

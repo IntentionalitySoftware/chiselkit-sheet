@@ -15,6 +15,7 @@ fn is_same_shape_or_1d(rows1: i32, cols1: i32, rows2: i32, cols2: i32) -> bool {
 
 impl<'a> Model<'a> {
     // SUMX2MY2(array_x, array_y) - Returns the sum of the difference of squares
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_sumx2my2(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let result = match self.fn_get_two_matrices(args, cell) {
             Ok(s) => s,
@@ -34,6 +35,7 @@ impl<'a> Model<'a> {
     }
 
     // SUMX2PY2(array_x, array_y) - Returns the sum of the sum of squares
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_sumx2py2(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let result = match self.fn_get_two_matrices(args, cell) {
             Ok(s) => s,
@@ -53,6 +55,7 @@ impl<'a> Model<'a> {
     }
 
     // SUMXMY2(array_x, array_y) - Returns the sum of squares of differences
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_sumxmy2(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let result = match self.fn_get_two_matrices(args, cell) {
             Ok(s) => s,
@@ -74,6 +77,7 @@ impl<'a> Model<'a> {
 
     // Helper function to extract and validate two matrices (ranges or arrays) with compatible shapes.
     // Returns (rows, cols, values_left, values_right) or an error.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_get_two_matrices(
         &mut self,
         args: &[Node],

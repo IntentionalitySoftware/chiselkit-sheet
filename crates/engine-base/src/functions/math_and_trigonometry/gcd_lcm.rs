@@ -261,10 +261,12 @@ impl<'a> Model<'a> {
         CalcResult::Number(acc.unwrap_or(0) as f64)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_gcd(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.gcd_lcm_impl(args, cell, "GCD", |a, b| Some(gcd_i64(a, b)))
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_lcm(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.gcd_lcm_impl(args, cell, "LCM", lcm_i64)
     }

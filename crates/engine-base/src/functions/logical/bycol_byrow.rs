@@ -14,6 +14,7 @@ impl<'a> Model<'a> {
     ///
     /// Applies a LAMBDA to each column of `array`, returning a 1-row array of results.
     /// The lambda receives each column as an N×1 array.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_bycol(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -49,6 +50,7 @@ impl<'a> Model<'a> {
     ///
     /// Applies a LAMBDA to each row of `array`, returning a 1-column array of results.
     /// The lambda receives each row as a 1×M array.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_byrow(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -85,6 +87,7 @@ impl<'a> Model<'a> {
     /// `=MAKEARRAY(rows, cols, lambda)`
     ///
     /// Returns an array of the given size by calling `lambda(row, col)` (1-based) for each cell.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_makearray(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);

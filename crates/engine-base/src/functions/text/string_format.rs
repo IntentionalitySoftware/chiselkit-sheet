@@ -71,6 +71,7 @@ fn format_abs(abs_value: f64, decimals: i32, use_thousands: bool) -> String {
 impl<'a> Model<'a> {
     /// DOLLAR(number, [decimals]) — Formats a number as a dollar currency string.
     /// Negative numbers use parentheses: ($1,234.57)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_dollar(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 2 {
             return CalcResult::new_args_number_error(cell);
@@ -100,6 +101,7 @@ impl<'a> Model<'a> {
     }
 
     /// FIXED(number, [decimals], [no_commas]) — Formats a number as text with fixed decimal places.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_fixed(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
@@ -139,6 +141,7 @@ impl<'a> Model<'a> {
 
     /// NUMBERVALUE(text, [decimal_separator], [group_separator])
     /// Converts text to a number using the given separators.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_numbervalue(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
@@ -254,6 +257,7 @@ impl<'a> Model<'a> {
     }
 
     /// PROPER(text) — Converts text to title case (first letter of each word uppercase).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_proper(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.apply_text_unary(args, cell, proper_case)
     }
@@ -261,6 +265,7 @@ impl<'a> Model<'a> {
     /// REPLACE(old_text, start_num, num_chars, new_text)
     /// Replaces num_chars characters starting at start_num (1-indexed) with new_text.
     /// If any of the arguments is an array it works element by element.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_replace(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 4 {
             return CalcResult::new_args_number_error(cell);

@@ -4,6 +4,7 @@ use crate::{
 };
 
 impl<'a> Model<'a> {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_covariance_p(
         &mut self,
         args: &[Node],
@@ -133,6 +134,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(cov)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_covariance_s(
         &mut self,
         args: &[Node],

@@ -333,6 +333,7 @@ fn concat_number(result: String, value: f64) -> String {
 }
 
 impl<'a> Model<'a> {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_concat(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let mut result = "".to_string();
         for arg in args {
@@ -422,6 +423,7 @@ impl<'a> Model<'a> {
         }
         capped_text(result, cell)
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_text(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         use crate::expressions::parser::ArrayNode;
         if args.len() != 2 {
@@ -530,6 +532,7 @@ impl<'a> Model<'a> {
     ///  * If start_num is greater than the length of within_text, FIND and FINDB return the #VALUE! error value.
     ///    NB: FINDB is not implemented. It is the same as FIND function unless locale is a DBCS (Double Byte Character Set)
     ///  * If any of the arguments is an array it works element by element.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_find(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.find_or_search(args, cell, false)
     }
@@ -538,6 +541,7 @@ impl<'a> Model<'a> {
     ///  * Allows wildcards
     ///  * It is case insensitive
     ///    SEARCH(find_text, within_text, [start_num])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_search(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.find_or_search(args, cell, true)
     }
@@ -606,6 +610,7 @@ impl<'a> Model<'a> {
     }
 
     // LEN, LEFT, RIGHT, MID, LOWER, UPPER, TRIM
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_len(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -617,6 +622,7 @@ impl<'a> Model<'a> {
         broadcast_text(cell, &[&text], |i, j| len_element(text.elem(i, j)))
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_trim(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // Excel TRIM operates on the ASCII space (0x20) only: it removes
         // leading and trailing spaces and collapses each internal run of two
@@ -631,6 +637,7 @@ impl<'a> Model<'a> {
         })
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_lower(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.apply_text_unary(args, cell, lowercase)
     }
@@ -683,6 +690,7 @@ impl<'a> Model<'a> {
 
     /// UNICODE(text) — Returns the code point of the first character of text.
     /// Broadcasts element-wise: a range or array argument yields an array of code points.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_unicode(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -694,6 +702,7 @@ impl<'a> Model<'a> {
         broadcast_text(cell, &[&text], |i, j| unicode_element(text.elem(i, j)))
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_upper(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         self.apply_text_unary(args, cell, |s| s.chars().map(uppercase_char).collect())
     }
@@ -732,6 +741,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_left(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 2 || args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -753,6 +763,7 @@ impl<'a> Model<'a> {
         })
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_right(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 2 || args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -774,6 +785,7 @@ impl<'a> Model<'a> {
         })
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_mid(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -796,6 +808,7 @@ impl<'a> Model<'a> {
     }
 
     // REPT(text, number_times)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_rept(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -814,6 +827,7 @@ impl<'a> Model<'a> {
     }
 
     // TEXTAFTER(text, delimiter, [instance_num], [match_mode], [match_end], [if_not_found])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_textafter(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(2..=6).contains(&arg_count) {
@@ -928,6 +942,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_textbefore(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(2..=6).contains(&arg_count) {
@@ -1043,6 +1058,7 @@ impl<'a> Model<'a> {
     }
 
     // TEXTJOIN(delimiter, ignore_empty, text1, [text2], …)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_textjoin(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count < 3 {
@@ -1180,6 +1196,7 @@ impl<'a> Model<'a> {
     }
 
     // SUBSTITUTE(text, old_text, new_text, [instance_num])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_substitute(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(3..=4).contains(&arg_count) {
@@ -1221,6 +1238,7 @@ impl<'a> Model<'a> {
             )
         })
     }
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_concatenate(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count == 0 {
@@ -1239,6 +1257,7 @@ impl<'a> Model<'a> {
 
     // EXACT(text1, text2)
     // If any of the arguments is an array it compares element by element.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_exact(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -1256,6 +1275,7 @@ impl<'a> Model<'a> {
         })
     }
     // VALUE(text)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_value(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -1300,6 +1320,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_t(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -1314,6 +1335,7 @@ impl<'a> Model<'a> {
     }
 
     // VALUETOTEXT(value)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_valuetotext(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);

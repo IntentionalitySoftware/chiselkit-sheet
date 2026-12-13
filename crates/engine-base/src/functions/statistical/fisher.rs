@@ -28,6 +28,7 @@ fn f_tails(dist: &FisherSnedecor, d1: f64, d2: f64, x: f64) -> (f64, f64) {
 
 impl<'a> Model<'a> {
     // FISHER(x) = 0.5 * ln((1 + x) / (1 - x))
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_fisher(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -61,6 +62,7 @@ impl<'a> Model<'a> {
     }
 
     // FISHERINV(y) = (e^(2y) - 1) / (e^(2y) + 1) = tanh(y)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_fisher_inv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -86,6 +88,7 @@ impl<'a> Model<'a> {
     }
 
     // F.DIST(x, deg_freedom1, deg_freedom2, cumulative)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_f_dist(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 4 {
             return CalcResult::new_args_number_error(cell);
@@ -150,6 +153,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_f_dist_rt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // F.DIST.RT(x, deg_freedom1, deg_freedom2)
         if args.len() != 3 {
@@ -211,6 +215,7 @@ impl<'a> Model<'a> {
     }
 
     // F.INV(probability, deg_freedom1, deg_freedom2)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_f_inv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -265,6 +270,7 @@ impl<'a> Model<'a> {
     }
 
     // F.INV.RT(probability, deg_freedom1, deg_freedom2)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_f_inv_rt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -323,6 +329,7 @@ impl<'a> Model<'a> {
     }
 
     // F.TEST(array1, array2)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_f_test(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);

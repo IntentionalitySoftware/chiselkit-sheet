@@ -7,6 +7,7 @@ use crate::{
 
 impl<'a> Model<'a> {
     // DEVSQ(number1, [number2], ...)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_devsq(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);

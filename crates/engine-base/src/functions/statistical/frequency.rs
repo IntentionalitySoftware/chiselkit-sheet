@@ -32,6 +32,7 @@ impl<'a> Model<'a> {
     // FREQUENCY(data_array, bins_array)
     // Returns a vertical array: result[i] = count of values in the i-th bin interval.
     // The result has one more element than bins_array.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_frequency(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);

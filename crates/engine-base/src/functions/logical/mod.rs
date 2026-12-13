@@ -93,6 +93,7 @@ fn array_node_to_bool(node: &ArrayNode) -> Result<bool, ArrayNode> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 impl<'a> Model<'a> {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_true(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             CalcResult::Boolean(true)
@@ -101,6 +102,7 @@ impl<'a> Model<'a> {
         }
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_false(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             CalcResult::Boolean(false)
@@ -195,11 +197,13 @@ impl<'a> Model<'a> {
         CalcResult::Array(output)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_iferror(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // IFERROR replaces every kind of error with the fallback.
         self.if_error_like(args, cell, |_| true)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_ifna(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // IFNA replaces only #N/A; every other error passes through.
         self.if_error_like(args, cell, |error| error == &Error::NA)
@@ -282,6 +286,7 @@ impl<'a> Model<'a> {
     }
 
     /// =IFS(condition1, value, [condition, value]*)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_ifs(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let args_count = args.len();
         if args_count < 2 {

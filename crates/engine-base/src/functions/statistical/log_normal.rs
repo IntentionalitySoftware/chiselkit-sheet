@@ -6,6 +6,7 @@ use crate::{
 };
 
 impl<'a> Model<'a> {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_log_norm_dist(
         &mut self,
         args: &[Node],
@@ -65,6 +66,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_log_norm_inv(
         &mut self,
         args: &[Node],
@@ -123,6 +125,7 @@ impl<'a> Model<'a> {
     }
 
     // LOGNORMDIST(x, mean, standard_dev) — always cumulative=TRUE, 3 args
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_lognormdist_compat(
         &mut self,
         args: &[Node],

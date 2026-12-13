@@ -7,6 +7,7 @@ use crate::{
 
 impl<'a> Model<'a> {
     // =HYPGEOM.DIST(sample_s, number_sample, population_s, number_pop, cumulative)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_hyp_geom_dist(
         &mut self,
         args: &[Node],
@@ -107,6 +108,7 @@ impl<'a> Model<'a> {
     }
 
     // HYPGEOMDIST(sample_s, number_sample, population_s, number_pop) — always PMF (cumulative=FALSE)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_hypgeomdist_compat(
         &mut self,
         args: &[Node],

@@ -6,6 +6,7 @@ use crate::{
 impl<'a> Model<'a> {
     // TRIMMEAN(array, percent)
     // Returns the mean of the interior of a data set, after removing percent/2 from each tail.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_trimmean(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);

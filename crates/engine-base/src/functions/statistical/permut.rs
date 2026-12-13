@@ -5,6 +5,7 @@ use crate::{
 
 impl<'a> Model<'a> {
     // PERMUT(number, number_chosen) = n! / (n-k)! = n*(n-1)*...*(n-k+1)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_permut(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -42,6 +43,7 @@ impl<'a> Model<'a> {
     }
 
     // PERMUTATIONA(number, number_chosen) = n^k (permutations with repetition)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_permutationa(
         &mut self,
         args: &[Node],

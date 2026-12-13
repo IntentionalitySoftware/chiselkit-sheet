@@ -36,6 +36,7 @@ impl<'a> Model<'a> {
 
     // MODE.SNGL(number1, [number2], ...)
     // Returns the most frequently occurring value. Returns #N/A if no repeated value.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_mode_sngl(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -69,6 +70,7 @@ impl<'a> Model<'a> {
 
     // MODE.MULT(number1, [number2], ...)
     // Returns all modes as a vertical spill array. Returns #N/A if no repeated value.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_mode_mult(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);

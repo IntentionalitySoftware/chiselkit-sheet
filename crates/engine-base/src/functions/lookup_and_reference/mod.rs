@@ -420,6 +420,7 @@ impl<'a> Model<'a> {
     // INDEX(range, row_num, [column_num], [area_num])
     // At the moment IronCalc does not support references with multiple areas,
     // so area_num = 1 (or missing).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_index(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !(2..=4).contains(&args.len()) {
             return CalcResult::new_args_number_error(cell);
@@ -569,6 +570,7 @@ impl<'a> Model<'a> {
     //                     The match_type argument specifies how Excel matches lookup_value
     //                     with values in lookup_array. The default value for this argument is 1.
     // NOTE: Please read the caveat above in binary search
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_match(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 3 || args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -673,6 +675,7 @@ impl<'a> Model<'a> {
     /// We look for `lookup_value` in the first row of table array
     /// We return the value in row `row_index` of the same column in `table_array`
     /// `is_sorted` is true by default and assumes that values in first row are ordered
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_hlookup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 4 || args.len() < 3 {
             return CalcResult::new_args_number_error(cell);
@@ -740,6 +743,7 @@ impl<'a> Model<'a> {
     /// We look for `lookup_value` in the first column of table array
     /// We return the value in column `column_index` of the same row in `table_array`
     /// `is_sorted` is true by default and assumes that values in first column are ordered
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier1_table"), inline(never))]
     pub(crate) fn fn_vlookup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 4 || args.len() < 3 {
             return CalcResult::new_args_number_error(cell);
@@ -816,6 +820,7 @@ impl<'a> Model<'a> {
     // otherwise, LOOKUP might not return the correct value.
     // Uppercase and lowercase text are equivalent.
     // NOTE: Please read the caveat above in binary search
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_lookup(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 3 || args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -888,6 +893,7 @@ impl<'a> Model<'a> {
     // internal link ("#Sheet1!A1"), anything else is external.
     // The link itself is dynamic: it lives in `Model::links` and is rebuilt on
     // every evaluation, it is not part of the workbook.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_hyperlink(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() || args.len() > 2 {
             return CalcResult::new_args_number_error(cell);
@@ -936,6 +942,7 @@ impl<'a> Model<'a> {
     // If reference is not present returns the row of the present cell.
     // Otherwise returns the row number of reference. A reference that spans
     // several rows gives a column with the number of each of them.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_row(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 1 {
             return CalcResult::new_args_number_error(cell);
@@ -987,6 +994,7 @@ impl<'a> Model<'a> {
 
     // ROWS(reference_or_array)
     // Returns the number of rows in reference_or_array
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_rows(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -1001,6 +1009,7 @@ impl<'a> Model<'a> {
     // If reference is not present returns the column of the present cell.
     // Otherwise returns the column number of reference. A reference that spans
     // several columns gives a row with the number of each of them.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_column(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 1 {
             return CalcResult::new_args_number_error(cell);
@@ -1026,6 +1035,7 @@ impl<'a> Model<'a> {
 
     /// CHOOSE(index_num, value1, [value2], ...)
     /// Uses index_num to return a value from the list of value arguments.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_choose(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -1093,6 +1103,7 @@ impl<'a> Model<'a> {
 
     // COLUMNS(reference_or_array)
     // Returns the number of columns in reference_or_array
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_columns(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -1106,6 +1117,7 @@ impl<'a> Model<'a> {
     // INDIRECT(ref_text, [a1])
     // Returns the reference specified by 'ref_text'. It is read in A1 notation
     // unless 'a1' is FALSE, in which case it is read in R1C1 notation.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_indirect(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 2 || args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -1154,6 +1166,7 @@ impl<'a> Model<'a> {
     // Returns a reference to a range that is a specified number of rows and columns from a cell or range of cells.
     // The reference that is returned can be a single cell or a range of cells.
     // You can specify the number of rows and the number of columns to be returned.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_offset(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let l = args.len();
         if !(3..=5).contains(&l) {
@@ -1272,6 +1285,7 @@ impl<'a> Model<'a> {
     // - It returns the formula in English
     // - It formats the formula without spaces between elements
     // A range gives an array with the formula of each cell (#N/A where there is none).
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_formulatext(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);

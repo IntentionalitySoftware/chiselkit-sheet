@@ -16,6 +16,7 @@ impl<'a> Model<'a> {
     /// Stacks arrays horizontally (side by side) into one array.
     /// All arrays must have the same number of rows, or shorter ones are padded
     /// with #N/A to match the tallest array.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_hstack(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -59,6 +60,7 @@ impl<'a> Model<'a> {
     /// Stacks arrays vertically (one on top of another) into one array.
     /// All arrays must have the same number of columns, or narrower ones are
     /// padded with #N/A to match the widest array.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_vstack(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.is_empty() {
             return CalcResult::new_args_number_error(cell);

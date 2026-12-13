@@ -163,6 +163,7 @@ impl<'a> Model<'a> {
     /// `array1` must equal the number of rows of `array2`. All entries must
     /// be numeric. Empty cells, booleans, and strings in either argument yield
     /// `#VALUE!`. Errors are propagated. Overflow yields `#NUM!`.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_mmult(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);

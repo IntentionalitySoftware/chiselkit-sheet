@@ -11,6 +11,7 @@ fn random(cell: CellReferenceIndex) -> f64 {
 }
 
 impl<'a> Model<'a> {
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_rand(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if !args.is_empty() {
             return CalcResult::new_args_number_error(cell);
@@ -19,6 +20,7 @@ impl<'a> Model<'a> {
     }
 
     // TODO: Add tests for RANDBETWEEN
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_randbetween(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -49,6 +51,7 @@ impl<'a> Model<'a> {
     ///   * min          – minimum value (default 0)
     ///   * max          – maximum value (default 1)
     ///   * whole_number – FALSE = decimal, TRUE = integer (default FALSE)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_randarray(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() > 5 {
             return CalcResult::new_args_number_error(cell);

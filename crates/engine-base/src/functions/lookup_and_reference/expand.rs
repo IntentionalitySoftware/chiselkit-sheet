@@ -18,6 +18,7 @@ impl<'a> Model<'a> {
     ///   * rows    – target row count (must be >= current rows)
     ///   * columns – target column count (must be >= current columns); defaults to current columns
     ///   * pad_with – value to fill new cells with; defaults to #N/A
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_expand(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 4 {
             return CalcResult::new_args_number_error(cell);

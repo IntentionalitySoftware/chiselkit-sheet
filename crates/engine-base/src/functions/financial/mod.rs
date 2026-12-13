@@ -397,6 +397,7 @@ impl<'a> Model<'a> {
     }
 
     /// PMT(rate, nper, pv, [fv], [type])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_pmt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(3..=5).contains(&arg_count) {
@@ -445,6 +446,7 @@ impl<'a> Model<'a> {
     }
 
     // PV(rate, nper, pmt, [fv], [type])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_pv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(3..=5).contains(&arg_count) {
@@ -511,6 +513,7 @@ impl<'a> Model<'a> {
     }
 
     // RATE(nper, pmt, pv, [fv], [type], [guess])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_rate(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(3..=6).contains(&arg_count) {
@@ -567,6 +570,7 @@ impl<'a> Model<'a> {
     }
 
     // NPER(rate,pmt,pv,[fv],[type])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_nper(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(3..=5).contains(&arg_count) {
@@ -650,6 +654,7 @@ impl<'a> Model<'a> {
     }
 
     // FV(rate, nper, pmt, [pv], [type])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_fv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(3..=5).contains(&arg_count) {
@@ -698,6 +703,7 @@ impl<'a> Model<'a> {
     }
 
     // IPMT(rate, per, nper, pv, [fv], [type])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_ipmt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(4..=6).contains(&arg_count) {
@@ -761,6 +767,7 @@ impl<'a> Model<'a> {
     }
 
     // PPMT(rate, per, nper, pv, [fv], [type])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_ppmt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(4..=6).contains(&arg_count) {
@@ -826,6 +833,7 @@ impl<'a> Model<'a> {
 
     // NPV(rate, value1, [value2],...)
     // npv = Sum[value[i]/(1+rate)^i, {i, 1, n}]
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_npv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count < 2 {
@@ -900,6 +908,7 @@ impl<'a> Model<'a> {
     // of payments (negative values) and income (positive values) that occur at regular periods
 
     // IRR(values, [guess])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_irr(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if arg_count > 2 || arg_count == 0 {
@@ -928,6 +937,7 @@ impl<'a> Model<'a> {
     }
 
     // XNPV(rate, values, dates)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_xnpv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -989,6 +999,7 @@ impl<'a> Model<'a> {
     }
 
     // XIRR(values, dates, [guess])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_xirr(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(2..=3).contains(&arg_count) {
@@ -1060,6 +1071,7 @@ impl<'a> Model<'a> {
     // $v_p$ the vector of positive values
     // $v_n$ the vector of negative values
     // and $y$ is dimension of $v$ - 1 (number of years)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_mirr(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -1152,6 +1164,7 @@ impl<'a> Model<'a> {
     // ISPMT(rate, per, nper, pv)
     // Formula is:
     // $$pv*rate*\left(\frac{per}{nper}-1\right)$$
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_ispmt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 4 {
             return CalcResult::new_args_number_error(cell);
@@ -1181,6 +1194,7 @@ impl<'a> Model<'a> {
     // RRI(nper, pv, fv)
     // Formula is
     // $$ \left(\frac{fv}{pv}\right)^{\frac{1}{nper}}-1  $$
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_rri(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -1223,6 +1237,7 @@ impl<'a> Model<'a> {
     // SLN(cost, salvage, life)
     // Formula is:
     // $$ \frac{cost-salvage}{life} $$
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_sln(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -1250,6 +1265,7 @@ impl<'a> Model<'a> {
     // SYD(cost, salvage, life, per)
     // Formula is:
     // $$ \frac{(cost-salvage)*(life-per+1)*2}{life*(life+1)} $$
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_syd(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 4 {
             return CalcResult::new_args_number_error(cell);
@@ -1287,6 +1303,7 @@ impl<'a> Model<'a> {
     // where:
     //   $r$ is the effective interest rate
     //   $n$ is the number of periods per year
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_nominal(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -1319,6 +1336,7 @@ impl<'a> Model<'a> {
     // where:
     //   $r$ is the nominal interest rate
     //   $n$ is the number of periods per year
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_effect(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -1352,6 +1370,7 @@ impl<'a> Model<'a> {
     //   * $r$ is the interest rate per period
     //   * $pv$ is the present value of the investment
     //   * $fv$ is the desired future value of the investment
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_pduration(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -1399,6 +1418,7 @@ impl<'a> Model<'a> {
     // Together with the previous relation of $p$ and $v$ gives us a quadratic equation for $y$.
 
     // TBILLEQ(settlement, maturity, discount)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_tbilleq(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -1465,6 +1485,7 @@ impl<'a> Model<'a> {
     }
 
     // TBILLPRICE(settlement, maturity, discount)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_tbillprice(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -1517,6 +1538,7 @@ impl<'a> Model<'a> {
     }
 
     // TBILLYIELD(settlement, maturity, pr)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_tbillyield(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
@@ -1562,6 +1584,7 @@ impl<'a> Model<'a> {
     }
 
     // DOLLARDE(fractional_dollar, fraction)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_dollarde(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -1591,6 +1614,7 @@ impl<'a> Model<'a> {
     }
 
     // DOLLARFR(decimal_dollar, fraction)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_dollarfr(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -1620,6 +1644,7 @@ impl<'a> Model<'a> {
     }
 
     // CUMIPMT(rate, nper, pv, start_period, end_period, type)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_cumipmt(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 6 {
             return CalcResult::new_args_number_error(cell);
@@ -1688,6 +1713,7 @@ impl<'a> Model<'a> {
     }
 
     // CUMPRINC(rate, nper, pv, start_period, end_period, type)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_cumprinc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 6 {
             return CalcResult::new_args_number_error(cell);
@@ -1756,6 +1782,7 @@ impl<'a> Model<'a> {
     }
 
     // DDB(cost, salvage, life, period, [factor])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_ddb(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(4..=5).contains(&arg_count) {
@@ -1795,6 +1822,7 @@ impl<'a> Model<'a> {
     }
 
     // DB(cost, salvage, life, period, [month])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_db(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(4..=5).contains(&arg_count) {
@@ -1841,6 +1869,7 @@ impl<'a> Model<'a> {
     }
 
     // ACCRINTM(issue, settlement, rate, [par], [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_accrintm(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(3..=5).contains(&arg_count) {
@@ -1955,6 +1984,7 @@ impl<'a> Model<'a> {
     }
 
     // DISC(settlement, maturity, pr, redemption, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_disc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(4..=5).contains(&arg_count) {
@@ -2009,6 +2039,7 @@ impl<'a> Model<'a> {
     }
 
     // FVSCHEDULE(principal, schedule)
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_fvschedule(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);
@@ -2032,6 +2063,7 @@ impl<'a> Model<'a> {
     }
 
     // INTRATE(settlement, maturity, investment, redemption, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_intrate(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(4..=5).contains(&arg_count) {
@@ -2086,6 +2118,7 @@ impl<'a> Model<'a> {
     }
 
     // PRICEDISC(settlement, maturity, discount, redemption, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_pricedisc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(4..=5).contains(&arg_count) {
@@ -2137,6 +2170,7 @@ impl<'a> Model<'a> {
     }
 
     // PRICEMAT(settlement, maturity, issue, rate, yld, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_pricemat(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(5..=6).contains(&arg_count) {
@@ -2203,6 +2237,7 @@ impl<'a> Model<'a> {
     }
 
     // RECEIVED(settlement, maturity, investment, discount, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_received(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(4..=5).contains(&arg_count) {
@@ -2258,6 +2293,7 @@ impl<'a> Model<'a> {
     }
 
     // YIELDDISC(settlement, maturity, pr, redemption, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_yielddisc(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(4..=5).contains(&arg_count) {
@@ -2312,6 +2348,7 @@ impl<'a> Model<'a> {
     }
 
     // YIELDMAT(settlement, maturity, issue, rate, price, [basis])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier2_finance"), inline(never))]
     pub(crate) fn fn_yieldmat(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(5..=6).contains(&arg_count) {

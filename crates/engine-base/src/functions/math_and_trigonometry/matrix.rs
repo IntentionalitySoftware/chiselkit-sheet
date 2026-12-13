@@ -105,6 +105,7 @@ impl<'a> Model<'a> {
     ///
     /// Returns the determinant of a square matrix using LU decomposition
     /// with partial pivoting.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_mdeterm(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -136,6 +137,7 @@ impl<'a> Model<'a> {
     ///
     /// Returns the inverse of a square matrix via LU decomposition.
     /// Returns `#VALUE!` for a singular matrix.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_minverse(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);
@@ -199,6 +201,7 @@ impl<'a> Model<'a> {
     /// `=MUNIT(dimension)`
     ///
     /// Returns the identity matrix of the given size.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_munit(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 1 {
             return CalcResult::new_args_number_error(cell);

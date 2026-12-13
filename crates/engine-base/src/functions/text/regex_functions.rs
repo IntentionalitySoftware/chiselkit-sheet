@@ -21,6 +21,7 @@ impl<'a> Model<'a> {
     /// When the optional `return_all` argument is 1, returns a horizontal array of
     /// every match (one match per column) instead of only the first one.
     /// Returns #N/A if there is no match, #VALUE! if the regex is invalid.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_regexextract(
         &mut self,
         args: &[Node],
@@ -85,6 +86,7 @@ impl<'a> Model<'a> {
     ///
     /// Replaces every substring of `text` that matches `regular_expression` with
     /// `replacement`. Returns #VALUE! if the regex is invalid.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_regexreplace(
         &mut self,
         args: &[Node],
@@ -125,6 +127,7 @@ impl<'a> Model<'a> {
     ///
     /// Returns `TRUE` if `regular_expression` matches anywhere in `text`, `FALSE`
     /// otherwise. Returns #VALUE! if the regex is invalid.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_regextest(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() != 2 {
             return CalcResult::new_args_number_error(cell);

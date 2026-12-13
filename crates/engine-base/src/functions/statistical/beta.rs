@@ -7,6 +7,7 @@ use crate::{
 
 impl<'a> Model<'a> {
     // BETA.DIST(x, alpha, beta, cumulative, [A], [B])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_beta_dist(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(4..=6).contains(&arg_count) {
@@ -125,6 +126,7 @@ impl<'a> Model<'a> {
         CalcResult::Number(result)
     }
 
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_beta_inv(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let arg_count = args.len();
         if !(3..=5).contains(&arg_count) {
@@ -214,6 +216,7 @@ impl<'a> Model<'a> {
     }
 
     // BETADIST(x, alpha, beta, [A], [B]) — always cumulative=TRUE, 3-5 args
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_betadist_compat(
         &mut self,
         args: &[Node],

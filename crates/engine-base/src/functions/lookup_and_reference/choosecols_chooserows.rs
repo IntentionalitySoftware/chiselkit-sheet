@@ -11,6 +11,7 @@ impl<'a> Model<'a> {
     ///
     /// Returns the specified columns from an array or range.
     /// Column numbers are 1-based; negative numbers select from the right.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_choosecols(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 {
             return CalcResult::new_args_number_error(cell);
@@ -62,6 +63,7 @@ impl<'a> Model<'a> {
     ///
     /// Returns the specified rows from an array or range.
     /// Row numbers are 1-based; negative numbers select from the bottom.
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_chooserows(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 {
             return CalcResult::new_args_number_error(cell);

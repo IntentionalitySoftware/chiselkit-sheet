@@ -18,6 +18,7 @@ impl<'a> Model<'a> {
     /// number of values. The vector is read top-to-bottom then left-to-right.
     ///   * wrap_count – number of values per column (must be >= 1)
     ///   * pad_with   – value used to pad the last column; defaults to #N/A
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_wrapcols(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);
@@ -70,6 +71,7 @@ impl<'a> Model<'a> {
     /// of values. The vector is read top-to-bottom then left-to-right.
     ///   * wrap_count – number of values per row (must be >= 1)
     ///   * pad_with   – value used to pad the last row; defaults to #N/A
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_wraprows(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 3 {
             return CalcResult::new_args_number_error(cell);

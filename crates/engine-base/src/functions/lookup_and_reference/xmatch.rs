@@ -149,6 +149,7 @@ impl<'a> Model<'a> {
     ///   * -1 – last to first
     ///   *  2 – binary search ascending
     ///   * -2 – binary search descending
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_xmatch(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() < 2 || args.len() > 4 {
             return CalcResult::new_args_number_error(cell);

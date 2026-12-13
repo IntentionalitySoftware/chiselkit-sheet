@@ -6,6 +6,7 @@ use crate::{calc_result::CalcResult, expressions::parser::Node, model::Model};
 
 impl<'a> Model<'a> {
     // Z.TEST(array, x, [sigma])
+    #[cfg_attr(all(target_arch = "wasm32", feature = "tier3_full"), inline(never))]
     pub(crate) fn fn_z_test(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         // 2 or 3 arguments
         if args.len() < 2 || args.len() > 3 {
