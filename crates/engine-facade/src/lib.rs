@@ -32,6 +32,13 @@ pub const MAX_LOAD_ROW: usize = 7 * 1024 * 1024;
 /// Excel's cell text limit, in UTF-16 code units.
 pub const MAX_CELL_TEXT: usize = 32_767;
 
+/// The largest result a write may answer, in bytes of its MCP
+/// `CallToolResult` JSON: a larger one is [`Outcome::ResultTooLarge`], found
+/// before the result is serialized. Serializing and framing a result takes
+/// about 6.5 times its size in WASM memory, so 10 MiB keeps a write well
+/// within a 128 MB Worker isolate.
+pub const MAX_RESULT: usize = 10 * 1024 * 1024;
+
 /// A typed refusal: `code` is one of `InvalidBook`, `InvalidFacade`,
 /// `UndeclaredExtent`, `BudgetExceeded`, `BudgetUnverified`, `LoadRejected`,
 /// `LoadRowTooLarge`, `InvalidBundle`, `InvalidJournal`, `BundleMismatch`,
@@ -443,6 +450,46 @@ pub enum Outcome {
     /// An argument's number literal denotes no value the host can keep (see
     /// [`exact`]): JSON-RPC `-32602` with this detail.
     InvalidParams(String),
+    /// A write whose result would be this many bytes, over [`MAX_RESULT`].
+    /// Its transaction is applied to this facade but must not commit: the
+    /// host discards the facade and replays its journal.
+    ResultTooLarge(usize),
+}
+
+/// Counts the bytes of the JSON written to it, and of that JSON embedded in a
+/// JSON string (as the result's text content).
+#[derive(Default)]
+struct Measure {
+    raw: usize,
+    escaped: usize,
+}
+
+impl std::io::Write for Measure {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.raw += bytes.len();
+        self.escaped += bytes
+            .iter()
+            .map(|&b| match b {
+                b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
+                0..=0x1f => 6,
+                _ => 1,
+            })
+            .sum::<usize>();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The size of [`success`]'s result for `structured`, without building it.
+fn result_size(structured: &Value) -> usize {
+    let mut measure = Measure::default();
+    serde_json::to_writer(&mut measure, structured).expect("measuring cannot fail");
+    measure.raw
+        + measure.escaped
+        + r#"{"content":[{"type":"text","text":""}],"structuredContent":}"#.len()
 }
 
 fn success(structured: Value) -> Outcome {
@@ -794,7 +841,14 @@ impl Facade {
                 Err(e) => return failure(e),
             };
         }
-        success(Value::Object(values))
+        let values = Value::Object(values);
+        if !tool.is_read() {
+            let size = result_size(&values);
+            if size > MAX_RESULT {
+                return Outcome::ResultTooLarge(size);
+            }
+        }
+        success(values)
     }
 
     fn value(&self, alias: &str) -> Result<Value, String> {
