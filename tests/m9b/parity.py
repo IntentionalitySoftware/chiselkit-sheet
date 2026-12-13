@@ -169,6 +169,15 @@ FIXED = [
      ["=SUM(A:A*SUM(INDIRECT(\"B1:B2\")))", "=SUM(A:A*INDIRECT(\"B1\"))", "=SUM(A:A*SUM(OFFSET(B1,0,0,2,1)))",
       "=SUMPRODUCT(A:A*INDIRECT(\"B\"&D3))", "=SUM(A:A*SUM(INDIRECT(\"A:A\")))",
       "=SUM(INDIRECT(\"A:A\")*2)"], False),
+    # Empty values inside the cut expression (an empty IFERROR/IFNA value, an empty implicit
+    # intersection), next to bounded arrays of other heights, and with the first cut column used
+    # down to the sheet's last row (the cut is then not taken).
+    ("empty-values", "col", [*FIVE, ("B1", "3"), ("B2", "4"), ("B3", "5"), ("D1", "TRUE")],
+     ["=SUM(A:A*0+IFERROR(D9,B1:B3))", "=SUM(A:A+IFNA(D9,B1:B2))", "=SUM(A:A*IF(D1,D9,0)+B1:B2)",
+      "=SUMPRODUCT(A:A+IFERROR(D9,B1:B3))", "=SUM(A:A+@C:C)", "=COUNT(A:A+IFERROR(D9,B1:B3))",
+      "=SUM(A:A*0+IFERROR(D9,{1;2;3}))"], True),
+    ("empty-values-last-row", "col", [*FIVE, ("B1", "3"), ("A1048576", "=SUM(B1:B2)")],
+     ["=SUM(A:A+IFERROR(D9,0))", "=SUM(A:A*IFERROR(D9,1))", "=SUMPRODUCT(A:A*(1+@C:C))"], False),
     ("row-sum", "row", ROW5, ["=SUM(1:1*2)", "=SUMPRODUCT((1:1>2)*1:1)", "=SUM($1:$1*Sheet1!1:1)"], False),
     ("row-virtual", "row", ROW5, ["=COUNTIF(1:1*1,0)", "=COLUMNS(1:1*1)", "=AVERAGE(1:1*1)",
                                   "=SUM(--(1:1=\"\"))"], True),

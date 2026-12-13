@@ -48,6 +48,11 @@ PAIRS = [
      "=SUM(A1:A5*SUM(RAND())+IFNA(D9,A1:A5))+RAND()", []),
     ("iferror-array-value", "=SUM(A:A*SUM(RAND())+IFERROR(D1:D2,A:A))+RAND()",
      "=SUM(A1:A5*SUM(RAND())+IFERROR(D1:D2,A1:A5))+RAND()", []),
+    # The empty value stands in as a read of an empty cell below the cut (b4ebe32): filling the
+    # original cell later must recompute both forms alike.
+    ("empty-then-filled", "=SUM(A:A*IFERROR(D9,1)*SUM(RAND()))+RAND()",
+     "=SUM(A1:A5*IFERROR(D9,1)*SUM(RAND()))+RAND()", [("D9", "5"), ("D9", "=1/0"), ("D9", "2")]),
+    ("implicit-empty-then-filled", "=SUM(A:A*(1+@C:C))", "=SUM(A1:A5*(1+@C1:C5))", [("C1", "4")]),
     ("inline-once", "=SUM(A:A*SUM(RAND()))+RAND()", "=SUM(A1:A5*SUM(RAND()))+RAND()", []),
     ("tree-order", "=SUM(A:A*SUM(RAND())-SUM(RAND())*A:A)+SUM(A:A*MAX(RAND(),RAND()))+RAND()",
      "=SUM(A1:A5*SUM(RAND())-SUM(RAND())*A1:A5)+SUM(A1:A5*MAX(RAND(),RAND()))+RAND()", []),
