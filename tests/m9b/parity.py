@@ -142,6 +142,12 @@ FIXED = [
                                      ("C1", "10"), ("C2", "20"), ("C3", "30"), ("C4", "40")],
      ["=XLOOKUP(\"East2\",A:A&B:B,C:C)", "=XLOOKUP(\"North1\",$A:$A&$B:$B,$C:$C)",
       "=XLOOKUP(\"South1\",A:A&B:B,C:C)", "=XLOOKUP(4,B:B*2,C:C)", "=XLOOKUP(\"\",A:A&B:B,C:C)"], True),
+    # A scalar leaf whose own formula broadcasts a column of exactly the cut's height (the used
+    # rows + 1) by a row: evaluated while the whole-column expression runs, it must still compute
+    # (CHIS-89 pin review of a29caef: the cut's 1E6-limit rule leaked into it as #ERROR!).
+    ("cut-height-leaf", "col", [*FIVE, *[(f"D{i}", str(i)) for i in range(1, 11)], ("E1", "1"), ("F1", "2"),
+                                ("C9", "=SUM(D1:D11*E1:F1)")],
+     ["=SUM(A:A*C9)", "=SUMPRODUCT(A:A*C9)", "=MAX(A:A-C9)"], False),
     ("row-sum", "row", ROW5, ["=SUM(1:1*2)", "=SUMPRODUCT((1:1>2)*1:1)", "=SUM($1:$1*Sheet1!1:1)"], False),
     ("row-virtual", "row", ROW5, ["=COUNTIF(1:1*1,0)", "=COLUMNS(1:1*1)", "=AVERAGE(1:1*1)",
                                   "=SUM(--(1:1=\"\"))"], True),

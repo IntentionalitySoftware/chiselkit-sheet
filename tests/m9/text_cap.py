@@ -187,12 +187,28 @@ def generated(seed, count):
     rng = random.Random(seed)
     cases = []
     for name in sorted(PRODUCERS):
+        mine = []
         for i in range(count):
             total = rng.choice((CAP - 1, CAP, CAP + 1, CAP + rng.randrange(2, 2000), rng.randrange(1, CAP),
                                 rng.randrange(CAP, 4 * CAP)))
             formula, text = PRODUCERS[name](rng, total)
             raw = rng.random() < 0.25
-            cases.append((f"gen-{name}-{i}", ("=" + formula) if raw else f"=LEN({formula})", expected(text, raw)))
+            mine.append((f"gen-{name}-{i}", ("=" + formula) if raw else f"=LEN({formula})", expected(text, raw)))
+        # Some producers round the requested length down (SUBSTITUTE repeats a whole number of
+        # times), so a seed can land every draw on one side of the cap. The last case is redrawn
+        # on the missing side, so each producer keeps cases on both sides (checked in controls).
+        over = [c[2] == [VALUE] for c in mine]
+        if name != "text" and count >= 2 and (all(over) or not any(over)):
+            want_over = not over[0]
+            for _ in range(100):
+                total = rng.randrange(CAP + 10, 4 * CAP) if want_over else rng.randrange(1, CAP - 10)
+                formula, text = PRODUCERS[name](rng, total)
+                raw = rng.random() < 0.25
+                if (expected(text, raw) == [VALUE]) == want_over:
+                    mine[-1] = (f"gen-{name}-{count - 1}", ("=" + formula) if raw else f"=LEN({formula})",
+                                expected(text, raw))
+                    break
+        cases += mine
     return cases
 
 
