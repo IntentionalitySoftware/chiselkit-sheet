@@ -101,6 +101,17 @@ XLSX import/export already linked rather than adding bitcode (an estimated floor
 unless a feature truly belongs there, and the strict monotonicity check still holds
 from the new value.
 
+M11's engine-base pins (the `#REF!` forms in the lexer and stringify, docs/contracts/m11.md §8)
+are in every tier. Measured at the lock (1a11f23) and then at the pin head (afafbe1 plus pins):
+
+| Artifact | lock .br | pinned .br | growth | ceiling |
+| --- | ---: | ---: | ---: | ---: |
+| tier0_calc | 209,673 | 210,250 | +577 | 248,000 |
+| tier1_table | 254,084 | 254,866 | +782 | 291,000 |
+| tier2_finance | 271,382 | 272,131 | +749 | 327,000 |
+| tier3_full | 447,978 | 448,692 | +714 | 497,000 |
+| tier3_xlsx | 672,622 | 785,823 | +113,201 (all of M11) | 800,000 |
+
 The frame gate reads the stack-pointer decrements in **optimized** machine
 functions, not a source estimate. The three shared recursive frames
 (`evaluate_node_or_union`, `evaluate_node_in_context`, `evaluate_cell`) must
