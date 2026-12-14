@@ -7,6 +7,7 @@ use crate::{
     expressions::{
         lexer::LexerMode,
         parser::{
+            displace::is_deleted_reference,
             static_analysis::run_static_analysis_on_node,
             stringify::{
                 rename_sheet_in_node, to_english_string, to_localized_string, to_rc_format,
@@ -163,6 +164,9 @@ impl<'a> Model<'a> {
                 // they must be parsed with the English parser regardless of the
                 // user's active language.
                 match self.parse_internal_formula(formula_body, &dummy_ref) {
+                    // Excel's `#REF!$A$5` (a deleted sheet) and `Sheet1!#REF!`
+                    // (deleted cells) are the error #REF!
+                    node if is_deleted_reference(&node) => ParsedDefinedName::Formula(node),
                     // A reference to a sheet that no longer exists
                     Node::WrongReferenceKind { .. }
                     | Node::WrongRangeKind { .. }
