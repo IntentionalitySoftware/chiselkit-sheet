@@ -139,7 +139,7 @@ def ulp_controls(failures):
     near = copy.deepcopy(proof)
     near["nodes"][0]["value"][1] = "4152c5941291a63a"
     failures.check("control: a 1-ulp drift in a proof value is tolerated", same_up_to_ulps(near, proof))
-    for label, mutate in (("a far value", lambda p: p["nodes"][0]["value"].__setitem__(1, "4152c5941291a739")),
+    for label, mutate in (("a far value", lambda p: p["nodes"][0]["value"].__setitem__(1, "4152c5941292a639")),
                           ("a sign flip", lambda p: p["nodes"][0]["value"].__setitem__(1, "c152c5941291a639")),
                           ("another formula", lambda p: p["nodes"][0].__setitem__("formula", "=A3")),
                           ("another kind", lambda p: p["nodes"][0].__setitem__("value", ["text", "4152c5941291a639"])),

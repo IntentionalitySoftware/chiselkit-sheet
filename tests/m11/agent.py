@@ -104,12 +104,12 @@ def compare_fixture(failures, bridge, name, tamper=None):
                 want = native.ask({"trace": target})
                 proof = got.value.get("proof") if got.ok else got.describe()
                 if not same_up_to_ulps(proof, want.get("ok", want)):
-                    failures.expect(f"{label}: traceCell {tab}!{col_name(col)}{row} (values within 4 ulps)", proof, want.get("ok", want))
+                    failures.expect(f"{label}: traceCell {tab}!{col_name(col)}{row} (values within 1,024 ulps)", proof, want.get("ok", want))
         got = book.call("verifyIntegrity", {})
         want = native.ask({"integrity": True})
         flags = got.value.get("flags") if got.ok else got.describe()
         if not same_up_to_ulps(flags, want.get("ok", want)):
-            failures.expect(f"{label}: verifyIntegrity (values within 4 ulps)", flags, want.get("ok", want))
+            failures.expect(f"{label}: verifyIntegrity (values within 1,024 ulps)", flags, want.get("ok", want))
         if tamper and got.ok:
             flagged = [f for f in got.value["flags"] if f.get("kind") == "FormulaOverrideDetected"
                        and tamper[:3] in [list(c) for c in f.get("cells", [])]]

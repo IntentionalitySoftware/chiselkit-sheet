@@ -23,7 +23,7 @@ CORPUS_FORMATS = ["0", "0.00", "#,##0", "#,##0.00", "0%", "0.00%", "0.00E+00", "
 def general_problem(x, shown):
     """Why `shown` is not Excel's General display of x (§3), or None."""
     if not general_ok(shown):
-        return "longer than 11 characters or 10 significant digits"
+        return "longer than 11 characters, not counting a leading minus"
     if x == 0:
         return None if shown == "0" else "zero is 0"
     try:
