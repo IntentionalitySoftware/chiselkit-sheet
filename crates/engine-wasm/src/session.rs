@@ -55,7 +55,9 @@ fn host(request: &Value) -> Result<(i64, u64)> {
 
 fn replay_header(record: &Value, tx: u64) -> Result<()> {
     let version = record["version"].as_u64().ok_or(INVALID)?;
-    if version != REPLAY_VERSION as u64 && version != 2 {
+    // Version 2 (M11): a transaction of ordered entries, never a base or an M8 delta.
+    let entries = tx > 0 && record["entries"].is_array() && record.get("edits").is_none();
+    if version != REPLAY_VERSION as u64 && !(version == 2 && entries) {
         return Err("ReplayVersion");
     }
     if text(record, "tx_id")? != tx.to_string() {
