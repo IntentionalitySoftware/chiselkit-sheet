@@ -217,8 +217,21 @@ function engineFailure(code: string): Failure {
 
 let engine: Engine | undefined;
 function liveEngine(): Engine {
-  if (!engine || engine.lost) engine = new Engine();
+  if (!engine || engine.lost) {
+    engine = new Engine();
+    BENCH.engines++;
+  }
   return engine;
+}
+
+// bench-tiers only: per-isolate probes read by the staging caller.
+const BENCH = { isolate: "", engines: 0, objects: 0, calls: 0, born: 0 };
+function benchIsolate(): string {
+  if (!BENCH.isolate) {
+    BENCH.isolate = crypto.randomUUID();
+    BENCH.born = Date.now();
+  }
+  return BENCH.isolate;
 }
 
 // ---------------------------------------------------------------------------
@@ -394,6 +407,16 @@ export class Sheets extends WorkerEntrypoint<Env> implements C.SheetsContract {
   apply(ctx: C.SheetContext, input: C.ApplyInput): Reply<C.ApplyValue> { return dispatch(this.env, "apply", ctx, input) as Reply<C.ApplyValue>; }
   export(ctx: C.SheetContext, input: C.ExportInput): Reply<C.ExportValue> { return dispatch(this.env, "export", ctx, input) as Reply<C.ExportValue>; }
   lastEdited(ctx: C.SheetContext, input: C.LastEditedInput): Reply<C.LastEditedValue> { return dispatch(this.env, "lastEdited", ctx, input) as Reply<C.LastEditedValue>; }
+  /** bench-tiers only: probes on the object named by `workbook`. */
+  async bench(workbook: string, op: string, arg?: unknown): Promise<unknown> {
+    const entry = benchIsolate();
+    const stub = this.env.WORKBOOKS.get(this.env.WORKBOOKS.idFromName(workbook));
+    try {
+      return { entry, round: (this.env as unknown as { BENCH_ROUND?: string }).BENCH_ROUND, result: await stub.bench(op, arg) };
+    } catch (error) {
+      return { entry, error: String((error as Error)?.message ?? error).slice(0, 300) };
+    }
+  }
   destroy(ctx: C.SheetContext, input: C.DestroyInput): Reply<C.DestroyValue> { return dispatch(this.env, "destroy", ctx, input) as Reply<C.DestroyValue>; }
 }
 
@@ -419,6 +442,44 @@ export class WorkbookObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    BENCH.objects++;
+  }
+
+  /** bench-tiers only: stats, abort, dump and load of this object's storage. */
+  async bench(op: string, arg?: unknown): Promise<unknown> {
+    const isolate = benchIsolate();
+    const e = engine as unknown as { lost: boolean; api?: Api; handles: Map<string, unknown> } | undefined;
+    const stats = () => ({
+      isolate, born: BENCH.born, engines: BENCH.engines, objects: BENCH.objects, calls: BENCH.calls,
+      wasmBytes: e && !e.lost && e.api ? e.api.memory.buffer.byteLength : null,
+      handles: e ? e.handles.size : null, session: this.session !== undefined, head: this.head,
+    });
+    if (op === "stats") return stats();
+    if (op === "abort") this.ctx.abort("bench");
+    if (op === "dump") {
+      const out: Record<string, unknown[]> = {};
+      for (const { name } of this.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().filter((t) => !t.name.startsWith("_cf") && !t.name.startsWith("sqlite"))) {
+        out[name] = this.sql.exec(`SELECT * FROM ${name}`).toArray();
+      }
+      return out;
+    }
+    if (op === "load") {
+      const tables = arg as Record<string, Record<string, unknown>[]>;
+      await this.ctx.blockConcurrencyWhile(async () => {
+        this.ctx.storage.transactionSync(() => {
+          this.createTables();
+          for (const [name, rows] of Object.entries(tables)) {
+            for (const row of rows) {
+              const keys = Object.keys(row);
+              this.sql.exec(`INSERT INTO ${name}(${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`, ...keys.map((k) => row[k] as SqlStorageValue));
+            }
+          }
+        });
+        await this.ctx.storage.sync();
+      });
+      return stats();
+    }
+    return { error: "unknown bench op " + op };
   }
 
   private host(): Host {
@@ -445,6 +506,7 @@ export class WorkbookObject extends DurableObject<Env> {
   }
 
   async call(method: Method, ctx: Context, input: Input): Promise<Outcome> {
+    BENCH.calls++;
     return this.ctx.blockConcurrencyWhile(async () => {
       try {
         return await this.serve(method, ctx, input);

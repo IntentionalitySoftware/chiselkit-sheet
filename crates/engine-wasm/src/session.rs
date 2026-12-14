@@ -1,17 +1,22 @@
 //! Session ABI 1 and its base-plus-journal format. The host owns persistence.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "xlsx_io")]
 use std::io::Cursor;
 
 use engine_core::{session::Definition, CellChange, MutationDiff, Workbook};
+#[cfg(feature = "xlsx_io")]
 use ironcalc::{
     export::save_xlsx_to_writer_with_calc,
     import::{load_calc_properties_from_xlsx_bytes, load_from_xlsx_bytes, CalcProperties},
 };
+#[cfg(not(feature = "xlsx_io"))]
+#[derive(Default)]
+struct CalcProperties;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "xlsx_io"))]
 mod binding_property;
 
 pub const SESSION_ABI: u32 = 1;
@@ -165,7 +170,10 @@ impl Sessions {
                     .map(|n| {
                         let definition = match n.definition {
                             Definition::Formula(formula) => formula.to_owned(),
+                            #[cfg(feature = "xlsx_io")]
                             Definition::Lambda(f) => ironcalc::export::lambda_definition(f),
+                            #[cfg(not(feature = "xlsx_io"))]
+                            Definition::Lambda(_) => String::from("LAMBDA"),
                         };
                         json!({
                             "name": n.name,
@@ -203,6 +211,9 @@ impl Sessions {
                 let diff = session.apply(request)?;
                 return applied(&diff, &session.base_id, request);
             }
+            #[cfg(not(feature = "xlsx_io"))]
+            "export" => return Err("ExportFailed"),
+            #[cfg(feature = "xlsx_io")]
             "export" => {
                 return save_xlsx_to_writer_with_calc(
                     book.model(),
@@ -245,6 +256,9 @@ impl Sessions {
                 Workbook::new().map_err(|_| "InvalidEdit")?,
                 CalcProperties::default(),
             ),
+            #[cfg(not(feature = "xlsx_io"))]
+            "xlsx" => return Err("InvalidXlsx"),
+            #[cfg(feature = "xlsx_io")]
             "xlsx" => {
                 let file = load_from_xlsx_bytes(xlsx, "workbook", "en", "UTC")
                     .map_err(|e| engine_error(&e.to_string(), "InvalidXlsx"))?;

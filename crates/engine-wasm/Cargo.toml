@@ -16,7 +16,9 @@ tier1_table = ["tier0_calc", "engine-core/tier1_table"]
 tier2_finance = ["tier1_table", "engine-core/tier2_finance"]
 tier3_full = ["tier2_finance", "engine-core/tier3_full"]
 # .xlsx import/export (ZIP/XML). Only the full product carries it.
-xlsx_io = ["tier3_full", "dep:engine-xlsx", "engine-core/workbook_sessions", "dep:serde_json", "dep:sha2"]
+xlsx_io = ["tier3_full", "sessions", "dep:engine-xlsx"]
+# bench-tiers only: the session ABI without .xlsx import/export, for any tier.
+sessions = ["engine-core/workbook_sessions", "dep:serde_json", "dep:sha2"]
 
 [dependencies]
 engine-core = { path = "../engine-core", default-features = false }

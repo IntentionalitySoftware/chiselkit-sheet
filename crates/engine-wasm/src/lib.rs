@@ -15,9 +15,9 @@
 //! .xlsx file, the output the exported .xlsx after recalculation.
 
 mod json;
-#[cfg(feature = "xlsx_io")]
+#[cfg(feature = "sessions")]
 mod session;
-#[cfg(feature = "xlsx_io")]
+#[cfg(feature = "sessions")]
 pub use session::{Sessions, SESSION_ABI};
 
 use engine_core::{CellValue, Workbook};
@@ -109,7 +109,7 @@ mod abi {
     thread_local! {
         static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
         static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-        #[cfg(feature = "xlsx_io")]
+        #[cfg(feature = "sessions")]
         static SESSIONS: RefCell<super::Sessions> = RefCell::new(super::Sessions::default());
     }
 
@@ -158,13 +158,13 @@ mod abi {
         OUTPUT.with(|o| o.borrow().as_ptr())
     }
 
-    #[cfg(feature = "xlsx_io")]
+    #[cfg(feature = "sessions")]
     #[no_mangle]
     pub extern "C" fn ck_session_version() -> u32 {
         super::SESSION_ABI
     }
 
-    #[cfg(feature = "xlsx_io")]
+    #[cfg(feature = "sessions")]
     #[no_mangle]
     pub extern "C" fn ck_session(ptr: *const u8, json_len: usize, file_len: usize) -> usize {
         INPUT.with(|i| {

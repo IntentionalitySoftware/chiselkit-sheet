@@ -23,7 +23,7 @@ const commit = output("git", ["rev-parse", "HEAD"]);
 // The M5 production build of the XLSX tier (tests/m5/wasm/build.py).
 const wasmTarget = join(target, "m10-engine");
 run("cargo", ["build", "--release", "-p", "engine-wasm", "--target", "wasm32-unknown-unknown", "--no-default-features",
-  "--features", "tier3_full,xlsx_io", "--target-dir", wasmTarget], {
+  "--features", process.env.BENCH_FEATURES ?? "tier3_full,xlsx_io", "--target-dir", wasmTarget], {
   ...process.env,
   CARGO_PROFILE_RELEASE_LTO: "true", CARGO_PROFILE_RELEASE_PANIC: "abort", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1",
   CARGO_PROFILE_RELEASE_OPT_LEVEL: "z", CARGO_PROFILE_RELEASE_DEBUG: "0", CARGO_PROFILE_RELEASE_STRIP: "none",
@@ -31,7 +31,7 @@ run("cargo", ["build", "--release", "-p", "engine-wasm", "--target", "wasm32-unk
 });
 const built = join(wasmTarget, "wasm32-unknown-unknown", "release", "engine_wasm.wasm");
 
-const dist = join(here, "dist");
+const dist = resolve(process.env.BENCH_DIST ?? join(here, "dist"));
 const gen = join(here, "build");
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
