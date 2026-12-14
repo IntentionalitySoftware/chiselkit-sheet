@@ -2,7 +2,11 @@
 CanvasView's erase): a tombstone first, then every method answers Deleted; a
 retried destroy is a no-op success; nothing can recreate the workbook; and
 its data is gone from storage, also across cold opens, concurrent retries and
-a crash in the middle of a destroy."""
+a crash in the middle of a destroy. A destroy whose registry call fails without
+the object resetting (CHIS-94 F1: the registry rejects, or commits and the reply
+is lost; tests/m10/trap-entry.mjs) leaves nothing served in the same wake: an
+apply to the created workbook is not acknowledged and a create of a
+never-created one does not succeed."""
 
 import os
 import random
@@ -13,8 +17,8 @@ import threading
 import time
 from pathlib import Path
 
-from common import (Failures, Observer, Workerd, b, build, contract, ctx, databases, journal, new_workbook, stage,
-                    tables, HOST)
+from common import (Failures, Observer, Workerd, b, build, contract, ctx, databases, journal, new_workbook, session,
+                    stage, tables, HOST)
 
 SEED = int(os.environ.get("M10_SEED", "0") or 0) or random.SystemRandom().randrange(1, 2**62)
 
@@ -151,7 +155,43 @@ def main():
         for marker in victims:
             failures.expect(f"crashed destroy {marker}: data gone", files_containing(state, marker), [])
         observer.merge_into(failures)
+        registry_failures(Path(tmp), failures)
     return failures.report("destroy")
+
+
+def registry_failures(tmp, failures):
+    """CHIS-94 F1: the registry call of a destroy fails and the object is not reset, so the
+    same wake goes on serving. A crash resets the object; this does not."""
+    bridge, server = session(tmp / "registry", trap=True, state=tmp / "registry-state")
+    injected = lambda: bridge.control("stats")["outcome"].get("registryFailures", 0)
+    try:
+        for mode in ("refused", "lost"):
+            workbook, marker = new_workbook(), "F1" + mode.upper()
+            failures.check(f"F1 {mode}: create", bridge.call("create", ctx(workbook), {}).ok)
+            failures.check(f"F1 {mode}: write", bridge.call("apply", ctx(workbook), marked(marker, 1)).ok)
+            before = injected()
+            failures.check(f"F1 {mode}: arm", bridge.control("armRegistry", mode)["outcome"])
+            destroyed = bridge.call("destroy", ctx(workbook), {})
+            failures.expect(f"F1 {mode}: the registry failure was injected into the destroy", injected() - before, 1)
+            after = bridge.call("apply", ctx(workbook), marked(marker, 2))
+            failures.check(f"F1 {mode}: an apply in the same wake after the failed destroy is not acknowledged",
+                           not after.ok, (destroyed.describe(), after.describe()))
+            retry = bridge.call("destroy", ctx(workbook), {})
+            failures.check(f"F1 {mode}: the destroy retry succeeds", retry.ok, retry.describe())
+            every_method(bridge, workbook, failures, f"F1 {mode}: after the retry")
+        never = new_workbook()
+        before = injected()
+        failures.check("F1 never created: arm", bridge.control("armRegistry", "lost")["outcome"])
+        destroyed = bridge.call("destroy", ctx(never), {})
+        failures.expect("F1 never created: the lost registry reply was injected", injected() - before, 1)
+        created = bridge.call("create", ctx(never), {})
+        failures.check("F1 never created: a create in the same wake after the destroy's registry reply was lost "
+                       "does not succeed", not created.ok, (destroyed.describe(), created.describe()))
+        retry = bridge.call("destroy", ctx(never), {})
+        failures.check("F1 never created: the destroy retry succeeds", retry.ok, retry.describe())
+        every_method(bridge, never, failures, "F1 never created: after the retry")
+    finally:
+        server.stop()
 
 
 def _quiet(function, *args):

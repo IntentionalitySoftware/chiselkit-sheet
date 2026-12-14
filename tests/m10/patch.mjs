@@ -7,7 +7,7 @@
 // and poisons its instance: the same observable state as a Rust abort.
 // Nothing here changes how the Worker serves requests when not armed.
 export const stats = { instances: 0, traps: 0, injected: 0, poisonedCalls: 0, calls: 0 };
-export const arming = { trap: -1, overload: 0 };
+export const arming = { trap: -1, overload: 0, registry: [] };
 
 const RealInstance = WebAssembly.Instance;
 const realInstantiate = WebAssembly.instantiate;

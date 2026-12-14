@@ -3,8 +3,13 @@
 // is observed. The Sheets entrypoint is the production class with its
 // WORKBOOKS binding wrapped: when an overload is armed, the next N stub calls
 // reject with the errors Cloudflare documents for an overloaded or reset
-// Durable Object. Control (a second entrypoint, bound only to the test caller)
-// arms traps and overloads and reports the counters.
+// Durable Object. The WorkbookObject class is the production class with its own
+// WORKBOOKS binding wrapped the same way for the tombstone registry: when a
+// registry failure is armed, the next markTombstone call either rejects before
+// reaching the registry ("refused") or reaches it, commits, and then rejects as
+// a lost reply ("lost"), without resetting the calling object (CHIS-94 F1).
+// Control (a second entrypoint, bound only to the test caller) arms traps,
+// overloads and registry failures and reports the counters.
 import { arming, stats } from "./patch.mjs";
 import * as production from "./sheets.mjs";
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -46,7 +51,37 @@ function namespace(real) {
   });
 }
 
-export const WorkbookObject = production.WorkbookObject;
+function registryNamespace(real) {
+  return new Proxy(real, {
+    get(target, name) {
+      const value = Reflect.get(target, name);
+      if (name === "get" || name === "getByName") return (...args) => registryStub(Reflect.apply(value, target, args));
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+function registryStub(real) {
+  return new Proxy(real, {
+    get(target, name) {
+      const value = Reflect.get(target, name);
+      if (name !== "markTombstone" || typeof value !== "function") return value;
+      return async (...args) => {
+        const mode = arming.registry.shift();
+        if (mode === undefined) return Reflect.apply(value, target, args);
+        stats.registryFailures = (stats.registryFailures ?? 0) + 1;
+        if (mode === "lost") await Reflect.apply(value, target, args);
+        throw Object.assign(new Error("Network connection lost."), { retryable: true });
+      };
+    },
+  });
+}
+
+export class WorkbookObject extends production.WorkbookObject {
+  constructor(ctx, env) {
+    super(ctx, { ...env, WORKBOOKS: registryNamespace(env.WORKBOOKS) });
+  }
+}
 
 export class Sheets extends production.Sheets {
   constructor(ctx, env) {
@@ -63,8 +98,12 @@ export class Control extends WorkerEntrypoint {
     arming.overload = count;
     return true;
   }
+  armRegistry(...modes) {
+    arming.registry = modes.filter((mode) => mode === "lost" || mode === "refused");
+    return arming.registry.length === modes.length;
+  }
   stats() {
-    return { ...stats, armedTrap: arming.trap, armedOverload: arming.overload };
+    return { ...stats, armedTrap: arming.trap, armedOverload: arming.overload, armedRegistry: [...arming.registry] };
   }
 }
 
