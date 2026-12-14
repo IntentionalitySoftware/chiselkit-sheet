@@ -1,0 +1,56 @@
+t0 small load [23, 21] edits ok 200
+t0 table load [74, 22] edits ok 200
+t0 dcf load [432] edits ok 300
+t0 0 [('probe', 3), ('new', 19), ('small', 13), ('table', 234), ('dcf', 1214)] warm [0, 0, 1] {'VmHWM': 128933888, 'VmRSS': 128344064}
+t0 1 [('new', 25), ('small', 13), ('table', 189), ('dcf', 1257), ('probe', 0)] warm [0, 0, 1] {'VmHWM': 128487424, 'VmRSS': 127340544}
+t0 2 [('small', 31), ('table', 207), ('dcf', 1202), ('probe', 1), ('new', 5)] warm [0, 1, 0] {'VmHWM': 128811008, 'VmRSS': 128593920}
+t0 3 [('table', 191), ('dcf', 1308), ('probe', 0), ('new', 5), ('small', 3)] warm [0, 0, 0] {'VmHWM': 130482176, 'VmRSS': 130482176}
+t0 4 [('dcf', 1401), ('probe', 0), ('new', 7), ('small', 7), ('table', 155)] warm [0, 0, 1] {'VmHWM': 126148608, 'VmRSS': 126148608}
+t0 5 [('probe', 1), ('new', 17), ('small', 15), ('table', 198), ('dcf', 1189)] warm [0, 0, 1] {'VmHWM': 126197760, 'VmRSS': 125972480}
+t0 6 [('new', 32), ('small', 23), ('table', 193), ('dcf', 1288), ('probe', 0)] warm [1, 0, 0] {'VmHWM': 126750720, 'VmRSS': 126529536}
+t0 7 [('small', 47), ('table', 199), ('dcf', 1207), ('probe', 1), ('new', 8)] warm [1, 0, 1] {'VmHWM': 125640704, 'VmRSS': 125435904}
+t1 small load [18, 29] edits ok 200
+t1 table load [68, 21] edits ok 200
+t1 dcf load [458] edits ok 300
+t1 0 [('probe', 3), ('new', 19), ('small', 15), ('table', 207), ('dcf', 1236)] warm [1, 0, 0] {'VmHWM': 132333568, 'VmRSS': 131571712}
+t1 1 [('new', 19), ('small', 15), ('table', 207), ('dcf', 1219), ('probe', 0)] warm [1, 0, 0] {'VmHWM': 132411392, 'VmRSS': 132001792}
+t1 2 [('small', 50), ('table', 227), ('dcf', 1215), ('probe', 1), ('new', 5)] warm [0, 0, 1] {'VmHWM': 129368064, 'VmRSS': 129368064}
+t1 3 [('table', 192), ('dcf', 1227), ('probe', 1), ('new', 5), ('small', 3)] warm [1, 0, 0] {'VmHWM': 135139328, 'VmRSS': 134692864}
+t1 4 [('dcf', 1362), ('probe', 1), ('new', 7), ('small', 3), ('table', 109)] warm [1, 0, 0] {'VmHWM': 127352832, 'VmRSS': 127352832}
+t1 5 [('probe', 1), ('new', 23), ('small', 29), ('table', 213), ('dcf', 1204)] warm [0, 0, 1] {'VmHWM': 130748416, 'VmRSS': 130506752}
+t1 6 [('new', 18), ('small', 14), ('table', 206), ('dcf', 1171), ('probe', 1)] warm [0, 1, 0] {'VmHWM': 132386816, 'VmRSS': 131657728}
+t1 7 [('small', 25), ('table', 232), ('dcf', 1235), ('probe', 0), ('new', 6)] warm [0, 0, 1] {'VmHWM': 133660672, 'VmRSS': 133660672}
+t2 small load [20, 17] edits ok 200
+t2 table load [84, 22] edits ok 200
+t2 dcf load [425] edits ok 300
+t2 0 [('probe', 8), ('new', 52), ('small', 91), ('table', 732), ('dcf', 3007)] warm [1, 0, 0] {'VmHWM': 149733376, 'VmRSS': 147886080}
+t2 1 [('new', 23), ('small', 56), ('table', 285), ('dcf', 1300), ('probe', 0)] warm [1, 0, 0] {'VmHWM': 150499328, 'VmRSS': 150204416}
+t2 2 [('small', 27), ('table', 278), ('dcf', 1455), ('probe', 1), ('new', 7)] warm [1, 1, 1] {'VmHWM': 146042880, 'VmRSS': 146042880}
+t2 3 [('table', 202), ('dcf', 1376), ('probe', 1), ('new', 5), ('small', 3)] warm [1, 0, 0] {'VmHWM': 145248256, 'VmRSS': 144609280}
+t2 4 [('dcf', 1442), ('probe', 0), ('new', 6), ('small', 6), ('table', 137)] warm [0, 1, 0] {'VmHWM': 146685952, 'VmRSS': 145158144}
+t2 5 [('probe', 2), ('new', 31), ('small', 16), ('table', 239), ('dcf', 1268)] warm [1, 0, 0] {'VmHWM': 140345344, 'VmRSS': 139677696}
+t2 6 [('new', 18), ('small', 16), ('table', 246), ('dcf', 1218), ('probe', 1)] warm [0, 0, 1] {'VmHWM': 141029376, 'VmRSS': 140742656}
+t2 7 [('small', 27), ('table', 284), ('dcf', 1318), ('probe', 1), ('new', 5)] warm [0, 0, 1] {'VmHWM': 148590592, 'VmRSS': 148590592}
+t3full small load [17, 33] edits ok 200
+t3full table load [125, 62] edits ok 200
+t3full dcf load [434] edits ok 300
+t3full 0 [('probe', 2), ('new', 20), ('small', 35), ('table', 298), ('dcf', 1528)] warm [1, 0, 0] {'VmHWM': 216629248, 'VmRSS': 209813504}
+t3full 1 [('new', 31), ('small', 32), ('table', 278), ('dcf', 1579), ('probe', 0)] warm [1, 0, 0] {'VmHWM': 213315584, 'VmRSS': 208171008}
+t3full 2 [('small', 61), ('table', 356), ('dcf', 1550), ('probe', 1), ('new', 6)] warm [0, 1, 0] {'VmHWM': 211083264, 'VmRSS': 207089664}
+t3full 3 [('table', 223), ('dcf', 1488), ('probe', 1), ('new', 8), ('small', 9)] warm [1, 0, 1] {'VmHWM': 215117824, 'VmRSS': 210403328}
+t3full 4 [('dcf', 1645), ('probe', 0), ('new', 5), ('small', 5), ('table', 137)] warm [1, 0, 0] {'VmHWM': 221339648, 'VmRSS': 204779520}
+t3full 5 [('probe', 1), ('new', 17), ('small', 43), ('table', 286), ('dcf', 1556)] warm [0, 1, 0] {'VmHWM': 213925888, 'VmRSS': 208703488}
+t3full 6 [('new', 30), ('small', 45), ('table', 441), ('dcf', 4483), ('probe', 0)] warm [1, 0, 0] {'VmHWM': 213610496, 'VmRSS': 182878208}
+t3full 7 [('small', 48), ('table', 313), ('dcf', 1644), ('probe', 1), ('new', 11)] warm [0, 1, 0] {'VmHWM': 210800640, 'VmRSS': 205234176}
+t3xlsx small load [17, 31] edits ok 200
+t3xlsx table load [219, 97] edits ok 200
+t3xlsx dcf load [410] edits ok 300
+t3xlsx dcfx load [587] edits ok 300
+t3xlsx 0 [('probe', 3), ('new', 17), ('small', 44), ('table', 464), ('dcf', 1460), ('dcfx', 1801)] warm [0, 1, 0, 0] {'VmHWM': 212873216, 'VmRSS': 212074496}
+t3xlsx 1 [('new', 20), ('small', 42), ('table', 442), ('dcf', 2033), ('dcfx', 5195), ('probe', 1)] warm [1, 0, 0, 3] {'VmHWM': 213204992, 'VmRSS': 189603840}
+t3xlsx 2 [('small', 50), ('table', 377), ('dcf', 1930), ('dcfx', 1845), ('probe', 1), ('new', 5)] warm [1, 0, 0, 1] {'VmHWM': 216092672, 'VmRSS': 216092672}
+t3xlsx 3 [('table', 226), ('dcf', 1355), ('dcfx', 1560), ('probe', 0), ('new', 6), ('small', 3)] warm [0, 0, 1, 0] {'VmHWM': 220573696, 'VmRSS': 220573696}
+t3xlsx 4 [('dcf', 1577), ('dcfx', 1527), ('probe', 1), ('new', 8), ('small', 8), ('table', 132)] warm [1, 0, 0, 1] {'VmHWM': 220053504, 'VmRSS': 213282816}
+t3xlsx 5 [('dcfx', 1809), ('probe', 1), ('new', 7), ('small', 7), ('table', 131), ('dcf', 1187)] warm [0, 0, 0, 1] {'VmHWM': 217907200, 'VmRSS': 214605824}
+t3xlsx 6 [('probe', 1), ('new', 15), ('small', 31), ('table', 285), ('dcf', 1352), ('dcfx', 1612)] warm [1, 0, 0, 0] {'VmHWM': 218263552, 'VmRSS': 218263552}
+t3xlsx 7 [('new', 21), ('small', 42), ('table', 321), ('dcf', 1573), ('dcfx', 1504), ('probe', 1)] warm [0, 1, 0, 0] {'VmHWM': 216858624, 'VmRSS': 216858624}

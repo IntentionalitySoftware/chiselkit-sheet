@@ -1,0 +1,18 @@
+{"tier": "t0", "kind": "small", "wb": "wb_95edaf9aafc2d56910b84c8e59ecddbb", "load": [{"ms": 593, "ok": true, "tx": "0"}, {"ms": 56, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267702.2460608}
+{"tier": "t0", "kind": "table", "wb": "wb_6d1489dda64b8a970a76ce629d7ca68f", "load": [{"ms": 537, "ok": true, "tx": "0"}, {"ms": 83, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267711.4258466}
+{"tier": "t0", "kind": "small", "wb": "wb_0945106a989c0ba674c953c1bc516a3b", "load": [{"ms": 350, "ok": true, "tx": "0"}, {"ms": 61, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267732.977769}
+{"tier": "t0", "kind": "table", "wb": "wb_e6a8faf8e6c12831f775df8c9c328dfc", "load": [{"ms": 522, "ok": true, "tx": "0"}, {"ms": 66, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267741.819778}
+{"tier": "t0", "kind": "dcf", "wb": "wb_2c1e822012cdf2029739b103af542703", "load": [{"ms": 2034, "ok": true, "tx": "0"}], "at": 1797267754.2568958}
+{"tier": "t1", "kind": "small", "wb": "wb_6382b1214b457d5b686e4dcddcdf50dd", "load": [{"ms": 304, "ok": true, "tx": "0"}, {"ms": 76, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267793.28195}
+{"tier": "t1", "kind": "table", "wb": "wb_9f72b779e21cc63faa36504c0ab310cc", "load": [{"ms": 718, "ok": true, "tx": "0"}, {"ms": 82, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267802.929634}
+{"tier": "t1", "kind": "dcf", "wb": "wb_d36d8006362dc3a54e827a3e33e81c17", "load": [{"ms": 1693, "ok": true, "tx": "0"}], "at": 1797267818.804262}
+{"tier": "t2", "kind": "small", "wb": "wb_dec694c3df32195c1e1f24721dcb633c", "load": [{"ms": 409, "ok": true, "tx": "0"}, {"ms": 88, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267859.6319602}
+{"tier": "t2", "kind": "table", "wb": "wb_526094ebc8fa0203ddf6d1f06f001bfb", "load": [{"ms": 562, "ok": true, "tx": "0"}, {"ms": 109, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267869.8152928}
+{"tier": "t2", "kind": "dcf", "wb": "wb_162c01628111aa9d93f234af31047d72", "load": [{"ms": 1303, "ok": true, "tx": "0"}], "at": 1797267886.009032}
+{"tier": "t3full", "kind": "small", "wb": "wb_314f5496d3a5de2f112997e2bc264b6f", "load": [{"ms": 490, "ok": true, "tx": "0"}, {"ms": 77, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267926.976501}
+{"tier": "t3full", "kind": "table", "wb": "wb_261adc489a9d60faf5fa70de8f944f3b", "load": [{"ms": 642, "ok": true, "tx": "0"}, {"ms": 158, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267936.7218463}
+{"tier": "t3full", "kind": "dcf", "wb": "wb_866cc8589df8f7e7e0a2ad51e99c37f7", "load": [{"ms": 1550, "ok": true, "tx": "0"}], "at": 1797267953.1391938}
+{"tier": "t3xlsx", "kind": "small", "wb": "wb_fad11faf77ca1e2ad21ab90252725723", "load": [{"ms": 755, "ok": true, "tx": "0"}, {"ms": 75, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267991.502144}
+{"tier": "t3xlsx", "kind": "table", "wb": "wb_4dc0188ba4be145aa543c8effbeb0b82", "load": [{"ms": 728, "ok": true, "tx": "0"}, {"ms": 94, "ok": true, "tx": "1", "recomputed": 0}], "at": 1797267999.1248903}
+{"tier": "t3xlsx", "kind": "dcf", "wb": "wb_d702099b6714a931dc5108c26b8c4ce9", "load": [{"ms": 1330, "ok": true, "tx": "0"}], "at": 1797268014.23968}
+{"tier": "t3xlsx", "kind": "dcfx", "wb": "wb_0f98a3a28a57941136cd06bd73a1d6b5", "load": [{"ms": 2251, "ok": true, "tx": "0"}], "at": 1797268057.9173932}
