@@ -261,6 +261,17 @@ impl<'a> Model<'a> {
             }
         };
 
+        // statrs inverts the regularized beta function from the square of the
+        // tail probability: below about 1E-162 it underflows to 0 and statrs
+        // panics, so F.INV that deep in the tail is #NUM!.
+        if p > 0.0 && p * p == 0.0 {
+            return CalcResult::new_error(
+                Error::NUM,
+                cell,
+                "probability is too small in F.INV".to_string(),
+            );
+        }
+
         let x = dist.inverse_cdf(p);
         if x.is_nan() || x.is_infinite() || x < 0.0 {
             return CalcResult::new_error(Error::NUM, cell, "Invalid result for F.INV".to_string());

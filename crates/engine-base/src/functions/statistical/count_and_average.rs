@@ -3,6 +3,7 @@ use std::cmp::Ordering;
 use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
 use crate::number_format::parse_finite_number;
+use crate::whole_columns::WholeColumns;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -18,7 +19,29 @@ impl<'a> Model<'a> {
         F: FnMut(f64),
     {
         for arg in args {
-            match self.evaluate_node_in_context(arg, cell) {
+            // M9b: an element-wise expression over whole columns
+            let value = match self.whole_columns(arg, cell, false) {
+                Some(WholeColumns::Lines(lines)) => {
+                    for value in lines.iter().flatten() {
+                        match value {
+                            ArrayNode::Number(value) => f(*value),
+                            ArrayNode::Boolean(b) => f(if *b { 1.0 } else { 0.0 }),
+                            ArrayNode::Error(error) => {
+                                return Err(CalcResult::Error {
+                                    error: error.clone(),
+                                    origin: cell,
+                                    message: "Error in array".to_string(),
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                Some(WholeColumns::Value(value)) => value,
+                None => self.evaluate_node_in_context(arg, cell),
+            };
+            match value {
                 CalcResult::Number(value) => {
                     f(value);
                 }
@@ -340,7 +363,20 @@ impl<'a> Model<'a> {
         }
         let mut result = 0.0;
         for arg in args {
-            match self.evaluate_node_in_context(arg, cell) {
+            // M9b: an element-wise expression over whole columns
+            let value = match self.whole_columns(arg, cell, false) {
+                Some(WholeColumns::Lines(lines)) => {
+                    result += lines
+                        .iter()
+                        .flatten()
+                        .filter(|node| matches!(node, ArrayNode::Number(_)))
+                        .count() as f64;
+                    continue;
+                }
+                Some(WholeColumns::Value(value)) => value,
+                None => self.evaluate_node_in_context(arg, cell),
+            };
+            match value {
                 CalcResult::Number(_) => {
                     result += 1.0;
                 }

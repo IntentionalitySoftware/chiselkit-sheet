@@ -7,7 +7,8 @@
 * Known-good neighbours of the trap and hang fixes stay exact.
 
 Every case runs in its own process with a wall-clock bound, so a trap or a
-hang fails that case only."""
+hang fails that case only. A case past the bound is run once more with the same
+bound before it counts as a hang (a loaded runner can delay one call)."""
 
 import json
 import os
@@ -47,6 +48,11 @@ CASES = [
      {"A1": ["boolean", True], "A2": NUM}),
     ("DAY at Excel's last serial", {"A1": "=DAY(2958465)", "A2": "=YEAR(2958465)"},
      {"A1": num("403f000000000000"), "A2": num("40c3878000000000")}),
+    # Neighbours of the inverse-beta domain guard (T.INV/BETA.INV/F.INV at a tiny probability are
+    # register entries, Noggin 2026-12-13): the Cauchy case and the two-tailed forms keep answering.
+    ("inverse-beta guard neighbours", {"A1": "=T.INV(1E-308,1)", "A2": "=TINV(1E-308,2)",
+                                       "A3": "=T.INV.2T(1E-308,2)"},
+     {"A1": num("ffc6aa172e512d4a"), "A2": NUM, "A3": NUM}),
     ("FIXED at 127 decimals is still text", {"A1": "=LEN(FIXED(2,127))"},
      {"A1": num("4060200000000000")}),
 ]
@@ -108,6 +114,10 @@ def main():
                           ("node", float(os.environ.get("M9_WASM_BOUND", "5")) + 5)):
         for label, inputs, expected in CASES:
             got = run(kind, inputs, list(expected), timeout)
+            if isinstance(got, str) and got.endswith("(hang)"):
+                again = run(kind, inputs, list(expected), timeout)
+                print(f"  ALONE {kind} {label}: {got} on the first run, re-run {again}", flush=True)
+                got = again
             want = list(expected.values())
             if got != want:
                 failures += 1

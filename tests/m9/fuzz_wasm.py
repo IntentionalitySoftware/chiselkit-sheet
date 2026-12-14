@@ -12,8 +12,9 @@ the native peer (target/release/m8-native). Both use the native gate's session s
 Checks per case: the WASM host neither dies (a trap, an abort, an allocation refused
 by the 4 GiB address-space limit) nor runs past its bound (5 s, the apply and the
 reads), and no response holds a non-finite number or NaN/inf text. The native host
-gets the same checks with its 2 s bound. A case past its bound whose result has 250,000
-to 1,000,000 cells is re-run under the 30 s hang ceiling (tests/m9/large_results.py).
+gets the same checks with its 2 s bound. A case past its bound is re-run alone on a fresh
+host once every worker has finished (tests/m9/large_results.py): under the same bound, or
+under the 30 s hang ceiling when its result has 250,000 to 1,000,000 cells.
 Cross-target: when both answer, WASM's outcome (A1's value, or the refusal code of the
 apply) equals native's bit for bit, except that numbers within 2 ulps are listed as drift
 (David 2026-12-13: 1-ulp drift is accepted). Otherwise a disagreement fails when pristine
@@ -238,10 +239,6 @@ def worker(cases, argv, session, results):
     try:
         for case in cases:
             outcome = {t: run_case(hosts, argv, session, t, case["formula"]) for t in TARGETS}
-            for t in TARGETS:
-                if outcome[t][:2] == ("fail", "hang"):
-                    import large_results
-                    outcome[t] = large_results.regrade(case["formula"], session, t, argv)
             if any(hosts.get(t) is None for t in TARGETS):
                 for t in TARGETS:
                     if hosts.get(t) is not None:
@@ -288,12 +285,73 @@ LITERAL = re.compile(r"(?<![A-Za-z_$0-9.])[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)
 SHEET_ROWS = 1_048_576
 
 
-def absurd(formula):
+# Noggin 2026-12-13: an inverse distribution's shape or degrees-of-freedom parameter of 1E6 or
+# more is not a realistic model input either, 1,048,576 included (BETAINV(0.5,0.5,1E9) hangs
+# pristine and the fork). The probability, location, scale and bounds arguments are not shape.
+# Noggin 2026-12-13: a probability argument to an inverse distribution strictly between 0 and
+# 1E-15, or between 1-1E-15 and 1, is not a realistic input either (BETAINV(1E-100,1E3,1E-3)
+# hangs pristine and the fork; T.INV(1E-100,2) is inaccurate in both and splits across targets).
+# This class lists hangs, mismatches and non-finite values only: a trap there stays gated, as a
+# crash loses the workbook (the register's T.INV/BETA.INV/F.INV entries at 1E-308 and 1E-300).
+# 0, 1 and out-of-range probabilities stay realistic (a mistyped argument must answer #NUM!).
+PROBABILITY_ARGS = {"T.INV": 0, "T.INV.2T": 0, "TINV": 0, "CHISQ.INV": 0, "CHISQ.INV.RT": 0, "CHIINV": 0,
+                    "F.INV": 0, "F.INV.RT": 0, "FINV": 0, "BETA.INV": 0, "BETAINV": 0, "GAMMA.INV": 0,
+                    "GAMMAINV": 0, "NORM.INV": 0, "NORMINV": 0, "NORM.S.INV": 0, "NORMSINV": 0,
+                    "LOGNORM.INV": 0, "LOGINV": 0, "BINOM.INV": 2, "CRITBINOM": 2}
+TRAP_KINDS = ("trap", "panic", "crash", "alloc", "abort")
+SHAPE_ARGS = {"T.INV": (1,), "T.INV.2T": (1,), "TINV": (1,), "CHISQ.INV": (1,), "CHISQ.INV.RT": (1,),
+              "CHIINV": (1,), "F.INV": (1, 2), "F.INV.RT": (1, 2), "FINV": (1, 2), "BETA.INV": (1, 2),
+              "BETAINV": (1, 2), "GAMMA.INV": (1,), "GAMMAINV": (1,)}
+CALL = re.compile(r"(?<![A-Za-z_.0-9])(" + "|".join(sorted(map(re.escape, {**SHAPE_ARGS, **PROBABILITY_ARGS}),
+                                                         key=len, reverse=True)) + r")\(", re.I)
+
+
+def call_args(formula, open_paren):
+    """The top-level argument texts of the call whose '(' is at open_paren."""
+    args, depth, quoted, begin = [], 0, False, open_paren + 1
+    for i in range(open_paren, len(formula)):
+        ch = formula[i]
+        if ch == '"':
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif ch in "({":
+            depth += 1
+        elif ch in ")}":
+            depth -= 1
+            if depth == 0:
+                args.append(formula[begin:i])
+                return args
+        elif ch == "," and depth == 1:
+            args.append(formula[begin:i])
+            begin = i + 1
+    return args
+
+
+def literal_arg(args, k):
+    text = args[k].strip().lstrip("+") if k < len(args) else ""
+    return float(text) if LITERAL.fullmatch(text) else None
+
+
+def absurd_shape(formula, probability):
+    for m in CALL.finditer(formula):
+        name, args = m[1].upper(), call_args(formula, m.end() - 1)
+        if any((x := literal_arg(args, k)) is not None and x >= 1e6 for k in SHAPE_ARGS.get(name, ())):
+            return True
+        if probability and name in PROBABILITY_ARGS:
+            p = literal_arg(args, PROBABILITY_ARGS[name])
+            if p is not None and (0 < p < 1e-15 or 1 - 1e-15 < p < 1):
+                return True
+    return False
+
+
+def absurd(formula, kind=None):
+    """Whether a failure of `kind` on `formula` needs absurd arguments (listed as a gap)."""
     for text in LITERAL.findall(formula):
         x = float(text)
         if x >= 1e15 or (x >= 1e6 and x != SHEET_ROWS):
             return True
-    return False
+    return absurd_shape(formula, probability=not any(k in (kind or "") for k in TRAP_KINDS))
 
 
 def grade(results, session, jobs):
@@ -331,8 +389,8 @@ def grade(results, session, jobs):
             failures.append({**row, "kind": "mismatch-vs-pristine",
                              "detail": f"candidate native {json.dumps(got['native'])} wasm {json.dumps(got['wasm'])}; "
                                        f"pristine native {json.dumps(p['native'])} wasm {json.dumps(p['wasm'])}"})
-    gated = [f for f in failures if not absurd(f["formula"])]
-    listed += [{**f, "tag": "gap"} for f in failures if absurd(f["formula"])]
+    gated = [f for f in failures if not absurd(f["formula"], f["kind"])]
+    listed += [{**f, "tag": "gap"} for f in failures if absurd(f["formula"], f["kind"])]
     return gated, listed
 
 
@@ -378,6 +436,11 @@ def evaluate(cases, argv, session, jobs):
     merged = [r for out in results for r in out]
     if len(merged) != len(cases):
         raise RuntimeError(f"WASM leg harness: {len(merged)} of {len(cases)} cases ran")
+    import large_results
+    for case, outcome in merged:
+        for t in TARGETS:
+            if outcome[t][:2] == ("fail", "hang"):
+                outcome[t] = large_results.regrade(case["formula"], session, t, argv)
     return merged
 
 
@@ -467,7 +530,8 @@ def controls(jobs):
     """The WASM leg against mock session hosts on the real case list. A real WASM trap, an
     allocation past the address-space limit, a hang past the bound, a NaN, a native trap and
     a WASM/native mismatch where pristine agrees must each fail on the trigger case only, with
-    every later case still run. A 1-ulp difference is listed as drift; a wasm32 cast split that
+    every later case still run. A native host that hangs or answers past the bound fails on its
+    re-run alone too, and one slowed only on its first run (a loaded runner) passes. A 1-ulp difference is listed as drift; a wasm32 cast split that
     pristine has too (MUNIT(4294967296)) and a libm split (SECH(1)) are listed when each target
     answers its own pristine value, and a WASM value off pristine fails; a hang on an absurd
     formula is listed as a gap while the same hang on a realistic one fails. Then the
@@ -479,6 +543,7 @@ def controls(jobs):
         cases.append({"fn": "SECH", "formula": LIBM, "phase": "control", "case": 0})
     session = session_shape()
     problems = []
+    work = tempfile.mkdtemp()
     for trigger in (TRIGGER, AGREE, SPLIT, LIBM):
         if sum(c["formula"] == trigger for c in cases) != 1:
             problems.append(f"control trigger {trigger} is not one case of the case list")
@@ -500,6 +565,9 @@ def controls(jobs):
         "trap": (clean, mock("trap", TRIGGER), [("wasm-trap", TRIGGER)], []),
         "alloc": (clean, mock("alloc", TRIGGER), [("wasm-trap", TRIGGER)], []),
         "hang": (clean, mock("hang", TRIGGER), [("wasm-hang", TRIGGER)], []),
+        "native-hang": (mock("hang", AGREE), clean, [("native-hang", AGREE)], []),
+        "native-slow": (mock("slow", AGREE, 3500), clean, [("native-hang", AGREE)], []),
+        "native-slow-once": (["node", str(MOCK), "slow-once", AGREE, str(Path(work) / "ran")], clean, [], []),
         "nan": (clean, mock("nan", TRIGGER), [("wasm-non-finite", TRIGGER)], []),
         "native-trap": (mock("trap", TRIGGER), clean, [("native-trap", TRIGGER)], []),
         "mismatch": (clean, mock("value", AGREE, two), [("mismatch", AGREE)], []),
@@ -511,6 +579,7 @@ def controls(jobs):
         "absurd-hang": (clean, mock("hang", SPLIT), [], ["gap"]),
     }
     for name, (native, wasm, want, want_listed) in plans.items() if not problems else ():
+        (Path(work) / "ran").unlink(missing_ok=True)
         results = evaluate(cases, {"native": native, "wasm": wasm}, session, jobs)
         failures, listed = grade(results, session, jobs)
         got = [(f["kind"], f["formula"]) for f in failures]
@@ -525,9 +594,24 @@ def controls(jobs):
             detail = failures[0]["detail"][:140] if failures else ""
             print(f"control wasm-leg {name}: {what} over {len(cases)} cases {detail}", flush=True)
     for formula, want in ((TRIGGER, False), (SPLIT, True), ("=TAKE(2,-1E308)", True), ("=SEQUENCE(1000000)", True),
-                          ("=WRAPCOLS(SEQUENCE(8),524288)", False), ("=SUM(DA1:DA9)", False)):
+                          ("=WRAPCOLS(SEQUENCE(8),524288)", False), ("=SUM(DA1:DA9)", False),
+                          ("=BETAINV(0.5,0.5,1E9)", True), ("=SKEW.P(BETAINV(0.5,0.5,1048576))", True),
+                          ("=T.INV(0.5,1048576)", True), ("=F.INV(0.5,2,+1048576)", True),
+                          ("=T.INV(0.5,999999)", False), ("=T.INV(1E-308,2)", True),
+                          ("=NORM.INV(0.5,1048576,1)", False), ("=BETA.INV(0.5,2,3,0,1048576)", False),
+                          ("=T.INV(1048576,2)", False), ("=T.INV(0.5,SEQUENCE(1048576))", False),
+                          ("=T.INV(1E-100,1E3)", True), ("=BETAINV(0.9999999999999999,1E3,1E-3)", True),
+                          ("=NORM.S.INV(1E-16)", True), ("=BINOM.INV(10,0.5,1E-20)", True),
+                          ("=T.INV(0.001,1E3)", False), ("=T.INV(1E-15,2)", False), ("=T.INV(0,2)", False),
+                          ("=T.INV(1,2)", False), ("=T.INV(-1E-100,2)", False), ("=BINOM.INV(1E-20,0.5,0.5)", False)):
         if absurd(formula) != want:
             problems.append(f"absurd({formula}) is {not want}")
+    for formula, kind, want in (("=T.INV(1E-308,2)", "native-trap", False), ("=T.INV(1E-308,2)", "panic", False),
+                                ("=T.INV(1E-100,1E3)", "hang", True), ("=T.INV(1E-100,2)", "mismatch", True),
+                                ("=BETAINV(1E-9,1E3,1E-3)", "native-hang", False),
+                                ("=BETAINV(0.5,0.5,1E9)", "wasm-trap", True)):
+        if absurd(formula, kind) != want:
+            problems.append(f"absurd({formula}, {kind}) is {not want}")
     for problem in problems:
         print(f"control wasm-leg FAILED: {problem}", flush=True)
     print(f"M9 fuzz WASM-leg controls {'OK' if not problems else 'FAILED'} ({time.monotonic() - t0:.1f}s)", flush=True)

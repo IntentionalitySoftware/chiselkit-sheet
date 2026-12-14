@@ -6,11 +6,14 @@
 //   alloc     a 6 GiB buffer, which the 4 GiB address-space limit must refuse
 //   hang      never answers
 //   slow      answers after VALUE milliseconds
+//   slow-once answers after 3,500 ms the first time (when the file VALUE does not exist yet,
+//             which it then creates), at once afterwards: a call slowed only by a loaded runner
 //   mismatch  A1 is the next float after 1
 //   nan       A1 is a NaN
 //   value     A1 is VALUE (a JSON cell value)
 //   none      no fault
 // Usage: node fuzz_mock.mjs FAULT TRIGGER [VALUE]
+import {existsSync, writeFileSync} from "node:fs";
 import {createInterface} from "node:readline";
 
 const [fault, trigger, value] = process.argv.slice(2);
@@ -47,6 +50,10 @@ function handle(request) {
       if (formula === trigger && fault === "hang") for (;;);
       if (formula === trigger && fault === "slow")
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(value));
+      if (formula === trigger && fault === "slow-once" && !existsSync(value)) {
+        writeFileSync(value, "");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3500);
+      }
       return {ok: {diff: {tx_id: "2"}, delta: {}}};
     }
     case "read":

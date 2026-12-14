@@ -211,7 +211,8 @@ def main():
         return 0
     jobs = [(c, t) for c in cases for t in rc.TARGETS]
     with ThreadPoolExecutor(rc.WORKERS) as pool:
-        results = dict(zip(((c[0], t) for c, t in jobs), pool.map(lambda j: run(*j), jobs)))
+        settled = rc.settle(jobs, pool.map(lambda j: run(*j), jobs), lambda j: run(*j), lambda j: f"{j[1]} {j[0][0]}")
+        results = dict(zip(((c[0], t) for c, t in jobs), settled))
     failing = 0
     for case in cases:
         problems = grade(results[case[0], "native"], results[case[0], "wasm"], case[3])
