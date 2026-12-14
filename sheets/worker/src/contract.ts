@@ -19,6 +19,11 @@ export const LIMITS = {
   maxFormatCells: 10000,
   maxDescribeBudget: 100000,
   maxConflictCells: 100,
+  maxCells: 100000,
+  maxFormulaCells: 25000,
+  maxSheets: 50,
+  maxImportBytes: 4194304,
+  maxImportExpandedBytes: 33554432,
 } as const;
 
 export const ERRORS = {
@@ -55,6 +60,8 @@ export const ERRORS = {
   Conflict: [false, "changed since baseTx"],
   ChangesUnavailable: [false, "reload instead"],
   BudgetUnverified: [false, "catalogue longer in bytes than the budget"],
+  WorkbookTooLarge: [false, "the write would grow a count past a workbook limit (details.limit)"],
+  ImportTooLarge: [false, "the file is over maxImportBytes or expands over maxImportExpandedBytes (details.limit)"],
 } as const;
 
 const BASE = ["InvalidContext", "TenantMismatch", "InvalidRequest", "EngineUnavailable"];
@@ -63,6 +70,7 @@ const REF = ["MissingSheet", "InvalidReference", "MissingName", "AmbiguousName",
 
 const ctx = (name: string) => ({ $ref: "#/$defs/" + name });
 const str = { type: "string" };
+const count = { type: "integer", minimum: 0 };
 const decimal = { type: "string", pattern: "^(0|[1-9][0-9]*)$" };
 const int = { type: "integer" };
 const obj = (properties: Record<string, unknown>, required = Object.keys(properties)) =>
@@ -119,6 +127,7 @@ export const DEFS = {
       obj({ op: { const: "moveSheet" }, sheet: str, index: { type: "integer", minimum: 0 } }),
       obj({ op: { const: "defineName" }, name: str, scope: { type: ["string", "null"] }, definition: str }),
       obj({ op: { const: "deleteName" }, name: str, scope: { type: ["string", "null"] } }),
+      obj({ op: { const: "setTimeZone" }, timeZone: str }),
     ],
   },
   InspectName: obj({ name: str, scope: { type: ["integer", "null"] }, definition: str, hidden: { type: "boolean" } }),
@@ -139,7 +148,9 @@ export const DEFS = {
     names: { type: "array", items: ctx("InspectName") },
     cells: { anyOf: [{ type: "null" }, { type: "array", items: ctx("CellState") }] },
     truncated: { const: true },
+    timeZone: str,
   }, ["tx", "structure", "cells"]),
+  Counts: obj({ inputs: count, recomputed: count, cells: count }),
   Provenance: {
     anyOf: [
       { type: "null" },
@@ -149,21 +160,27 @@ export const DEFS = {
 };
 
 const loaded = obj({ tx: { const: "0" }, engine: str });
+const requestId = { type: "integer", minimum: 1, maximum: LIMITS.maxRequestId };
+const diffLimit = { type: "integer", minimum: 0, maximum: LIMITS.maxChangeCells };
+const nullable = (schema: unknown) => ({ anyOf: [{ type: "null" }, schema] });
+const written = (required: string[]) => obj({ tx: decimal, diff: nullable(ctx("MutationDiff")), previous, changes: ctx("ChangeSet"),
+  counts: ctx("Counts"), truncated: { const: true } }, required);
 const previous = { anyOf: [{ type: "null" }, { type: "array", items: ctx("Entry") }] };
 const matrix = (items: unknown) => ({ type: "array", items: { type: "array", items } });
 const limit = { type: "integer", minimum: 1, maximum: LIMITS.maxReadCells };
 
 export const METHODS = {
-  create: { write: true, input: obj({}), output: loaded, errors: [...COMMON, "RoleForbidden", "WorkbookExists", "RequestTooLarge"] },
+  create: { write: true, input: obj({ timeZone: str }, []), output: loaded, errors: [...COMMON, "RoleForbidden", "WorkbookExists", "RequestTooLarge"] },
   open: {
     write: true,
-    input: obj({ format: { enum: ["xlsx", "csv"] }, bytes: { type: "bytes" } }),
+    input: obj({ format: { enum: ["xlsx", "csv"] }, bytes: { type: "bytes" }, timeZone: str }, ["format", "bytes"]),
     output: loaded,
-    errors: [...COMMON, "RoleForbidden", "WorkbookExists", "InvalidXlsx", "InvalidCsv", "CellTooLong", "FormulaNestingExceeded"],
+    errors: [...COMMON, "RoleForbidden", "WorkbookExists", "InvalidXlsx", "InvalidCsv", "CellTooLong", "FormulaNestingExceeded",
+      "ImportTooLarge", "WorkbookTooLarge"],
   },
   inspect: {
     write: false,
-    input: obj({ at: decimal }, []),
+    input: obj({ at: decimal, settings: { type: "boolean" } }, []),
     output: obj({
       tx: decimal,
       sheets: { type: "array", items: { type: "array", prefixItems: [int, str], minItems: 2, maxItems: 2 } },
@@ -171,7 +188,8 @@ export const METHODS = {
         type: "array",
         items: obj({ name: str, scope: { type: ["integer", "null"] }, definition: str, hidden: { type: "boolean" } }),
       },
-    }),
+      settings: obj({ timeZone: str }),
+    }, ["tx", "sheets", "names"]),
     errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge", "ResultTooLarge"],
   },
   resolve: {
@@ -199,21 +217,22 @@ export const METHODS = {
   apply: {
     write: true,
     input: obj({
-      requestId: { type: "integer", minimum: 1, maximum: LIMITS.maxRequestId },
+      requestId,
       edits: { type: "array", items: ctx("Entry") },
       baseTx: decimal,
+      diffLimit,
     }, ["requestId", "edits"]),
-    output: obj({ tx: decimal, diff: ctx("MutationDiff"), previous, changes: ctx("ChangeSet") }, ["tx", "diff"]),
+    output: written(["tx", "diff"]),
     errors: [...COMMON, "RoleForbidden", "WorkbookNotFound", "RequestTooLarge", "RequestMismatch", "NotSingleCell", "InvalidEdit",
       "BatchLimitExceeded", "CellTooLong", "DeltaTooLarge", "FormulaNestingExceeded", "ResultTooLarge", ...REF,
-      "InvalidStructure", "FormatAreaExceeded", "Conflict"],
+      "InvalidStructure", "FormatAreaExceeded", "Conflict", "WorkbookTooLarge"],
   },
   revertTo: {
     write: true,
-    input: obj({ requestId: { type: "integer", minimum: 1, maximum: LIMITS.maxRequestId }, tx: decimal, baseTx: decimal }, ["requestId", "tx"]),
-    output: obj({ tx: decimal, diff: ctx("MutationDiff"), previous, changes: ctx("ChangeSet") }),
+    input: obj({ requestId, tx: decimal, baseTx: decimal, diffLimit }, ["requestId", "tx"]),
+    output: written(["tx", "diff", "previous", "changes"]),
     errors: [...COMMON, "RoleForbidden", "WorkbookNotFound", "RequestTooLarge", "RequestMismatch",
-      "DeltaTooLarge", "FormulaNestingExceeded", "ResultTooLarge", ...REF, "InvalidStructure", "Conflict"],
+      "DeltaTooLarge", "FormulaNestingExceeded", "ResultTooLarge", ...REF, "InvalidStructure", "Conflict", "WorkbookTooLarge"],
   },
   destroy: {
     write: true,
@@ -267,5 +286,31 @@ export const METHODS = {
     input: obj({}),
     output: obj({ tx: decimal, flags: { type: "array", items: obj({ kind: str, cells: { type: "array", items: ctx("Json") }, certainty: { const: "possible" } }, ["kind", "cells"]) } }),
     errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge", "ResultTooLarge"],
+  },
+  fork: {
+    write: true,
+    input: obj({ requestId, at: decimal, target: ctx("SheetContext") }, ["requestId", "target"]),
+    output: obj({ tx: { const: "0" }, engine: str, sourceTx: decimal }),
+    errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge", "RoleForbidden", "WorkbookExists", "WorkbookTooLarge"],
+  },
+  importCsv: {
+    write: true,
+    input: obj({ requestId, ref: str, bytes: { type: "bytes" }, baseTx: decimal, diffLimit }, ["requestId", "ref", "bytes"]),
+    output: written(["tx", "diff", "previous", "changes", "counts"]),
+    errors: [...COMMON, "RoleForbidden", "WorkbookNotFound", "RequestMismatch", "NotSingleCell", "CellTooLong",
+      "FormulaNestingExceeded", "ResultTooLarge", ...REF, "Conflict", "InvalidCsv", "ImportTooLarge", "WorkbookTooLarge"],
+  },
+  stats: {
+    write: false,
+    input: obj({}),
+    output: obj({ tx: decimal, cells: count, formulaCells: count, sheets: count, bytes: count,
+      lastWriteMs: { type: "string", pattern: "^(0|-?[1-9][0-9]*)$" } }),
+    errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge"],
+  },
+  digest: {
+    write: false,
+    input: obj({ at: decimal }),
+    output: obj({ tx: decimal, at: decimal, digest: { type: "string", pattern: "^[0-9a-f]{64}$" } }),
+    errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge"],
   },
 };
