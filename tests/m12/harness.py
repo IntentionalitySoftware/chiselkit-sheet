@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(ROOT / "tests/m10")]
 import common as m10  # noqa: E402  (tests/m10/common.py)
-from common import (HOST, Observer, Workerd, b, build, contract, ctx, databases, edit, journal, new_workbook,  # noqa: E402,F401
+from common import (HOST, Observer, Result, Workerd, b, build, contract, ctx, databases, edit, journal, new_workbook,  # noqa: E402,F401
                     readonly, short, stage, tables, unbytes)
 
 
@@ -62,7 +62,7 @@ SEED = int(os.environ.get("M12_SEED", "49158621578"))
 
 # Measured bounds (docs/contracts/m12.md §6.3, §10, §14). Local workerd, end to end at the caller.
 ENGINE_MEMORY_BOUND = 96 * 1024 * 1024
-COLD_OPEN_LOCAL_MS = 1000
+COLD_OPEN_LOCAL_MS = 850
 CHEAP_READ_RATIO = 0.5
 CHEAP_FLOOR_MS = 150
 LIMIT_EDIT_CEILING_MS = 5000

@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from harness import (Book, Failures, Workerd, build, details, hooked, populated_counts, serving, short,
+from harness import (Book, Failures, Result, Workerd, build, details, hooked, populated_counts, serving, short,
                      target_ctx)
 
 SETUP = [
@@ -126,6 +126,8 @@ def main():
                     exactly_once(failures, bridge, source)
                 with failures.guard("refusals"):
                     refusals(failures, bridge, source)
+                with failures.guard("crossing forks"):
+                    crossing(failures, bridge)
         with failures.guard("kills mid-fork"):
             crashes(failures, Path(tmp))
     return failures.report("fork")
@@ -148,6 +150,38 @@ def exactly_once(failures, bridge, source):
     failures.check("with identical bytes", len({c.json for c in copies}) == 1)
     copy = as_book(bridge, other)
     failures.expect("one target at tx 0", (copy.head() or {}).get("tx"), "0")
+    doomed = Book(bridge)
+    doomed.apply([{"ref": "A1", "input": "3"}])
+    kept = target_ctx()
+    original = fork(bridge, doomed, kept, requestId=55)
+    if failures.check("fork before its source is destroyed", original.ok, original.describe()):
+        doomed.call("destroy", {})
+        late = fork(bridge, doomed, {**kept, "issuedAt": {"$now": 0}}, requestId=55)
+        failures.expect("an identical retry after the source was destroyed returns the original bytes", late.json, original.json)
+        failures.expect("the copy outlives its destroyed source", (as_book(bridge, kept).head() or {}).get("tx"), "0")
+
+
+def crossing(failures, bridge):
+    """Forks crossing between two workbooks at once (A to B and B to A) all settle within a minute."""
+    a, b = Book(bridge, organization="org_beta", canvas="cv_beta"), Book(bridge, organization="org_beta", canvas="cv_beta")
+    a.apply([{"ref": "A1", "input": "1"}])
+    b.apply([{"ref": "A1", "input": "2"}])
+    fresh = target_ctx()
+    cases = (("between two existing workbooks", [(a, b.ctx()), (b, a.ctx())], [{"WorkbookExists"}, {"WorkbookExists"}]),
+             ("into a new workbook and out of it", [(a, fresh), (Book(bridge, fresh["workbook"], organization="org_beta",
+                                                                      canvas="cv_beta", create=False), a.ctx())],
+              [{"ok"}, {"WorkbookExists", "WorkbookNotFound"}]))
+    for label, pairs, want in cases:
+        calls = [{"method": "fork", "args": [src.ctx(), {"requestId": 90 + i, "target": tgt}]} for i, (src, tgt) in enumerate(pairs)]
+        started = time.monotonic()
+        try:
+            raws = bridge.post({"op": "batch", "calls": calls}, timeout=60)
+        except Exception as error:  # noqa: BLE001 (a hang is the failure)
+            failures.check(f"crossing forks {label} settle within 60 s", False, f"{type(error).__name__}: {error}"[:300])
+            continue
+        failures.check(f"crossing forks {label} settle within 60 s", time.monotonic() - started < 60)
+        codes = [(lambda r: "ok" if r.ok else r.code or r.describe())(Result("fork", raw)) for raw in raws]
+        failures.check(f"crossing forks {label}: outcomes", all(c in w for c, w in zip(codes, want)), codes)
 
 
 def refusals(failures, bridge, source):

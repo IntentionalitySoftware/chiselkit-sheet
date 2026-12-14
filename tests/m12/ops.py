@@ -20,6 +20,14 @@ MARK = "Qx9CellSecret"
 NOTES = ROOT / "sheets/worker/RELEASES.md"
 
 
+def main_engine():
+    """main's engine release id (sheets/worker/build.mjs: chiselkit-sheet-<engine-core version>), or None."""
+    main = subprocess.run(["git", "-C", ROOT, "show", "refs/remotes/origin/main:crates/engine-core/Cargo.toml"],
+                          capture_output=True, text=True)
+    version = re.search(r'^version = "([^"]+)"$', main.stdout, flags=re.M) if main.returncode == 0 else None
+    return "chiselkit-sheet-" + version.group(1) if version else None
+
+
 def release_notes(failures, engine):
     if not failures.check("sheets/worker/RELEASES.md exists", NOTES.exists()):
         return
@@ -27,6 +35,10 @@ def release_notes(failures, engine):
     sections = re.findall(r"^## (\S+)\s*$", text, flags=re.M)
     failures.check("release notes have one section per release id", sections and len(sections) == len(set(sections)), sections)
     failures.expect("the newest section is the build's engine", sections[:1], [engine])
+    main = main_engine()
+    if failures.check("main's engine id is known (origin/main fetched)", main is not None):
+        if engine != main:
+            failures.check(f"release notes keep a section for main's engine {main}", main in sections, sections)
     for block in re.split(r"^## ", text, flags=re.M)[1:]:
         name, _, body = block.partition("\n")
         lines = [line for line in body.splitlines() if line.strip()]
@@ -104,6 +116,9 @@ def main():
         with serving(directory, state=state) as (bridge, server):
             with failures.guard("exercise"):
                 book = exercise(failures, bridge, server, state)
+        with serving(directory, state=state, fresh=False) as (bridge, server):
+            cold = Book(bridge, book.id, create=False).call("read", {"ref": "A1"})
+            failures.check("control: the marked workbook reopens cold before its digest is corrupted", cold.ok, cold.describe())
         # An EngineMismatch on the marked workbook: corrupt its recorded digest, then call it.
         for path in databases(state):
             try:

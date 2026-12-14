@@ -122,13 +122,18 @@ def counts(failures):
 
 def notes(failures):
     import ops
-    good = "# Releases\n\n## chiselkit-sheet-0.12.0\nValues: unchanged\nAdds fork.\n\n## chiselkit-sheet-0.11.0\nValues: changed\nFormats.\n"
+    main = ops.main_engine() or "chiselkit-sheet-0.0.0"
+    good = ("# Releases\n\n## chiselkit-sheet-0.12.0\nValues: unchanged\nAdds fork.\n\n## chiselkit-sheet-0.11.0\n"
+            f"Values: changed\nFormats.\n\n## {main}\nValues: unchanged\nM10.\n")
     for label, text, engine, ok in (("good notes", good, "chiselkit-sheet-0.12.0", True),
                                     ("a stale newest section", good, "chiselkit-sheet-0.13.0", False),
                                     ("no Values line", good.replace("Values: unchanged\n", ""), "chiselkit-sheet-0.12.0", False),
                                     ("a duplicate section", good + "## chiselkit-sheet-0.12.0\nValues: changed\nx\n",
                                      "chiselkit-sheet-0.12.0", False),
-                                    ("a bare section", good.replace("Adds fork.\n", ""), "chiselkit-sheet-0.12.0", False)):
+                                    ("a bare section", good.replace("Adds fork.\n", ""), "chiselkit-sheet-0.12.0", False),
+                                    ("no section for main's engine", good.split(f"\n## {main}")[0] + "\n", "chiselkit-sheet-0.12.0",
+                                     False),
+                                    ("main's engine alone", f"## {main}\nValues: unchanged\nM10.\n", main, True)):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "RELEASES.md"
             path.write_text(text)

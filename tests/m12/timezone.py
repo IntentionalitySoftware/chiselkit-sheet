@@ -4,16 +4,19 @@ second, shifted by the zone's offset at that instant, as a 1900-system serial. Z
 create and open and changed by setTimeZone (one transaction with change data, previous, conflicts);
 invalid names are refused; fork, revertTo, past reads and cold opens keep each tx's zone and values.
 
-Expected values come from Python's zoneinfo for zones and instants whose rules have been stable
-since 2020 (so any recent tzdata agrees with the engine's IANA 2026e); a control checks that the
-local tz database knows them."""
+Expected values come from the pinned Node's bundled ICU (Intl.DateTimeFormat, independent of the
+host's tz database and of the engine's) for zones and instants whose rules have been stable since
+2020 (so any recent tz data agrees with the engine's IANA 2026e); a control checks that ICU knows
+every zone."""
 
 import datetime as dt
+import functools
+import json
 import struct
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from harness import Book, Failures, build, details, serving, short, target_ctx
 
@@ -32,12 +35,29 @@ INSTANTS = [
 INVALID = ["PST", "+05:00", "UTC+1", "america/chicago", "Mars/Olympus", "", "Europe/London ", "EST5EDT/x"]
 
 
+WALL = """
+const [ms, zone] = JSON.parse(process.argv[1]);
+const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "numeric",
+  day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date(ms));
+const get = (type) => Number(parts.find((p) => p.type === type).value);
+console.log(JSON.stringify(["year", "month", "day", "hour", "minute", "second"].map(get)));
+"""
+
+
+@functools.cache
+def wall(ms, zone):
+    """The local wall time (year, month, day, hour, minute, second) in zone at Unix ms, from ICU."""
+    done = subprocess.run(["node", "-e", WALL, json.dumps([ms, zone])], capture_output=True, text=True)
+    if done.returncode:
+        raise ValueError(done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "node failed")
+    return tuple(json.loads(done.stdout))
+
+
 def serial(ms, zone):
     """Excel's NOW() in zone at Unix ms: (days, days + seconds/86400) as IronCalc computes them."""
-    seconds = ms // 1000
-    local = dt.datetime.fromtimestamp(seconds, tz=dt.timezone.utc).astimezone(ZoneInfo(zone))
-    days = local.toordinal() - dt.date(1899, 12, 30).toordinal()
-    fraction = (local.hour * 3600 + local.minute * 60 + local.second) / 86400.0
+    year, month, day, hour, minute, second = wall(ms // 1000 * 1000, zone)
+    days = dt.date(year, month, day).toordinal() - dt.date(1899, 12, 30).toordinal()
+    fraction = (hour * 3600 + minute * 60 + second) / 86400.0
     return float(days), float(days) + fraction
 
 
@@ -162,9 +182,10 @@ def lifecycle(failures, tmp):
 def controls(failures):
     for zone in ZONES:
         try:
-            ZoneInfo(zone)
+            wall(INSTANTS[0], zone)
         except Exception as error:  # noqa: BLE001
-            failures.append(f"control: the local tz database lacks {zone}: {error}")
+            failures.append(f"control: ICU lacks {zone}: {error}")
+    failures.expect("control: ICU answers 24-hour wall time", wall(1772956800000, "America/Chicago"), (2026, 3, 8, 3, 0, 0))
     failures.expect("control: Chicago springs forward", (serial(INSTANTS[0], "America/Chicago")[1] % 1) * 24 > 1.99, True)
     failures.expect("control: 01:59:59 then 03:00:00", round((serial(INSTANTS[1], "America/Chicago")[1] % 1) * 86400), 3 * 3600)
     failures.expect("control: Kiritimati and Pago Pago two dates apart",
