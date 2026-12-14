@@ -651,8 +651,20 @@ impl Workbook {
         clock_ms: i64,
         seed: u64,
     ) -> Result<(MutationDiff, RowDelta), String> {
+        self.apply_ops(ops, clock_ms, seed, true)
+    }
+
+    /// `apply_batch`; without `evaluate` the inputs, provenance and
+    /// transaction move but no value is recalculated (and the diff is empty).
+    pub(crate) fn apply_ops(
+        &mut self,
+        ops: Vec<Edit>,
+        clock_ms: i64,
+        seed: u64,
+        evaluate: bool,
+    ) -> Result<(MutationDiff, RowDelta), String> {
         self.validate(&ops, seed)?;
-        let before = self.values()?;
+        let before = if evaluate { self.values()? } else { Values::default() };
         let preimage: Vec<(Key, bool)> = ops
             .iter()
             .filter_map(|op| match op {
@@ -689,13 +701,14 @@ impl Workbook {
                 }
             }
         }
-        if M5 {
+        if !evaluate {
+        } else if M5 {
             let host = self.host(clock_ms, seed, self.tx_id + 1);
             recalc::recalculate(&mut self.model, &host);
         } else {
             self.model.evaluate();
         }
-        let after = self.values()?;
+        let after = if evaluate { self.values()? } else { Values::default() };
         self.tx_id += 1;
         for key in &written {
             self.last_tx.insert(*key, self.tx_id);

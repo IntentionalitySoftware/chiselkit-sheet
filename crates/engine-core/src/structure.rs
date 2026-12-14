@@ -900,6 +900,13 @@ impl Workbook {
                     .delete_defined_name(name, scope)
                     .map_err(|_| "MissingName".to_string())?;
             }
+            Some("setTimeZone") => {
+                let tz = s(e, "timeZone")?;
+                if !valid_time_zone(tz) {
+                    return Err(structure("invalidTimeZone"));
+                }
+                self.model.set_timezone(tz)?;
+            }
             Some(_) => return Err("InvalidRequest".into()),
         }
         Ok(())
@@ -1076,12 +1083,15 @@ impl Workbook {
                 );
             }
         }
-        let all: Vec<Value> = first
+        let mut all: Vec<Value> = first
             .into_iter()
             .chain(names)
             .chain(cells)
             .chain(formats)
             .collect();
+        if self.time_zone() != target.time_zone() {
+            all.push(json!({"op": "setTimeZone", "timeZone": target.time_zone()}));
+        }
         Ok(match cap {
             Some(cap) if all.len() > cap => None,
             _ => Some(all),
@@ -1097,12 +1107,14 @@ impl Workbook {
 
     /// Moves this workbook onto `model`, the workbook of an M11 checkpoint
     /// (tabs, names and formats included), with the checkpoint's inputs,
-    /// provenance and head, recalculated with the head's clock and seed.
+    /// provenance and head, recalculated with the head's clock and seed, or
+    /// (without `evaluate`) keeping the values the checkpoint's file carries.
     pub fn resume_model(
         &mut self,
         model: Model<'static>,
         max_sheet_id: u32,
         checkpoint: &str,
+        evaluate: bool,
     ) -> Result<(u64, i64, u64), String> {
         let inner: crate::snapshot::Checkpoint =
             serde_json::from_str(checkpoint).map_err(|e| e.to_string())?;
@@ -1138,12 +1150,8 @@ impl Workbook {
         self.rebuild_meta();
         self.lineage = OnceLock::new();
         self.handles = Mutex::new(None);
-        if M5 {
-            let host = self.host(inner.clock_ms, inner.seed, self.tx_id);
-            recalc::recalculate(&mut self.model, &host);
-        } else {
-            let _host = crate::HostScope::install(inner.clock_ms, inner.seed);
-            self.model.evaluate();
+        if evaluate {
+            self.settle(inner.clock_ms, inner.seed);
         }
         Ok((self.tx_id, inner.clock_ms, inner.seed))
     }
@@ -1234,5 +1242,112 @@ impl Workbook {
             Some(cap) if all.len() > cap => None,
             _ => Some(all),
         })
+    }
+}
+
+/// M12 §9: a zone or link name of the engine's tz database, spelled exactly
+/// as there, or `UTC`.
+pub fn valid_time_zone(tz: &str) -> bool {
+    tz == "UTC" || engine_base::get_all_timezones().iter().any(|z| z == tz)
+}
+
+/// M12: limit counts, time zones, forks and lazily replayed transactions.
+impl Workbook {
+    pub fn time_zone(&self) -> &str {
+        &self.model.workbook.settings.tz
+    }
+
+    /// Moves a loaded workbook to the zone `tz` and recalculates it as its
+    /// head ran, with `clock_ms` and `seed`.
+    pub fn set_time_zone(&mut self, tz: &str, clock_ms: i64, seed: u64) -> Result<(), String> {
+        if !valid_time_zone(tz) {
+            return Err("InvalidTimeZone".into());
+        }
+        {
+            let _host = crate::HostScope::install(clock_ms, seed);
+            self.model.set_timezone(tz)?;
+        }
+        self.settle(clock_ms, seed);
+        Ok(())
+    }
+
+    /// Every populated cell (M12 §7) by sheet ID, and whether it holds a
+    /// formula: a stored input or a format other than General. A spill child
+    /// counts only by a format of its own (neither General nor its anchor's).
+    pub fn populated(&self) -> Vec<((u32, i32, i32), bool)> {
+        let mut out = Vec::new();
+        for (index, ws) in self.model.workbook.worksheets.iter().enumerate() {
+            let format = |row: i32, col: i32| {
+                self.model
+                    .get_style_for_cell(index as u32, row, col)
+                    .map(|s| format_name(&s.num_fmt))
+                    .unwrap_or_default()
+            };
+            for (row, col, cell) in ws.sheet_data.cells() {
+                let (yes, formula) = match &*cell {
+                    Cell::CellFormula { .. } | Cell::ArrayFormula { .. } => (true, true),
+                    Cell::EmptyCell { .. } => (format(row, col) != "General", false),
+                    Cell::SpillCell { a, .. } => {
+                        let own = format(row, col);
+                        (own != "General" && own != format(a.0, a.1), false)
+                    }
+                    _ => (true, false),
+                };
+                if yes {
+                    out.push(((ws.sheet_id, row, col), formula));
+                }
+            }
+        }
+        out
+    }
+
+    /// `(populated cells, formula cells, tabs)` (M12 §7).
+    pub fn limit_counts(&self) -> (usize, usize, usize) {
+        let cells = self.populated();
+        let formulas = cells.iter().filter(|c| c.1).count();
+        (cells.len(), formulas, self.ids.len())
+    }
+
+    /// A fork's load (M12 §2): this workbook, resumed from the source's
+    /// checkpoint, without history, as transaction 0 recalculated with the
+    /// load's clock and seed.
+    pub fn into_fork(mut self, clock_ms: i64, seed: u64) -> Workbook {
+        self.tx_id = 0;
+        self.last_tx = Default::default();
+        self.overrides = BTreeSet::new();
+        self.max_sheet_id = self.ids.iter().copied().max().unwrap_or(0);
+        self.settle(clock_ms, seed);
+        self
+    }
+
+    /// Replays a committed cell transaction without evaluating; `settle`
+    /// evaluates once after the last one.
+    pub fn replay_lazily(&mut self, ops: Vec<Edit>, clock_ms: i64, seed: u64) -> Result<(), String> {
+        self.apply_ops(ops, clock_ms, seed, false).map(|_| ())
+    }
+
+    /// Recalculates the whole workbook as its head transaction ran.
+    pub fn settle(&mut self, clock_ms: i64, seed: u64) {
+        self.lineage = OnceLock::new();
+        self.handles = Mutex::new(None);
+        if M5 {
+            let host = self.host(clock_ms, seed, self.tx_id);
+            recalc::recalculate(&mut self.model, &host);
+        } else {
+            let _host = crate::HostScope::install(clock_ms, seed);
+            self.model.evaluate();
+        }
+    }
+
+    /// Validates a cell batch before any of it applies.
+    pub fn check_ops(&self, ops: &[Edit], seed: u64) -> Result<(), String> {
+        self.validate(ops, seed)
+    }
+
+    /// The state of one cell by sheet ID (empty on an unknown tab).
+    pub fn state_at(&self, (id, r, c): (u32, i32, i32)) -> CellState {
+        self.index(id)
+            .map(|i| self.cell_state(i, r, c))
+            .unwrap_or_else(CellState::empty)
     }
 }

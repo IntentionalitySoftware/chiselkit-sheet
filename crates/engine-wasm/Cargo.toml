@@ -16,13 +16,14 @@ tier1_table = ["tier0_calc", "engine-core/tier1_table"]
 tier2_finance = ["tier1_table", "engine-core/tier2_finance"]
 tier3_full = ["tier2_finance", "engine-core/tier3_full"]
 # .xlsx import/export (ZIP/XML). Only the full product carries it.
-xlsx_io = ["tier3_full", "dep:engine-xlsx", "engine-core/workbook_sessions", "dep:serde_json", "dep:sha2"]
+xlsx_io = ["tier3_full", "dep:engine-xlsx", "engine-core/workbook_sessions", "dep:serde_json", "dep:sha2", "dep:zip"]
 
 [dependencies]
 engine-core = { path = "../engine-core", default-features = false }
 engine-xlsx = { path = "../engine-xlsx", optional = true }
 serde_json = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"], optional = true }
 
 [dev-dependencies]
 serde_json = "1"
