@@ -6,6 +6,7 @@ use crate::{
         types::CellReferenceIndex,
     },
     model::Model,
+    whole_columns::WholeColumns,
 };
 
 impl<'a> Model<'a> {
@@ -23,16 +24,33 @@ impl<'a> Model<'a> {
         }
 
         // Evaluate all arrays up front.
+        // M9b: an array over whole columns keeps its first rows only; the
+        // last of them repeats down to `rows`.
         let mut arrays: Vec<Vec<Vec<f64>>> = Vec::with_capacity(args.len());
         let mut ref_rows: Option<usize> = None;
         let mut ref_cols: Option<usize> = None;
 
         for arg in args {
-            let arr = match self.eval_to_array(arg, cell) {
-                Ok(a) => a,
-                Err(e) => return e,
+            let (arr, rows) = match self.whole_columns(arg, cell, true) {
+                Some(WholeColumns::Lines(lines)) => {
+                    let rows = lines.height();
+                    (lines.into_rows(), rows)
+                }
+                Some(WholeColumns::Value(value)) => match self.result_to_array(value, cell) {
+                    Ok(a) => {
+                        let rows = a.len();
+                        (a, rows)
+                    }
+                    Err(e) => return e,
+                },
+                None => match self.eval_to_array(arg, cell) {
+                    Ok(a) => {
+                        let rows = a.len();
+                        (a, rows)
+                    }
+                    Err(e) => return e,
+                },
             };
-            let rows = arr.len();
             let cols = if rows == 0 { 0 } else { arr[0].len() };
 
             if let Some(r) = ref_rows {
@@ -49,7 +67,7 @@ impl<'a> Model<'a> {
             }
 
             // Coerce to f64: non-numeric → 0.0, errors propagate.
-            let mut num_arr: Vec<Vec<f64>> = Vec::with_capacity(rows);
+            let mut num_arr: Vec<Vec<f64>> = Vec::with_capacity(arr.len());
             for row in &arr {
                 let mut num_row: Vec<f64> = Vec::with_capacity(row.len());
                 for node in row {
@@ -77,7 +95,10 @@ impl<'a> Model<'a> {
 
         for i in 0..rows {
             for j in 0..cols {
-                let product = arrays.iter().map(|a| a[i][j]).product::<f64>();
+                let product = arrays
+                    .iter()
+                    .map(|a| a[i.min(a.len() - 1)][j])
+                    .product::<f64>();
                 total += product;
             }
         }

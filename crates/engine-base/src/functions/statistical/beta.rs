@@ -190,6 +190,17 @@ impl<'a> Model<'a> {
             );
         }
 
+        // statrs inverts the regularized beta function from the square of the
+        // tail probability: below about 1E-162 it underflows to 0 and statrs
+        // panics, so BETA.INV that deep in the tail is #NUM!.
+        if p * p == 0.0 {
+            return CalcResult::new_error(
+                Error::NUM,
+                cell,
+                "probability is too small in BETA.INV".to_string(),
+            );
+        }
+
         let dist = match Beta::new(alpha, beta_param) {
             Ok(d) => d,
             Err(_) => {

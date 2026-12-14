@@ -5,6 +5,7 @@ use crate::expressions::parser::ArrayNode;
 use crate::expressions::types::CellReferenceIndex;
 use crate::number_format::{to_excel_precision, to_precision};
 use crate::single_number_fn;
+use crate::whole_columns::WholeColumns;
 use crate::{
     calc_result::CalcResult, expressions::parser::Node, expressions::token::Error, model::Model,
 };
@@ -42,8 +43,29 @@ impl<'a> Model<'a> {
     ) -> CalcResult {
         let mut result = f64::NAN;
         for arg in args {
-            // A reference stays a reference, also to a single cell
-            match self.evaluate_node_with_reference(arg, cell) {
+            // M9b: an element-wise expression over whole columns
+            let value = match self.whole_columns(arg, cell, false) {
+                Some(WholeColumns::Lines(lines)) => {
+                    for node in lines.iter().flatten() {
+                        match node {
+                            ArrayNode::Number(value) => result = pick(*value, result),
+                            ArrayNode::Error(error) => {
+                                return CalcResult::Error {
+                                    error: error.clone(),
+                                    origin: cell,
+                                    message: String::new(),
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                Some(WholeColumns::Value(value)) => value,
+                // A reference stays a reference, also to a single cell
+                None => self.evaluate_node_with_reference(arg, cell),
+            };
+            match value {
                 CalcResult::Number(value) => result = pick(value, result),
                 CalcResult::Boolean(value) => result = pick(if value { 1.0 } else { 0.0 }, result),
                 CalcResult::String(value) => match self.cast_number(&value) {
@@ -363,8 +385,29 @@ impl<'a> Model<'a> {
                 _ => arg,
             };
 
-            // SUM takes a union of references, `SUM((A1:A3,C1:C3))`
-            match self.evaluate_node_or_union(arg, cell) {
+            // M9b: an element-wise expression over whole columns
+            let value = match self.whole_columns(arg, cell, false) {
+                Some(WholeColumns::Lines(lines)) => {
+                    for value in lines.iter().flatten() {
+                        match value {
+                            ArrayNode::Number(value) => result += value,
+                            ArrayNode::Error(error) => {
+                                return CalcResult::Error {
+                                    error: error.clone(),
+                                    origin: cell,
+                                    message: "Error in array".to_string(),
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                Some(WholeColumns::Value(value)) => value,
+                // SUM takes a union of references, `SUM((A1:A3,C1:C3))`
+                None => self.evaluate_node_or_union(arg, cell),
+            };
+            match value {
                 CalcResult::Range { left, right } => match self.sum_of_range(left, right, cell) {
                     Ok(value) => result += value,
                     Err(error) => return error,

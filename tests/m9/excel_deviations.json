@@ -2219,6 +2219,566 @@
    "reason": "A 2-parameter LAMBDA whose recursive call is wrapped in 58 LET levels, 100 calls deep: within Excel's count 1024/(2+1) = 341, so Excel computes 100. The candidate's weighted count may stop it earlier with #NUM! (accepted), the same on native and every WASM host, never by stack bytes (the stack-independent determinism of \u00a77); pristine recurses on the host stack and traps where it runs out.",
    "ruling": "Noggin ruling 2026-12-13 on CHIS-88 finding 1, option A: each LAMBDA call costs its parameters + 1 plus a weight from the body's nesting depth against 1,024, so a nested body has a lower deterministic limit with #NUM!, identical on every host (docs/contracts/m9.md \u00a71)",
    "source": "CHIS-86 LAMBDA host sweep (tests/m9/lambda_hosts.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "403e000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(\"East2\",B:B&C:C,D:D)",
+   "id": "xlookup-computed-whole-exact",
+   "oracle_input": "=30.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: the concatenated key East2 is row 3. LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "403e000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(\"East2\",B1:B4&C1:C4,D1:D4)",
+   "id": "xlookup-computed-bounded-exact",
+   "oracle_input": "=30.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: the concatenated key East2 is row 3. LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "4044000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(\"North1\",B:B&C:C,D:D,\"none\")",
+   "id": "xlookup-computed-whole-found-default",
+   "oracle_input": "=40.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: North1 is row 4, so if_not_found is unused. LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "text",
+    "none"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(\"South1\",B1:B4&C1:C4,D1:D4,\"none\")",
+   "id": "xlookup-computed-bounded-not-found",
+   "oracle_input": "=\"none\"",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: no key is South1, so XLOOKUP answers if_not_found. LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "403e000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(\"East3\",B:B&C:C,D:D,,-1)",
+   "id": "xlookup-computed-whole-next-smaller",
+   "oracle_input": "=30.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: match mode -1: the largest key not above East3 is East2 (row 3); the blank rows' empty keys are smaller. LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "403e000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(\"East3\",B1:B4&C1:C4,D1:D4,,-1)",
+   "id": "xlookup-computed-bounded-next-smaller",
+   "oracle_input": "=30.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: match mode -1: the largest key not above East3 is East2 (row 3). LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "4044000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(\"Mid\",B:B&C:C,D:D,,1)",
+   "id": "xlookup-computed-whole-next-larger",
+   "oracle_input": "=40.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: match mode 1: the smallest key not below Mid is North1 (row 4). LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "4044000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(\"Mid\",B1:B4&C1:C4,D1:D4,,1)",
+   "id": "xlookup-computed-bounded-next-larger",
+   "oracle_input": "=40.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: match mode 1: the smallest key not below Mid is North1 (row 4). LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "403e000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(4,C:C*2,D:D)",
+   "id": "xlookup-computed-whole-number",
+   "oracle_input": "=30.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: C*2 is 2,2,4,2, so 4 is row 3. LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "403e000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(4,C1:C4*2,D1:D4)",
+   "id": "xlookup-computed-bounded-number",
+   "oracle_input": "=30.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: C*2 is 2,2,4,2, so 4 is row 3. LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "403e000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(3,C:C*2,D:D,,1)",
+   "id": "xlookup-computed-whole-number-next-larger",
+   "oracle_input": "=30.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: match mode 1: the smallest value not below 3 in 2,2,4,2 is 4 (row 3); the blank rows' 0 is below. LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "403e000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(5,C1:C4*2,D1:D4,,-1)",
+   "id": "xlookup-computed-bounded-number-next-smaller",
+   "oracle_input": "=30.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: match mode -1: the largest value not above 5 in 2,2,4,2 is 4 (row 3). LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "4034000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(\"West\",B1:B4&\"\",D1:D4)",
+   "id": "xlookup-computed-text-suffix",
+   "oracle_input": "=20.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: B&\"\" is the text keys themselves; West is row 2. LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {
+    "B1": "East",
+    "B2": "West",
+    "B3": "East",
+    "B4": "North",
+    "C1": "1",
+    "C2": "1",
+    "C3": "2",
+    "C4": "1",
+    "D1": "10",
+    "D2": "20",
+    "D3": "30",
+    "D4": "40"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "403e000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=XLOOKUP(\"east2\",B:B&C:C,D:D)",
+   "id": "xlookup-computed-whole-case",
+   "oracle_input": "=30.0",
+   "pristine": [
+    "error",
+    "#N/A"
+   ],
+   "reason": "XLOOKUP over a computed lookup array (a concatenated key column such as B:B&C:C, or C:C*2) is #N/A in IronCalc whatever the key, match mode or if_not_found. Excel looks the key up in the array: XLOOKUP's text match ignores case, so east2 matches East2 (row 3). LibreOffice 24.8.7 agrees (CHIS-89 diagnostic run).",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (DAV-98): XLOOKUP(k, A:A&B:B, C:C) is a standard concatenated-key pattern, an Excel divergence to fix (docs/contracts/m9b.md section 4)",
+   "source": "CHIS-89 parity generator (tests/m9b/parity.py)"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=T.INV(1E-308,2)",
+   "id": "inv-beta-domain-t-inv-1e-308",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CI fuzz random phase, run 49154102847 (seed 49154102847), as =RANDARRAY(T.INV(1E-308,2))"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=T.INV(1E-300,2)",
+   "id": "inv-beta-domain-t-inv-1e-300",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CHIS-89 probe of the CI fuzz finding"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=T.INV(1E-200,10)",
+   "id": "inv-beta-domain-t-inv-df10",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CHIS-89 probe of the CI fuzz finding"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=RANDARRAY(T.INV(1E-308,2))",
+   "id": "inv-beta-domain-randarray",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CI fuzz random phase, run 49154102847 (seed 49154102847)"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=BETA.INV(1E-300,2,3)",
+   "id": "inv-beta-domain-beta-inv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CHIS-89 probe of the CI fuzz finding"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=BETAINV(1E-308,0.5,0.5)",
+   "id": "inv-beta-domain-betainv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CHIS-89 probe of the CI fuzz finding"
+  },
+  {
+   "cells": {},
+   "class": "crash",
+   "excel": [
+    "error",
+    "#NUM!"
+   ],
+   "excel_also": [],
+   "formula": "=F.INV(1E-200,10,2)",
+   "id": "inv-beta-domain-f-inv",
+   "oracle_input": "=#NUM!",
+   "pristine": "trap",
+   "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
+   "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
+   "source": "CHIS-89 probe of the CI fuzz finding"
   }
  ],
  "version": 1

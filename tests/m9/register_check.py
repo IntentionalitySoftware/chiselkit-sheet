@@ -23,6 +23,7 @@ import resource
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -37,6 +38,9 @@ import build  # noqa: E402
 
 AS_LIMIT = 4 << 30
 TIMEOUT = 10.0
+ALONE = 30.0
+TIMED_OUT = ("hang", "slow")
+MOCK = HERE / "fuzz_mock.mjs"
 BOUND = {"native": 2.0, "wasm": 5.0}
 TARGETS = ("native", "wasm")
 BLANK = ["blank"]
@@ -106,10 +110,10 @@ def ref_name(row, col):
     return f"{letters}{row}"
 
 
-def pristine(target, cells, cut):
+def pristine(target, cells, cut, timeout=TIMEOUT):
     """Pristine IronCalc on one target: ('ok', {ref: value}) | ('trap', ...) | ('hang', ...)."""
     argv = [NATIVE_DRIVER] if target == "native" else ["node", HERE / "pristine.mjs", GLUE]
-    kind, out = isolated(argv, json.dumps({"cut": cut, "cells": [list(c) for c in cells]}))
+    kind, out = isolated(argv, json.dumps({"cut": cut, "cells": [list(c) for c in cells]}), timeout)
     return (kind, json.loads(out)["cells"]) if kind == "ok" else (kind, out)
 
 
@@ -153,10 +157,19 @@ def accepted(text):
 # ---------------------------------------------------------------- oracle phase
 
 def measure(entries):
-    """Raw pristine (no cut) and cut references for every entry on both targets."""
+    """Raw pristine (no cut) and cut references for every entry on both targets.
+
+    A measurement that hangs in the parallel pass where a hang does not match the record (a cut
+    reference, or a recorded value) is re-run alone once the pass is over, under the 30 s
+    ceiling: under load the 10 s clock can cut off a value pristine computes in 3 s."""
     jobs = [(e, t, cut) for e in entries for t in TARGETS for cut in (False, True)]
     with ThreadPoolExecutor(WORKERS) as pool:
         results = list(pool.map(lambda j: pristine(j[1], inputs_of(j[0]), j[2]), jobs))
+    for i, (e, t, cut) in enumerate(jobs):
+        if results[i][0] == "hang" and (cut or not register.abnormal(register.pristine_for(e, t))):
+            results[i] = pristine(t, inputs_of(e), cut, timeout=ALONE)
+            print(f"  ALONE pristine {t} {e['id']}{' (cut)' if cut else ''}: hang in the parallel pass, "
+                  f"alone {outcome(results[i])}", flush=True)
     table = {}
     for (e, t, cut), r in zip(jobs, results):
         table[e["id"], t, cut] = r
@@ -168,7 +181,7 @@ def check_pristine(entries, table):
     for e in entries:
         for t in TARGETS:
             measured = outcome(table[e["id"], t, False])
-            if measured != register.pristine_for(e, t):
+            if not register.same_pristine(register.pristine_for(e, t), measured):
                 failures.append(f"{e['id']}: recorded {t} pristine {register.pristine_for(e, t)}, measured {measured}")
             kind, ref = table[e["id"], t, True]
             if kind != "ok":
@@ -224,6 +237,13 @@ def controls(entries, table):
                    f"(c) {e['id']}: a changed context cell {c} passes")
         expect(grade(inputs_of(e), ref, ("ok", {**ref, "Z99": ["number", "3ff0000000000000"]})),
                f"(c) {e['id']}: an extra spilled cell passes")
+    # A trap and a hang are one recorded class ("fails abnormally"); a value matches only itself.
+    one, two = ["number", "3ff0000000000000"], ["number", "4000000000000000"]
+    for recorded, measured, same in (("trap", "hang", True), ("hang", "trap", True), ("hang", "hang", True),
+                                     (one, one, True), (one, "hang", False), (one, "trap", False),
+                                     ("hang", one, False), ("trap", one, False), (one, two, False)):
+        expect(register.same_pristine(recorded, measured) == same,
+               f"(d) recorded {recorded} vs measured {measured}: same={not same}")
     # (b) parity: an unlisted deviation fails, even next to listed ones and on a near-miss formula.
     near = "=ISERROR(ACOS({3}))"
     assert accepted(near) is None
@@ -293,12 +313,14 @@ def oracle_phase(entries):
     failures = check_pristine(entries, table)
     failures += controls(entries, table)
     failures += cut_wiring(entries)
+    failures += timing_controls()
     for f in failures:
         print(f"ORACLE FAIL {f}", flush=True)
     traps = sum(outcome(table[e["id"], "native", False]) == "trap" for e in entries)
     hangs = sum(outcome(table[e["id"], "native", False]) == "hang" for e in entries)
     print(f"M9 register oracle: {len(entries)} entries, pristine native {traps} traps / {hangs} hangs, "
-          f"recorded pristine matches native and WASM, controls (a)(b)(c) and the M2/M5 cut wiring "
+          f"recorded pristine matches native and WASM (trap/hang as one class), controls (a)(b)(c)(d), "
+          f"the re-run-alone timing controls and the M2/M5 cut wiring "
           f"{'FAILED' if failures else 'OK'} in {time.monotonic() - t0:.0f} s", flush=True)
     return table, failures
 
@@ -306,9 +328,9 @@ def oracle_phase(entries):
 # ---------------------------------------------------------------- candidate phase
 
 class Host:
-    def __init__(self, target):
+    def __init__(self, target, argv=None):
         self.target = target
-        argv = [M8_NATIVE] if target == "native" else ["node", ROOT / "tests/m8/node.mjs", MODULE]
+        argv = argv or ([M8_NATIVE] if target == "native" else ["node", ROOT / "tests/m8/node.mjs", MODULE])
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, preexec_fn=limit, cwd=ROOT)
 
@@ -321,12 +343,12 @@ class Host:
         return json.loads(line)["result"]
 
 
-def session(target, entry, reference):
+def session(target, entry, reference, argv=None):
     """One entry on one candidate host, in its own process: ('ok', cells) or a failure kind.
 
     The whole process has the 10 s wall clock (a host that never answers is a hang); the
     entry's apply, after a warm-up book, must also answer within the per-call bound."""
-    host = Host(target)
+    host = Host(target, argv)
     timer = threading.Timer(TIMEOUT, host.proc.kill)
     timer.start()
     try:
@@ -366,14 +388,48 @@ def session(target, entry, reference):
         host.proc.wait()
 
 
+def settle(jobs, results, run, label):
+    """Re-run alone, once the parallel pass is over, every job that ran past its time bound
+    ('hang' or 'slow'), with the same bounds; the second outcome stands. A loaded runner can
+    push a 0.4 s call past 2 s in the parallel pass; a true hang or a slow call fails alone too."""
+    results = list(results)
+    for i, job in enumerate(jobs):
+        if results[i][0] in TIMED_OUT:
+            first = results[i]
+            results[i] = run(job)
+            print(f"  ALONE {label(job)}: {first[0]} in the parallel pass ({str(first[1])[:80]}), "
+                  f"alone {results[i][0]}", flush=True)
+    return results
+
+
+def timing_controls():
+    """The re-run alone keeps the bounds: a host that never answers and one answering after the
+    bound fail on their re-run too, and a host slow only on its first run passes."""
+    e = {"id": "timing-control", "formula": "=SEQUENCE(1000,1001)", "cells": {}}
+    ref = {"A1": ["number", "3ff0000000000000"]}
+    failures = []
+    with tempfile.TemporaryDirectory() as work:
+        hosts = {"hang": ["node", MOCK, "hang", e["formula"]],
+                 "slow": ["node", MOCK, "slow", e["formula"], str(int(BOUND["native"] * 1000) + 1500)],
+                 "slow-once": ["node", MOCK, "slow-once", e["formula"], str(Path(work) / "ran")]}
+        jobs = list(hosts)
+        run = lambda name: session("native", e, ref, hosts[name])
+        got = dict(zip(jobs, settle(jobs, [run(name) for name in jobs], run, lambda name: f"control {name}")))
+    for name, want in (("hang", "hang"), ("slow", "slow"), ("slow-once", "ok")):
+        if got[name][0] != want:
+            failures.append(f"timing control {name}: {got[name][0]} after the re-run alone, expected {want}")
+    return failures
+
+
 def candidate_phase(entries, table, targets):
     t0 = time.monotonic()
     for path in [M8_NATIVE] * ("native" in targets) + [MODULE] * ("wasm" in targets):
         if not path.is_file():
             raise SystemExit(f"candidate missing: {path.relative_to(ROOT)} (run python3 -B tests/m9/build.py)")
     jobs = [(e, t) for e in entries for t in targets]
+    run = lambda j: session(j[1], j[0], reference(table, j[0]))
     with ThreadPoolExecutor(WORKERS) as pool:
-        results = list(pool.map(lambda j: session(j[1], j[0], reference(table, j[0])), jobs))
+        results = settle(jobs, pool.map(run, jobs), run, lambda j: f"{j[1]} {j[0]['id']}")
     failing = {}
     for (e, t), result in zip(jobs, results):
         problems = grade(inputs_of(e), reference(table, e), result)
@@ -411,6 +467,8 @@ def main():
     parser.add_argument("--oracle-only", action="store_true")
     parser.add_argument("--record", action="store_true")
     parser.add_argument("--target", choices=("native", "wasm", "both"), default="both")
+    parser.add_argument("--only", metavar="PREFIX", help="grade only the entries whose id starts with PREFIX "
+                        "(the M9b gate runs its xlookup-computed- entries this way)")
     args = parser.parse_args()
     if shutil.which("wasm-bindgen") is None:
         tools = Path.home() / ".cache/sheet-m5-tools/bin"
@@ -424,6 +482,10 @@ def main():
     for e in entries:
         e.setdefault("cells", {})
         BY_FORMULA[e["formula"]] = e
+    if args.only:
+        entries = [e for e in entries if e["id"].startswith(args.only)]
+        if not entries:
+            raise SystemExit(f"no register entry id starts with {args.only!r}")
     if args.record:
         build_drivers()
         record(entries, measure(entries))

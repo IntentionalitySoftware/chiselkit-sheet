@@ -1,8 +1,9 @@
 """M9 §1 hang ceiling for large results (David 2026-12-13, CREW.md: hangs get a ceiling, never a
 speed target): a case whose result has 250,000 to 1,000,000 cells (a reshape, a spill, the apply
 diff at the cap) passes if it answers within 30 s, a ceiling generous enough never to flake.
-Everything else keeps the per-call bound (2 s native, 5 s WASM). A candidate still hanging past
-the ceiling fails.
+Everything else keeps the per-call bound (2 s native, 5 s WASM), re-run alone on a fresh host
+once the parallel pass is over so that a loaded runner cannot fail a fast call. A candidate still
+hanging past the ceiling, or past the per-call bound when re-run alone, fails.
 
 Used by tests/m9/fuzz.py (native sweep, dims and random phases) and tests/m9/fuzz_wasm.py (both
 targets) to re-grade a case that ran past the per-call bound.
@@ -37,25 +38,30 @@ def large(formula, session):
 
 
 def regrade(formula, session, target, argv=None):
-    """Re-run a case that exceeded the per-call bound under the large-result ceiling: the case's
-    outcome as fuzz_wasm.judge gives it, ('fail', 'hang', ...) past the ceiling."""
+    """Re-run alone, on a fresh host, a case that exceeded the per-call bound: under the
+    large-result ceiling when its result is large, else under the same per-call bound (a loaded
+    runner can push a 0.4 s call past 2 s; a true hang or a slow call fails alone too). The
+    case's outcome as fuzz_wasm.judge gives it, ('fail', 'hang', ...) past the bound."""
     cells = large(formula, session)
-    if cells is None:
-        return "fail", "hang", f"no answer within {fuzz_wasm.BOUND[target]:g} s (not a large result)"
+    bound = CEILING if cells is not None else fuzz_wasm.BOUND[target]
     host = fuzz_wasm.Host((argv or fuzz_wasm.CANDIDATE)[target], session)
     try:
         t0 = time.monotonic()
-        responses = host.eval(formula, t0 + CEILING)
+        responses = host.eval(formula, t0 + bound)
         took = time.monotonic() - t0 - host.slack
         outcome = fuzz_wasm.judge(responses)
     except fuzz_wasm.Hang:
+        if cells is None:
+            return "fail", "hang", f"no answer within {bound:g} s, again when re-run alone (not a large result)"
         return "fail", "hang", f"no answer within the {CEILING:g} s large-result ceiling ({int(cells):,} cells)"
     except fuzz_wasm.Died as died:
         return "fail", "trap", str(died)
     finally:
         host.kill()
     if outcome[0] != "fail":
-        print(f"  LARGE {target} {formula[:120]}: {took:.2f} s within {CEILING:g} s ({int(cells):,} cells)", flush=True)
+        what = f"({int(cells):,} cells)" if cells is not None else "re-run alone"
+        print(f"  {'LARGE' if cells is not None else 'ALONE'} {target} {formula[:120]}: {took:.2f} s within "
+              f"{bound:g} s {what}", flush=True)
     return outcome
 
 
