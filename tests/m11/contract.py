@@ -10,6 +10,10 @@ import sys
 
 from harness import ROOT, ADDITIONS, M11_LIMITS, M11_METHODS, M11_WRITES, RETRYABLE, Failures, build, contract
 
+# M12 may add exactly what tests/m12/additions.json lists (docs/contracts/m12.md §1); M11's parts stay exact.
+import json  # noqa: E402
+LATER = json.loads((ROOT / "tests/m12/additions.json").read_text())
+
 COMMON = {"InvalidContext", "TenantMismatch", "WorkbookNotFound", "Deleted", "InvalidRequest", "RequestTooLarge",
           "EngineMismatch", "MigrationFailed", "EngineUnavailable"}
 REFS = {"MissingSheet", "InvalidReference", "MissingName", "AmbiguousName", "NonRangeName"}
@@ -29,10 +33,11 @@ NOT_FOR = {"revertTo": {"NotSingleCell", "InvalidEdit", "BatchLimitExceeded", "C
 def problems(spec):
     out = []
     methods = spec.get("methods") if isinstance(spec, dict) else None
-    if not isinstance(methods, dict) or sorted(methods) != sorted(M11_METHODS):
-        return [f"methods {sorted(methods) if isinstance(methods, dict) else methods!r}, expected {sorted(M11_METHODS)}"]
+    if not isinstance(methods, dict) or not set(M11_METHODS) <= set(methods) <= set(M11_METHODS) | set(LATER["methods"]):
+        return [f"methods {sorted(methods) if isinstance(methods, dict) else methods!r}, expected {sorted(M11_METHODS)}"
+                f" plus only these later additions: {LATER['methods']}"]
     for name, method in methods.items():
-        if method.get("write") is not (name in M11_WRITES):
+        if method.get("write") is not (name in M11_WRITES or name in LATER["writes"]):
             out.append(f"{name}.write is {method.get('write')!r}")
         listed = set(method.get("errors") or [])
         missing = NEW_CODES.get(name, set()) - listed
@@ -41,8 +46,10 @@ def problems(spec):
         extra = NOT_FOR.get(name, set()) & listed
         if extra:
             out.append(f"{name}.errors lists {sorted(extra)}, which m11.md §10 leaves out")
-    if spec.get("limits") != M11_LIMITS:
-        out.append(f"limits {spec.get('limits')}, expected {M11_LIMITS}")
+    limits = spec.get("limits") if isinstance(spec.get("limits"), dict) else {}
+    if {k: limits.get(k) for k in M11_LIMITS} != M11_LIMITS \
+            or any(LATER["limits"].get(k) != v for k, v in limits.items() if k not in M11_LIMITS):
+        out.append(f"limits {spec.get('limits')}, expected {M11_LIMITS} plus only these later additions: {LATER['limits']}")
     errors = spec.get("errors") or {}
     for code in ADDITIONS["errors"]:
         entry = errors.get(code)

@@ -40,8 +40,19 @@ SIZE_CODES = {"RequestTooLarge": "maxRequestBytes", "BatchLimitExceeded": "maxEd
               "ResultTooLarge": "maxResultBytes", "FormulaNestingExceeded": "maxFormulaNesting"}
 RETRYABLE = {"EngineUnavailable", "EngineMismatch", "MigrationFailed"}
 # Later milestones may add methods, limits and apply value keys, but only those listed in
-# tests/m11/additions.json (docs/contracts/m11.md §1); the M10 parts stay exact here.
-LATER = json.loads((Path(__file__).resolve().parents[1] / "m11/additions.json").read_text())
+# tests/m11/additions.json and tests/m12/additions.json (docs/contracts/m11.md §1, m12.md §1); the
+# M10 parts stay exact here. M12 adds no apply value key without its new diffLimit input.
+def _later():
+    merged = {"methods": [], "writes": [], "limits": {}, "applyValueKeys": [], "errors": []}
+    for milestone in ("m11", "m12"):
+        part = json.loads((Path(__file__).resolve().parents[1] / milestone / "additions.json").read_text())
+        for key in ("methods", "writes", "applyValueKeys", "errors"):
+            merged[key] += part[key]
+        merged["limits"].update(part["limits"])
+    return merged
+
+
+LATER = _later()
 REQUIRED_CODES = {
     "InvalidContext": set(METHODS), "TenantMismatch": set(METHODS), "RoleForbidden": WRITES,
     "WorkbookNotFound": set(METHODS) - {"create", "open", "destroy"}, "WorkbookExists": {"create", "open"},

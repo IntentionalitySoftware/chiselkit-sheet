@@ -5,7 +5,14 @@ or preview URL, at the top level or in any env, and on a deploy shape other
 than one SQLite Durable Object class bound as WORKBOOKS.
 
     scripts/check-sheets-deploy.py sheets/worker/dist/wrangler.json
+    scripts/check-sheets-deploy.py --m12 sheets/worker/dist/wrangler.json
     scripts/check-sheets-deploy.py --self-test
+
+With --m12 it also checks M12's operations rules (docs/contracts/m12.md §8):
+production is chiselkit-sheet and env.staging (the only env) is
+chiselkit-staging-sheet with the same Durable Object binding, observability is
+enabled with head sampling above 0 and at most 0.1, no traces, no logpush and no
+tail consumers.
 """
 
 import copy
@@ -74,6 +81,47 @@ def problems(config):
     return out
 
 
+STAGING = "chiselkit-staging-sheet"
+MAX_SAMPLING = 0.1
+
+
+def rate_ok(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= MAX_SAMPLING
+
+
+def m12_problems(config):
+    out = problems(config)
+    if not isinstance(config, dict):
+        return out
+    envs = config.get("env")
+    if not isinstance(envs, dict) or sorted(envs) != ["staging"]:
+        out.append(f"env must hold exactly one env, staging; got {sorted(envs) if isinstance(envs, dict) else envs!r}")
+        envs = envs if isinstance(envs, dict) else {}
+    staging = envs.get("staging") if isinstance(envs.get("staging"), dict) else {}
+    if staging.get("name") != STAGING:
+        out.append(f"env.staging.name is {staging.get('name')!r}, expected {STAGING!r}")
+    objects = staging.get("durable_objects")
+    if not isinstance(objects, dict) or objects.get("bindings") != [{"name": "WORKBOOKS", "class_name": "WorkbookObject"}]:
+        out.append("env.staging.durable_objects must repeat the WORKBOOKS binding (wrangler does not inherit it)")
+    for path, block in (("$", config), ("$.env.staging", staging)):
+        seen = block.get("observability", config.get("observability"))
+        if not isinstance(seen, dict) or seen.get("enabled") is not True or not rate_ok(seen.get("head_sampling_rate")):
+            out.append(f"{path}.observability must be enabled with 0 < head_sampling_rate <= {MAX_SAMPLING}, got {seen!r}")
+            continue
+        logs = seen.get("logs")
+        if logs is not None and (not isinstance(logs, dict) or ("head_sampling_rate" in logs and not rate_ok(logs["head_sampling_rate"]))):
+            out.append(f"{path}.observability.logs sampling must be above 0 and at most {MAX_SAMPLING}, got {logs!r}")
+        traces = seen.get("traces")
+        if traces is not None and not (isinstance(traces, dict) and traces.get("enabled") is False):
+            out.append(f"{path}.observability.traces must be absent or disabled, got {traces!r}")
+    for path, key, item in walk(config):
+        if key == "logpush" and item is not False:
+            out.append(f"{path}: logpush is not allowed")
+        if key == "tail_consumers":
+            out.append(f"{path}: tail consumers are not allowed")
+    return out
+
+
 GOOD = {
     "$schema": "node_modules/wrangler/config-schema.json",
     "name": "chiselkit-sheet",
@@ -120,12 +168,47 @@ def self_test():
     for label, config in bad:
         assert problems(config), f"the release check accepted a config with {label}"
     print(f"Sheets deploy check self-test OK (1 good config, 1 good env, {len(bad)} refused mutants)")
+    good12 = copy.deepcopy(GOOD)
+    good12["observability"] = {"enabled": True, "head_sampling_rate": 0.05}
+    good12["env"] = {"staging": {"name": STAGING, "workers_dev": False, "preview_urls": False,
+                                 "durable_objects": copy.deepcopy(GOOD["durable_objects"])}}
+    assert m12_problems(good12) == [], m12_problems(good12)
+    bad12 = []
+
+    def mutant12(label, change):
+        config = copy.deepcopy(good12)
+        change(config)
+        bad12.append((label, config))
+
+    mutant12("no staging env", lambda c: c.pop("env"))
+    mutant12("staging named by wrangler's default", lambda c: c["env"]["staging"].pop("name"))
+    mutant12("staging under a production-like name", lambda c: c["env"]["staging"].update(name="chiselkit-sheet"))
+    mutant12("a second env", lambda c: c["env"].update(production={"workers_dev": False, "preview_urls": False}))
+    mutant12("staging without its DO binding", lambda c: c["env"]["staging"].pop("durable_objects"))
+    mutant12("staging on workers.dev", lambda c: c["env"]["staging"].update(workers_dev=True))
+    mutant12("no observability", lambda c: c.pop("observability"))
+    mutant12("sampling everything", lambda c: c["observability"].update(head_sampling_rate=1))
+    mutant12("sampling nothing", lambda c: c["observability"].update(head_sampling_rate=0))
+    mutant12("sampling unset", lambda c: c["observability"].pop("head_sampling_rate"))
+    mutant12("observability off", lambda c: c["observability"].update(enabled=False))
+    mutant12("staging samples everything", lambda c: c["env"]["staging"].update(observability={"enabled": True, "head_sampling_rate": 1}))
+    mutant12("logs sampled at 0.5", lambda c: c["observability"].update(logs={"head_sampling_rate": 0.5}))
+    mutant12("traces enabled", lambda c: c["observability"].update(traces={"enabled": True, "head_sampling_rate": 0.01}))
+    mutant12("logpush", lambda c: c.update(logpush=True))
+    mutant12("tail consumer", lambda c: c.update(tail_consumers=[{"service": "x"}]))
+    mutant12("a route in staging", lambda c: c["env"]["staging"].update(routes=["x.example.com/*"]))
+    for label, config in bad12:
+        assert m12_problems(config), f"the M12 release check accepted a config with {label}"
+    print(f"Sheets deploy check M12 self-test OK (1 good config, {len(bad12)} refused mutants)")
 
 
 def main(argv):
     if argv == ["--self-test"]:
         self_test()
         return 0
+    m12 = argv[:1] == ["--m12"]
+    if m12:
+        argv = argv[1:]
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2
@@ -135,11 +218,12 @@ def main(argv):
     except (OSError, ValueError) as error:
         print(f"M10 release check FAIL: cannot read {argv[0]}: {error}")
         return 1
-    found = problems(config)
+    found = m12_problems(config) if m12 else problems(config)
     for problem in found:
-        print(f"M10 release check FAIL: {problem}")
+        print(f"{'M12' if m12 else 'M10'} release check FAIL: {problem}")
     if not found:
-        print(f"M10 release check OK: {argv[0]} has no route, workers.dev or preview URL")
+        print(f"{'M12' if m12 else 'M10'} release check OK: {argv[0]} has no route, workers.dev or preview URL"
+              + (", staging and production names and conservative sampling" if m12 else ""))
     return 1 if found else 0
 
 
