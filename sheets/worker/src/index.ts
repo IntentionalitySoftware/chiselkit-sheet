@@ -98,27 +98,33 @@ type Api = {
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
+/** Close a handle unused for this long when another session starts. */
+const IDLE_MS = 60_000;
+
 class Engine {
   private cause?: { error: unknown };
-  private readonly api: Api;
-  /** Each open handle and the object that owns it. */
-  private readonly owners = new Map<string, WeakRef<object>>();
+  /** The instance's exports, dropped once it is lost so its memory can be collected. */
+  private api?: Api;
+  /** Each open handle, the object that owns it, and when it was last used. */
+  private readonly handles = new Map<string, { owner: WeakRef<object>; used: number }>();
 
   constructor() {
     this.api = new WebAssembly.Instance(wasmModule, {}).exports as unknown as Api;
-    if (this.guard(() => this.api.ck_session_version()) !== 1) throw new Error("expected session ABI 1");
+    if (this.guard((api) => api.ck_session_version()) !== 1) throw new Error("expected session ABI 1");
   }
 
   get lost(): boolean {
     return this.cause !== undefined;
   }
 
-  private guard<T>(f: () => T): T {
-    if (this.cause) throw this.cause.error;
+  private guard<T>(f: (api: Api) => T): T {
+    if (this.cause || !this.api) throw this.cause?.error ?? new Error("the engine instance is gone");
     try {
-      return f();
+      return f(this.api);
     } catch (error) {
       this.cause = { error };
+      this.api = undefined;
+      this.handles.clear();
       throw error;
     }
   }
@@ -132,14 +138,14 @@ class Engine {
   rawText(request: string, file?: Uint8Array): Uint8Array {
     const json = utf8.encode(request);
     const length = file?.length ?? 0;
-    return this.guard(() => {
-      const ptr = this.api.ck_alloc(json.length + length) >>> 0;
-      const view = new Uint8Array(this.api.memory.buffer);
+    return this.guard((api) => {
+      const ptr = api.ck_alloc(json.length + length) >>> 0;
+      const view = new Uint8Array(api.memory.buffer);
       view.set(json, ptr);
       if (file) view.set(file, ptr + json.length);
-      const size = this.api.ck_session(ptr, json.length, length) >>> 0;
-      const out = this.api.ck_out_ptr() >>> 0;
-      return new Uint8Array(this.api.memory.buffer, out, size).slice();
+      const size = api.ck_session(ptr, json.length, length) >>> 0;
+      const out = api.ck_out_ptr() >>> 0;
+      return new Uint8Array(api.memory.buffer, out, size).slice();
     });
   }
 
@@ -160,31 +166,40 @@ class Engine {
   }
 
   /**
-   * Start a session (create, open or restore) owned by `owner`. The handles
-   * of owners the runtime has evicted and collected are closed first, so a
-   * long-lived isolate does not keep every workbook it ever served.
+   * Start a session (create, open or restore) owned by `owner`. First the
+   * handles of owners the runtime has collected, and handles unused for
+   * IDLE_MS, are closed, so a long-lived isolate does not keep every
+   * workbook it served. An owner whose handle was closed reopens (`owns`).
    */
   start(owner: object, request: unknown, file?: Uint8Array): { handle: string; base: unknown } {
     this.sweep();
     const started = this.call(request, file);
-    this.owners.set(started.handle, new WeakRef(owner));
+    this.handles.set(started.handle, { owner: new WeakRef(owner), used: Date.now() });
     return started;
   }
 
-  /** Close one handle; nothing to free once the instance is lost. */
+  /** Whether `handle` is open and owned by `owner`; marks it used. */
+  owns(owner: object, handle: string): boolean {
+    const entry = this.handles.get(handle);
+    if (this.lost || entry?.owner.deref() !== owner) return false;
+    entry.used = Date.now();
+    return true;
+  }
+
+  /** Close one handle; nothing to free once the instance is lost or the handle is closed. */
   close(handle: string) {
-    this.owners.delete(handle);
-    if (this.lost) return;
+    if (!this.handles.delete(handle) || this.lost) return;
     try {
       this.call({ op: "close", handle });
     } catch {
-      // A stale handle has nothing to free; a trap here has marked the instance lost.
+      // A trap here has marked the instance lost.
     }
   }
 
   private sweep() {
-    for (const [handle, owner] of this.owners) {
-      if (owner.deref() === undefined) this.close(handle);
+    const idle = Date.now() - IDLE_MS;
+    for (const [handle, { owner, used }] of this.handles) {
+      if (owner.deref() === undefined || used < idle) this.close(handle);
     }
   }
 }
@@ -437,6 +452,8 @@ export class WorkbookObject extends DurableObject<Env> {
         // A refusal leaves the open session as committed (apply and load drop it themselves).
         if (error instanceof Refusal) return error.failure;
         this.drop();
+        // The failure may have cut a destroy short without resetting the object: check again.
+        this.awake = false;
         return unavailable("unexpected failure: " + String((error as Error)?.message ?? error).slice(0, 200));
       }
     });
@@ -691,7 +708,7 @@ export class WorkbookObject extends DurableObject<Env> {
    */
   private async ensureOpen(): Promise<Session> {
     if (this.mismatch) throw new Refusal(this.mismatch);
-    if (this.session && !this.session.engine.lost) return this.session;
+    if (this.session && this.session.engine.owns(this, this.session.handle)) return this.session;
     this.session = undefined;
     const count = this.sql.exec<{ n: number; first: number | null; last: number | null }>(
       "SELECT count(*) AS n, min(seq) AS first, max(seq) AS last FROM journal").one();
@@ -720,6 +737,7 @@ export class WorkbookObject extends DurableObject<Env> {
         } catch (error) {
           // A damaged snapshot is ignored; a trap it caused lost only that instance.
           if (!engine.lost && !(error instanceof Refusal) && !(error instanceof SyntaxError) && !(error instanceof TypeError)) {
+            if (handle !== undefined) engine.close(handle);
             throw error;
           }
         }
