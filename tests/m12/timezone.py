@@ -92,7 +92,7 @@ def instants(failures, tmp):
 
 def b_csv():
     from harness import b
-    return b(b'=TODAY(),\n=NOW()\n=NOW("UTC")\n=TODAY("Asia/Tokyo")\n')
+    return b(b'=TODAY(),\n=NOW()\n"=NOW(""UTC"")"\n"=TODAY(""Asia/Tokyo"")"\n')
 
 
 def settings(book, at=None):

@@ -116,6 +116,8 @@ def counts(failures):
         (1, 1, 3): (["text", "x"], None, "General", "x", None), (1, 1, 4): (["blank"], "=C5", "General", "0", None)})
     failures.expect("control: populated counts (spill children excluded, formatted blank and blank formula included)",
                     populated_counts(grid), (4, 2))
+    grid.cells[(1, 2, 1)] = (n, None, "0%", "100%", None)
+    failures.expect("control: a spill child with a format of its own counts", populated_counts(grid), (5, 2))
 
 
 def notes(failures):

@@ -96,8 +96,8 @@ def cells(failures, tmp):
         failures.check("deleting a row at the limit", shrink.ok, shrink.describe())
         grow = book.apply([{"ref": f"{c}{rows + 3}", "input": "1"} for c in "BCDEFGHIJKLMNOPQRS"])
         failures.check("growing into the freed room", grow.ok, grow.describe())
-        refused(failures, "a revertTo that would grow past the limit",
-                book.call("revertTo", {"requestId": book.next_key(), "tx": tx}), "maxCells")
+        failures.check("a revertTo to an earlier state within the limit",
+                       book.call("revertTo", {"requestId": book.next_key(), "tx": tx}).ok)
         failures.check("a fork at the limit", bridge.call("fork", book.ctx(), {"requestId": 1, "target": target_ctx()}).ok)
         full = book.apply([{"ref": "B5", "input": "=SUM(A:A)"}])
         failures.check("a whole-column formula at the limit", full.ok and full.ms <= LIMIT_EDIT_CEILING_MS,
@@ -169,7 +169,10 @@ def legacy(failures, tmp):
                         head.get("digest"))
         failures.check("editing it in place", book.apply([{"ref": "A1", "input": "9"}]).ok)
         refused(failures, "growing it", book.apply([{"ref": f"A{rows + 2}", "input": "1"}]), "maxCells")
-        failures.check("shrinking it", book.apply([{"ref": "A1", "input": ""}]).ok)
+        legacy_tx = (book.head() or {}).get("tx")
+        failures.check("shrinking it", book.apply([{"ref": "A1", "input": ""}, {"ref": "B1", "input": ""}]).ok)
+        refused(failures, "a revertTo back over the limit", book.call("revertTo", {"requestId": book.next_key(), "tx": legacy_tx}),
+                "maxCells")
         refused(failures, "forking it", bridge.call("fork", book.ctx(), {"requestId": 1, "target": target_ctx()}), "maxCells")
     finally:
         server.stop()

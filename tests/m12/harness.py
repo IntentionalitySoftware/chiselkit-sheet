@@ -160,21 +160,22 @@ def target_ctx(workbook=None, *, organization="org_beta", canvas="cv_beta", role
 
 
 def populated_counts(grid):
-    """(cells, formulaCells) of a Grid under m12 §7: an input or a non-General format; spill
-    children (inside an anchor's spill, not the anchor) are not populated."""
-    children = set()
+    """(cells, formulaCells) of a Grid under m12 §7: an input or a non-General format. A spill
+    child (inside an anchor's spill, not the anchor) is populated only by a format of its own: one
+    other than General and other than its anchor's (which a viewer may show across the spill)."""
+    children = {}
     for (sid, row, col), state in grid.cells.items():
         spill = state[4]
         if spill:
             rows, cols = spill
-            children |= {(sid, row + r, col + c) for r in range(rows) for c in range(cols) if (r, c) != (0, 0)}
+            children.update({(sid, row + r, col + c): state[2] for r in range(rows) for c in range(cols) if (r, c) != (0, 0)})
     cells = formulas = 0
     for key, (value, formula, fmt, _display, _spill) in grid.cells.items():
         if formula is not None:
             cells += 1
             formulas += 1
         elif key in children:
-            continue
+            cells += fmt not in ("General", children[key])
         elif value != ["blank"] or fmt != "General":
             cells += 1
     return cells, formulas

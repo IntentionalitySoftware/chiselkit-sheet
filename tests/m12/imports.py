@@ -93,7 +93,7 @@ def equivalence(failures, bridge):
         data = csv_bytes(rows)
         twin, book = Book(bridge), Book(bridge)
         setup = [{"op": "addSheet", "name": "In"}] + [{"ref": f"In!{col_name(c)}{r}", "input": str(r * c)}
-                                                     for r in range(1, 50) for c in range(1, 12)] + \
+                                                     for r in range(1, 40) for c in range(1, 12)] + \
                 [{"ref": "A1", "input": "=SUM(In!A1:K60)"}, {"op": "setFormat", "ref": "In!C3:E9", "format": "0.00"}]
         for x in (twin, book):
             x.apply(setup)
