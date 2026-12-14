@@ -213,13 +213,30 @@ const PUBLIC_ENGINE_CODES = new Set<string>([
 
 function refusedFailure(p: { refused: string; reason?: string; message?: string }): Failure {
   if (p.refused === "InvalidStructure") return fail("InvalidStructure", "invalid structure: " + p.reason, { reason: p.reason });
+  if (p.refused === "InvalidCsv" && p.reason) return fail("InvalidCsv", "invalid CSV: " + p.reason, { reason: p.reason });
   if (p.refused === "InvalidEdit" && p.message) return fail("InvalidEdit", "invalid edit: " + p.message);
   return engineFailure(p.refused);
 }
 
 function engineFailure(code: string): Failure {
+  if (code === "InvalidTimeZone") return fail("InvalidRequest", "invalid input: timeZone");
+  if (code === "ImportTooLarge") return tooLarge("ImportTooLarge", "maxImportExpandedBytes");
   if (PUBLIC_ENGINE_CODES.has(code)) return fail(code as Code);
   return unavailable("unexpected engine refusal " + code.slice(0, 64));
+}
+
+type Counts = { cells: number; formulaCells: number; sheets: number };
+
+function tooLarge(code: "ImportTooLarge" | "WorkbookTooLarge", limit: keyof typeof LIMITS): Failure {
+  return fail(code, undefined, { limit, max: LIMITS[limit] });
+}
+
+/** M12 §7: the first limit a write passes, growing a count past it; undefined within. */
+function overLimit(before: Counts | undefined, after: Counts): Failure | undefined {
+  for (const [limit, field] of [["maxSheets", "sheets"], ["maxFormulaCells", "formulaCells"], ["maxCells", "cells"]] as const) {
+    if (after[field] > LIMITS[limit] && after[field] > (before?.[field] ?? 0)) return tooLarge("WorkbookTooLarge", limit);
+  }
+  return undefined;
 }
 
 let engine: Engine | undefined;
@@ -331,19 +348,42 @@ function checkInput(method: Method, input: unknown): Failure | undefined {
   if (method !== "open") {
     let size: number;
     try {
-      size = utf8Length(JSON.stringify(input) ?? "");
+      size = utf8Length(JSON.stringify(method === "importCsv" ? { ...input, bytes: null } : input) ?? "");
     } catch {
       return bad("not serializable");
     }
     if (size > LIMITS.maxRequestBytes) return fail("RequestTooLarge");
   }
   const optional = (key: string) => input[key] === undefined;
+  const isBytes = (v: unknown) => v instanceof Uint8Array && Object.getPrototypeOf(v) === Uint8Array.prototype;
+  const isRid = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1;
+  const badLimit = () => !optional("diffLimit")
+    && !(Number.isInteger(input.diffLimit) && (input.diffLimit as number) >= 0 && (input.diffLimit as number) <= LIMITS.maxChangeCells);
+  const tooBig = () => (input.bytes as Uint8Array).length > LIMITS.maxImportBytes ? tooLarge("ImportTooLarge", "maxImportBytes") : undefined;
   switch (method) {
-    case "create": case "destroy": case "head": case "verifyIntegrity":
+    case "destroy": case "head": case "verifyIntegrity": case "stats":
       return exactKeys(input, []) ? undefined : bad("unexpected field");
+    case "create":
+      if (!exactKeys(input, [], ["timeZone"])) return bad("unexpected field");
+      return optional("timeZone") || typeof input.timeZone === "string" ? undefined : bad("timeZone");
+    case "digest":
+      return exactKeys(input, ["at"]) && isDecimal(input.at) ? undefined : bad("at");
     case "inspect": case "export":
-      if (!exactKeys(input, [], ["at"])) return bad("unexpected field");
+      if (!exactKeys(input, [], method === "inspect" ? ["at", "settings"] : ["at"])) return bad("unexpected field");
+      if (!optional("settings") && typeof input.settings !== "boolean") return bad("settings");
       return optional("at") || isDecimal(input.at) ? undefined : bad("at");
+    case "fork":
+      if (!exactKeys(input, ["requestId", "target"], ["at"])) return bad("expected requestId and target");
+      if (!isRid(input.requestId)) return bad("requestId");
+      return optional("at") || isDecimal(input.at) ? undefined : bad("at");
+    case "importCsv":
+      if (!exactKeys(input, ["requestId", "ref", "bytes"], ["baseTx", "diffLimit"])) return bad("expected requestId, ref and bytes");
+      if (!isRid(input.requestId)) return bad("requestId");
+      if (typeof input.ref !== "string") return bad("ref");
+      if (!isBytes(input.bytes)) return bad("bytes");
+      if (!optional("baseTx") && !isDecimal(input.baseTx)) return bad("baseTx");
+      if (badLimit()) return bad("diffLimit");
+      return tooBig();
     case "changesSince":
       return exactKeys(input, ["tx"]) && isDecimal(input.tx) ? undefined : bad("tx");
     case "describe":
@@ -352,15 +392,17 @@ function checkInput(method: Method, input: unknown): Failure | undefined {
     case "traceCell":
       return exactKeys(input, ["ref"]) && typeof input.ref === "string" ? undefined : bad("ref");
     case "revertTo":
-      if (!exactKeys(input, ["requestId", "tx"], ["baseTx"])) return bad("expected requestId and tx");
+      if (!exactKeys(input, ["requestId", "tx"], ["baseTx", "diffLimit"])) return bad("expected requestId and tx");
+      if (badLimit()) return bad("diffLimit");
       if (!Number.isSafeInteger(input.requestId) || (input.requestId as number) < 1) return bad("requestId");
       if (!isDecimal(input.tx)) return bad("tx");
       return optional("baseTx") || isDecimal(input.baseTx) ? undefined : bad("baseTx");
     case "open":
-      if (!exactKeys(input, ["format", "bytes"])) return bad("expected format and bytes");
+      if (!exactKeys(input, ["format", "bytes"], ["timeZone"])) return bad("expected format and bytes");
       if (input.format !== "xlsx" && input.format !== "csv") return bad("format");
-      if (!(input.bytes instanceof Uint8Array) || Object.getPrototypeOf(input.bytes) !== Uint8Array.prototype) return bad("bytes");
-      return undefined;
+      if (!isBytes(input.bytes)) return bad("bytes");
+      if (!optional("timeZone") && typeof input.timeZone !== "string") return bad("timeZone");
+      return tooBig();
     case "resolve":
       return exactKeys(input, ["ref"]) && typeof input.ref === "string" ? undefined : bad("ref");
     case "read":
@@ -375,8 +417,9 @@ function checkInput(method: Method, input: unknown): Failure | undefined {
       return undefined;
     }
     case "apply": {
-      if (!exactKeys(input, ["requestId", "edits"], ["baseTx"])) return bad("expected requestId and edits");
+      if (!exactKeys(input, ["requestId", "edits"], ["baseTx", "diffLimit"])) return bad("expected requestId and edits");
       if (!optional("baseTx") && !isDecimal(input.baseTx)) return bad("baseTx");
+      if (badLimit()) return bad("diffLimit");
       if (!Number.isSafeInteger(input.requestId) || (input.requestId as number) < 1) return bad("requestId");
       if (!Array.isArray(input.edits) || Object.getPrototypeOf(input.edits) !== Array.prototype) return bad("edits");
       for (let i = 0; i < input.edits.length; i++) {
@@ -420,6 +463,8 @@ function checkEntry(e: unknown): boolean {
       return exactKeys(e, ["op", "name", "scope", "definition"]) && isStr(e.name) && (e.scope === null || isStr(e.scope)) && isStr(e.definition);
     case "deleteName":
       return exactKeys(e, ["op", "name", "scope"]) && isStr(e.name) && (e.scope === null || isStr(e.scope));
+    case "setTimeZone":
+      return exactKeys(e, ["op", "timeZone"]) && isStr(e.timeZone);
   }
   return false;
 }
@@ -429,10 +474,40 @@ type Entry = Record<string, unknown>;
 /** The entry with its keys in a fixed order (receipts compare the text). */
 function normalize(e: Entry): Entry {
   if (!Object.hasOwn(e, "op")) return { ref: e.ref, input: e.input };
-  const order = ["op", "ref", "input", "format", "sheet", "name", "index", "id", "scope", "definition"];
+  const order = ["op", "ref", "input", "format", "sheet", "name", "index", "id", "scope", "definition", "timeZone"];
   const out: Entry = {};
   for (const k of order) if (e[k] !== undefined) out[k] = e[k];
   return out;
+}
+
+/** The field count of each record of a CSV, scanned as the engine parses it (M12 §6.1 conflicts). */
+function csvExtent(bytes: Uint8Array): { rows: number; cols: number; has(r: number, c: number): boolean } {
+  const lengths: number[] = [];
+  let i = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  let fields = 1;
+  let quoted = false;
+  let open = i < bytes.length;
+  for (; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (quoted) {
+      if (b === 0x22) {
+        if (bytes[i + 1] === 0x22) i++;
+        else quoted = false;
+      }
+    } else if (b === 0x22) {
+      quoted = true;
+    } else if (b === 0x2c) {
+      fields++;
+    } else if (b === 0x0a || b === 0x0d) {
+      if (b === 0x0d && bytes[i + 1] === 0x0a) i++;
+      lengths.push(fields);
+      fields = 1;
+      open = i + 1 < bytes.length;
+    }
+  }
+  if (open) lengths.push(fields);
+  const cols = lengths.reduce((m, n) => Math.max(m, n), 0);
+  return { rows: lengths.length, cols, has: (r, c) => r < lengths.length && c < lengths[r] };
 }
 
 function columnName(col: number): string {
@@ -449,6 +524,17 @@ async function dispatch(env: Env, method: Method, ctx: unknown, input: unknown):
     if (refused) return refused;
     const c = ctx as Context;
     if (METHODS[method].write && c.role === "viewer") return fail("RoleForbidden");
+    if (method === "fork") {
+      // M12 §2: the target object runs the fork; it asks the source for its state.
+      const { target, ...rest } = input as Input;
+      const defect = checkContext(target);
+      if (defect) return fail("InvalidContext", defect.message, { ...defect.details, field: "target" });
+      const t = target as Context;
+      if (t.role === "viewer") return fail("RoleForbidden");
+      if (t.workbook === c.workbook) return fail("InvalidRequest", "invalid input: the target is the source");
+      const stub = env.WORKBOOKS.get(env.WORKBOOKS.idFromName(t.workbook));
+      return await stub.fork(t, { ...rest, source: c }) as Outcome;
+    }
     const stub = env.WORKBOOKS.get(env.WORKBOOKS.idFromName(c.workbook));
     const outcome = await stub.call(method, c, input as Input);
     return outcome as Outcome;
@@ -478,6 +564,10 @@ export class Sheets extends WorkerEntrypoint<Env> implements C.SheetsContract {
   describe(ctx: C.SheetContext, input: C.DescribeInput): Reply<C.DescribeValue> { return dispatch(this.env, "describe", ctx, input) as Reply<C.DescribeValue>; }
   traceCell(ctx: C.SheetContext, input: C.TraceCellInput): Reply<C.TraceCellValue> { return dispatch(this.env, "traceCell", ctx, input) as Reply<C.TraceCellValue>; }
   verifyIntegrity(ctx: C.SheetContext, input: C.VerifyIntegrityInput): Reply<C.VerifyIntegrityValue> { return dispatch(this.env, "verifyIntegrity", ctx, input) as Reply<C.VerifyIntegrityValue>; }
+  fork(ctx: C.SheetContext, input: C.ForkInput): Reply<C.ForkValue> { return dispatch(this.env, "fork", ctx, input) as Reply<C.ForkValue>; }
+  importCsv(ctx: C.SheetContext, input: C.ImportCsvInput): Reply<C.ImportCsvValue> { return dispatch(this.env, "importCsv", ctx, input) as Reply<C.ImportCsvValue>; }
+  stats(ctx: C.SheetContext, input: C.StatsInput): Reply<C.StatsValue> { return dispatch(this.env, "stats", ctx, input) as Reply<C.StatsValue>; }
+  digest(ctx: C.SheetContext, input: C.DigestInput): Reply<C.DigestValue> { return dispatch(this.env, "digest", ctx, input) as Reply<C.DigestValue>; }
 }
 
 // ---------------------------------------------------------------------------
@@ -528,9 +618,14 @@ export class WorkbookObject extends DurableObject<Env> {
   }
 
   async call(method: Method, ctx: Context, input: Input): Promise<Outcome> {
+    return this.guarded(() => this.serve(method, ctx, input));
+  }
+
+  /** One step served alone: a refusal or failure becomes its Outcome. */
+  private guarded(step: () => Promise<Outcome>): Promise<Outcome> {
     return this.ctx.blockConcurrencyWhile(async () => {
       try {
-        return await this.serve(method, ctx, input);
+        return await step();
       } catch (error) {
         // A refusal leaves the open session as committed (apply and load drop it themselves).
         if (error instanceof Refusal) return error.failure;
@@ -540,6 +635,47 @@ export class WorkbookObject extends DurableObject<Env> {
         return unavailable("unexpected failure: " + String((error as Error)?.message ?? error).slice(0, 200));
       }
     });
+  }
+
+  /**
+   * M12 §2: a fork onto this object (the target). The target settles
+   * alone, then asks the source for its state outside its own lock, then
+   * settles again and loads; so forks crossing between two objects never
+   * wait on each other, a target that exists refuses before it calls its
+   * source, and of concurrent identical forks the first to load wins.
+   */
+  async fork(ctx: Context, input: Input): Promise<Outcome> {
+    const source = input.source as Context;
+    const key = await sha256(utf8.encode(JSON.stringify([source.workbook, source.organization, source.canvas,
+      input.requestId, input.at ?? null, ctx.workbook, ctx.organization, ctx.canvas])));
+    const settled = await this.guarded(async () => (await this.forkTarget(ctx, key)) ?? { ok: true, value: null });
+    if (!settled.ok || settled.value !== null) return settled;
+    let image: Outcome;
+    try {
+      const stub = this.env.WORKBOOKS.get(this.env.WORKBOOKS.idFromName(source.workbook));
+      image = await stub.call("forkSource" as Method, source, input.at === undefined ? {} : { at: input.at }) as Outcome;
+    } catch (error) {
+      return unavailable("the source object is unavailable: " + String((error as Error)?.message ?? error).slice(0, 200));
+    }
+    if (!image.ok) return image;
+    const { image: bytes, sourceTx } = image.value as { image: Uint8Array; sourceTx: string };
+    return this.guarded(async () => (await this.forkTarget(ctx, key)) ?? this.load(ctx, "fork", bytes, key, undefined, sourceTx));
+  }
+
+  /** The fork's answer when this target is already settled (made, taken or destroyed). */
+  private async forkTarget(ctx: Context, key: string): Promise<Outcome | undefined> {
+    await this.wake(ctx.workbook);
+    const stone = this.tombstone();
+    if (stone) {
+      return stone.organization !== ctx.organization || stone.canvas !== ctx.canvas
+        ? fail("TenantMismatch", "the workbook belongs to another tenant") : fail("Deleted");
+    }
+    const meta = this.meta();
+    if (!meta) return undefined;
+    if (meta.organization !== ctx.organization || meta.canvas !== ctx.canvas) {
+      return fail("TenantMismatch", "the workbook belongs to another tenant");
+    }
+    return meta.format === "fork" && meta.digest === key ? { ok: true, value: JSON.parse(meta.value) } : fail("WorkbookExists");
   }
 
   private tombstone(): { organization: string; canvas: string } | undefined {
@@ -648,19 +784,44 @@ export class WorkbookObject extends DurableObject<Env> {
     if (method === "create" || method === "open") {
       const format = method === "create" ? "empty" : (input.format as string);
       const bytes = method === "create" ? new Uint8Array() : (input.bytes as Uint8Array);
-      const digest = await sha256(bytes);
+      const tz = input.timeZone as string | undefined;
+      const digest = await sha256(bytes) + (tz === undefined ? "" : ":" + tz);
       if (meta) {
         await this.ensureOpen();
         if (meta.format === format && meta.digest === digest) return { ok: true, value: JSON.parse(meta.value) };
         return fail("WorkbookExists");
       }
-      return this.load(ctx, format, bytes, digest);
+      return this.load(ctx, format, bytes, digest, tz);
     }
     if (!meta) return fail("WorkbookNotFound");
-    if (method === "head") {
+    // head, stats and digest answer from storage (M12 §3, §4).
+    if (method === "head" || method === "stats" || method === "digest") {
       if (this.mismatch) return this.mismatch;
       const id = this.sql.exec<{ engine: string; tx: number; value_digest: string }>("SELECT engine, tx, value_digest FROM identity").one();
-      return this.sized({ tx: String(id.tx - 1), digest: id.value_digest, engine: id.engine });
+      const tx = String(id.tx - 1);
+      if (method === "head") return this.sized({ tx, digest: id.value_digest, engine: id.engine });
+      if (method === "stats") {
+        const counts = this.storedCounts() ?? this.facts(await this.ensureOpen());
+        const clock = this.sql.exec<{ clock_ms: string }>("SELECT clock_ms FROM journal WHERE seq = ?", id.tx).one().clock_ms;
+        return this.sized({ tx, cells: counts.cells, formulaCells: counts.formulaCells, sheets: counts.sheets,
+          bytes: this.ctx.storage.sql.databaseSize, lastWriteMs: clock });
+      }
+      const at = Number(input.at);
+      if (at > id.tx - 1) return fail("InvalidRequest", "at is past the head");
+      let digest = at === id.tx - 1 ? id.value_digest : this.hasTable("digests")
+        ? this.sql.exec<{ value_digest: string }>("SELECT value_digest FROM digests WHERE seq = ?", at + 1).toArray()[0]?.value_digest
+        : undefined;
+      if (digest === undefined) {
+        // A transaction committed before M12 recorded digests: replayed.
+        const session = await this.ensureOpen();
+        const past = this.pastHandle(at);
+        try {
+          digest = session.engine.call({ op: "digest", handle: past }) as string;
+        } finally {
+          session.engine.close(past);
+        }
+      }
+      return this.sized({ tx, at: input.at, digest });
     }
     const session = await this.ensureOpen();
     const tx = String(this.head - 1);
@@ -701,6 +862,19 @@ export class WorkbookObject extends DurableObject<Env> {
       }
       case "revertTo":
         return this.revertTo(session, ctx, input);
+      case "importCsv":
+        return this.importCsv(session, ctx, input);
+      case "forkSource" as Method: {
+        const at = input.at === undefined ? this.head - 1 : Number(input.at);
+        if (at > this.head - 1) return fail("InvalidRequest", "at is past the head");
+        const handle = at < this.head - 1 ? this.pastHandle(at) : session.handle;
+        try {
+          const image = session.engine.call({ op: "checkpoint", handle, clock_ms: "0", seed: "0" }) as string;
+          return { ok: true, value: { image: utf8.encode(image), sourceTx: String(at) } };
+        } finally {
+          if (handle !== session.handle) session.engine.close(handle);
+        }
+      }
     }
     switch (method) {
       case "resolve": {
@@ -719,7 +893,9 @@ export class WorkbookObject extends DurableObject<Env> {
     switch (method) {
       case "inspect": {
         const payload = session.engine.call({ op: "inspect", handle: session.handle });
-        return this.sized({ tx, sheets: payload.sheets, names: payload.names });
+        const value: Record<string, unknown> = { tx, sheets: payload.sheets, names: payload.names };
+        if (input.settings === true) value.settings = { timeZone: this.facts(session).timeZone };
+        return this.sized(value);
       }
       case "read": {
         const flags = { formulas: input.formulas === true, display: input.display === true, formats: input.formats === true, spills: input.spills === true };
@@ -750,19 +926,46 @@ export class WorkbookObject extends DurableObject<Env> {
     const base = JSON.parse(this.sql.exec<{ delta: string }>("SELECT delta FROM journal WHERE seq = 1").one().delta);
     const file = base.kind === "empty" ? undefined
       : join(this.sql.exec<{ bytes: ArrayBuffer }>("SELECT bytes FROM base_parts ORDER BY part").toArray().map((p) => p.bytes));
-    const restored = this.fromSnapshot(base, file, tx + 1);
+    const restored = this.fromSnapshot(base, file, tx + 1, false);
     const engine = restored.session?.engine ?? liveEngine();
     const handle = restored.session?.handle ?? engine.start(this, { op: "restore", base, deltas: [] }, file).handle;
     try {
-      const prefix = '{"op":"replay","handle":' + JSON.stringify(handle) + ',"delta":';
-      for (const row of this.sql.exec<{ delta: string }>("SELECT delta FROM journal WHERE seq > ? AND seq <= ? ORDER BY seq", restored.from, tx + 1)) {
-        engine.callText(prefix + row.delta + "}");
-      }
+      this.replayRows(engine, handle, restored.from, tx + 1, false);
     } catch (error) {
       engine.close(handle);
       throw error;
     }
     return handle;
+  }
+
+  /** Replays journal rows `after < seq <= upto` onto `handle`; an importCsv row carries its file. */
+  private replayRows(engine: Engine, handle: string, after: number, upto: number, lazy: boolean) {
+    const prefix = '{"op":"replay","handle":' + JSON.stringify(handle) + (lazy ? ',"lazy":true' : "") + ',"delta":';
+    const files = new Set(this.hasTable("journal_files")
+      ? this.sql.exec<{ seq: number }>("SELECT DISTINCT seq FROM journal_files WHERE seq > ? AND seq <= ?", after, upto).toArray().map((r) => r.seq)
+      : []);
+    for (const row of this.sql.exec<{ seq: number; delta: string }>("SELECT seq, delta FROM journal WHERE seq > ? AND seq <= ? ORDER BY seq", after, upto)) {
+      if (!files.has(row.seq)) {
+        engine.callText(prefix + row.delta + "}");
+        continue;
+      }
+      const file = join(this.sql.exec<{ bytes: ArrayBuffer }>("SELECT bytes FROM journal_files WHERE seq = ? ORDER BY part", row.seq).toArray().map((p) => p.bytes));
+      engine.call({ op: "replay", handle, lazy, delta: JSON.parse(row.delta) }, file);
+    }
+  }
+
+  private storedCounts(): Counts | undefined {
+    if (!this.hasTable("counts")) return undefined;
+    return this.sql.exec<Counts>("SELECT cells, formulas AS formulaCells, sheets FROM counts").toArray()[0];
+  }
+
+  private facts(session: Session): Counts & { timeZone: string } {
+    return session.engine.call({ op: "facts", handle: session.handle });
+  }
+
+  private writeCounts(counts: Counts) {
+    this.sql.exec("DELETE FROM counts");
+    this.sql.exec("INSERT INTO counts(cells, formulas, sheets) VALUES (?, ?, ?)", counts.cells, counts.formulaCells, counts.sheets);
   }
 
   private changesSince(input: Input): Outcome {
@@ -793,27 +996,30 @@ export class WorkbookObject extends DurableObject<Env> {
   }
 
   /** M11 §5: Conflict when a transaction after `base` touched structure, or a cell this write targets. */
-  private conflict(session: Session, base: number, entries: Entry[]): Failure | undefined {
+  private conflict(session: Session, base: number, entries: Entry[],
+    csv?: { ref: string; extent: ReturnType<typeof csvExtent> }): Failure | undefined {
     if (base >= this.head - 1) return undefined;
     const after = base + 1;
     const structuralWrite = entries.some((e) => e.op !== undefined && e.op !== "setFormat");
     const structural = this.hasTable("structs")
       && this.sql.exec("SELECT 1 FROM structs WHERE seq > ? LIMIT 1", after).toArray().length > 0;
     const found = new Map<string, [number, number, number]>();
-    if (!structuralWrite) {
-      for (const e of entries) {
-        let r: { sheet_id: number; top: number; left: number; bottom: number; right: number };
-        try {
-          r = session.engine.call({ op: "resolve", handle: session.handle, ref: e.ref });
-        } catch (error) {
-          if (error instanceof Refusal) continue;
-          throw error;
-        }
-        for (const c of this.sql.exec<{ sheet_id: number; row: number; col: number }>(
-          "SELECT sheet_id, row, col FROM cells WHERE sheet_id = ? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? AND seq > ?",
-          r.sheet_id, r.top, r.bottom, r.left, r.right, after)) {
-          found.set(c.sheet_id + ":" + c.row + ":" + c.col, [c.sheet_id, c.row, c.col]);
-        }
+    const targets: Entry[] = csv ? [{ ref: csv.ref }] : structuralWrite ? [] : entries;
+    for (const e of targets) {
+      let r: { sheet_id: number; top: number; left: number; bottom: number; right: number };
+      try {
+        r = session.engine.call({ op: "resolve", handle: session.handle, ref: e.ref });
+      } catch (error) {
+        if (error instanceof Refusal) continue;
+        throw error;
+      }
+      const bottom = csv ? r.top + csv.extent.rows - 1 : r.bottom;
+      const right = csv ? r.left + csv.extent.cols - 1 : r.right;
+      for (const c of this.sql.exec<{ sheet_id: number; row: number; col: number }>(
+        "SELECT sheet_id, row, col FROM cells WHERE sheet_id = ? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? AND seq > ?",
+        r.sheet_id, r.top, bottom, r.left, right, after)) {
+        if (csv && !csv.extent.has(c.row - r.top, c.col - r.left)) continue;
+        found.set(c.sheet_id + ":" + c.row + ":" + c.col, [c.sheet_id, c.row, c.col]);
       }
     }
     if (!structural && !structuralWrite && found.size === 0) return undefined;
@@ -825,7 +1031,9 @@ export class WorkbookObject extends DurableObject<Env> {
 
   private async revertTo(session: Session, ctx: Context, input: Input): Promise<Outcome> {
     const rid = input.requestId as number;
-    const editsText = JSON.stringify({ revertTo: input.tx, baseTx: input.baseTx ?? null });
+    const keyed: Record<string, unknown> = { revertTo: input.tx, baseTx: input.baseTx ?? null };
+    if (input.diffLimit !== undefined) keyed.diffLimit = input.diffLimit;
+    const editsText = JSON.stringify(keyed);
     const stored = this.receipt(rid);
     if (stored) {
       if (stored.edits !== editsText) return fail("RequestMismatch");
@@ -845,7 +1053,27 @@ export class WorkbookObject extends DurableObject<Env> {
       const refused = this.conflict(session, Number(input.baseTx), entries);
       if (refused) return refused;
     }
-    return this.commit(session, ctx, rid, editsText, entries, true);
+    return this.commit(session, ctx, rid, editsText, { op: "apply2", entries, unbounded: true }, input.diffLimit as number | undefined);
+  }
+
+  /** M12 §6.1: a CSV written from its anchor as one transaction, in apply's key space. */
+  private async importCsv(session: Session, ctx: Context, input: Input): Promise<Outcome> {
+    const rid = input.requestId as number;
+    const bytes = input.bytes as Uint8Array;
+    const editsText = JSON.stringify({ importCsv: input.ref, sha256: await sha256(bytes), baseTx: input.baseTx ?? null,
+      diffLimit: input.diffLimit ?? null });
+    const stored = this.receipt(rid);
+    if (stored) {
+      if (stored.edits !== editsText) return fail("RequestMismatch");
+      return { ok: true, value: JSON.parse(stored.result) };
+    }
+    if (input.baseTx !== undefined) {
+      const base = Number(input.baseTx);
+      if (base > this.head - 1) return fail("InvalidRequest", "baseTx is past the head");
+      const refused = this.conflict(session, base, [], { ref: input.ref as string, extent: csvExtent(bytes) });
+      if (refused) return refused;
+    }
+    return this.commit(session, ctx, rid, editsText, { op: "import", ref: input.ref }, (input.diffLimit as number | undefined) ?? LIMITS.maxChangeCells, bytes);
   }
 
   private sized(value: unknown): Outcome {
@@ -874,20 +1102,31 @@ export class WorkbookObject extends DurableObject<Env> {
 
   // -- loading and replay ---------------------------------------------------
 
-  private async load(ctx: Context, format: string, bytes: Uint8Array, digest: string): Promise<Outcome> {
+  private async load(ctx: Context, format: string, bytes: Uint8Array, digest: string, tz?: string,
+    sourceTx?: string): Promise<Outcome> {
     const host = this.host();
     const clock = host.load?.clock_ms ?? String(Date.now());
     const entropy = host.load?.seed ?? seed();
     const engine = liveEngine();
-    const request: Record<string, unknown> = { op: format === "empty" ? "create" : "open", clock_ms: clock, seed: entropy };
+    const op = format === "empty" ? "create" : format === "fork" ? "fork" : "open";
+    const request: Record<string, unknown> = { op, clock_ms: clock, seed: entropy };
     if (format === "csv") request.format = "csv";
+    if (format === "xlsx") request.maxExpanded = LIMITS.maxImportExpandedBytes;
+    if (tz !== undefined) request.tz = tz;
     const started = engine.start(this, request, format === "empty" ? undefined : bytes);
     const session = { engine, handle: started.handle };
+    const counts = this.facts(session);
+    const over = overLimit(undefined, counts);
+    if (over) {
+      engine.close(started.handle);
+      return over;
+    }
     this.drop();
     this.session = session;
     this.trace("LoadApply", 0, 1);
+    const value = sourceTx === undefined ? { tx: "0", engine: RELEASE } : { tx: "0", engine: RELEASE, sourceTx };
     try {
-      await this.commitLoad(ctx, session, format, bytes, digest, clock, started.base);
+      await this.commitLoad(ctx, session, format, bytes, digest, clock, started.base, JSON.stringify(value), counts);
     } catch (error) {
       this.drop();
       throw error;
@@ -895,13 +1134,12 @@ export class WorkbookObject extends DurableObject<Env> {
     this.head = 1;
     this.snapshotTx = 0;
     this.trace("LoadAppend", 0, 1);
-    return { ok: true, value: { tx: "0", engine: RELEASE } };
+    return { ok: true, value };
   }
 
   private async commitLoad(ctx: Context, session: Session, format: string, bytes: Uint8Array, digest: string,
-    clock: string, base: unknown) {
+    clock: string, base: unknown, value: string, counts: Counts) {
     const { engine } = session;
-    const value = JSON.stringify({ tx: "0", engine: RELEASE });
     const cells: [number, number, number][] = engine.call({ op: "cells", handle: session.handle });
     const valueDigest: string = engine.call({ op: "digest", handle: session.handle });
     const actor = JSON.stringify(ctx.actor);
@@ -913,6 +1151,7 @@ export class WorkbookObject extends DurableObject<Env> {
       if (format !== "empty") chunks(bytes).forEach((part, i) => this.sql.exec("INSERT INTO base_parts(part, bytes) VALUES (?, ?)", i, part));
       for (const [s, r, c] of cells) this.sql.exec("INSERT INTO cells(sheet_id, row, col, seq) VALUES (?, ?, ?, 1)", s, r, c);
       this.writeIdentity(1, valueDigest);
+      this.writeCounts(counts);
     });
     await this.ctx.storage.sync();
   }
@@ -930,11 +1169,16 @@ export class WorkbookObject extends DurableObject<Env> {
       "CREATE TABLE IF NOT EXISTS snapshot_parts(tx INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (tx, part))",
       "CREATE TABLE IF NOT EXISTS changes(seq INTEGER NOT NULL, part INTEGER NOT NULL, cells INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (seq, part))",
       "CREATE TABLE IF NOT EXISTS structs(seq INTEGER PRIMARY KEY)",
+      "CREATE TABLE IF NOT EXISTS counts(cells INTEGER NOT NULL, formulas INTEGER NOT NULL, sheets INTEGER NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS digests(seq INTEGER PRIMARY KEY, value_digest TEXT NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS journal_files(seq INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (seq, part))",
       "CREATE TABLE IF NOT EXISTS migrations(seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, at_tx INTEGER NOT NULL, before_digest TEXT NOT NULL, after_digest TEXT NOT NULL, engine TEXT NOT NULL)",
     ]) this.sql.exec(statement);
   }
 
   private writeIdentity(tx: number, valueDigest: string) {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS digests(seq INTEGER PRIMARY KEY, value_digest TEXT NOT NULL)");
+    this.sql.exec("INSERT INTO digests(seq, value_digest) VALUES (?, ?) ON CONFLICT(seq) DO UPDATE SET value_digest = excluded.value_digest", tx, valueDigest);
     this.sql.exec("DELETE FROM identity");
     this.sql.exec("INSERT INTO identity(engine, tx, value_digest) VALUES (?, ?, ?)", RELEASE, tx, valueDigest);
   }
@@ -944,11 +1188,19 @@ export class WorkbookObject extends DurableObject<Env> {
    * that reproduces its digest plus the journal rows after it, else the base
    * plus every row. Rows stream from SQLite one at a time and go to the
    * engine as their stored text, which checks each row's tx and base.
+   *
+   * M12 §10: first lazily, with the values the snapshot carries and the rows
+   * applied without evaluating, then one evaluation; only when that does not
+   * reproduce the recorded digest does the strict replay below decide.
    */
   private async ensureOpen(): Promise<Session> {
     if (this.mismatch) throw new Refusal(this.mismatch);
     if (this.session && this.session.engine.owns(this, this.session.handle)) return this.session;
     this.session = undefined;
+    return (await this.openSession(true)) ?? (await this.openSession(false))!;
+  }
+
+  private async openSession(lazy: boolean): Promise<Session | undefined> {
     const count = this.sql.exec<{ n: number; first: number | null; last: number | null }>(
       "SELECT count(*) AS n, min(seq) AS first, max(seq) AS last FROM journal").one();
     const head = count.n;
@@ -957,17 +1209,18 @@ export class WorkbookObject extends DurableObject<Env> {
     const file = base.kind === "empty" ? undefined
       : join(this.sql.exec<{ bytes: ArrayBuffer }>("SELECT bytes FROM base_parts ORDER BY part").toArray().map((p) => p.bytes));
     const recorded = this.sql.exec<{ value_digest: string }>("SELECT value_digest FROM identity").toArray()[0]?.value_digest;
-    let { session, from } = this.fromSnapshot(base, file, head);
+    let { session, from } = this.fromSnapshot(base, file, head, lazy);
     if (!session) {
       const engine = liveEngine();
       session = { engine, handle: engine.start(this, { op: "restore", base, deltas: [] }, file).handle };
     }
     try {
-      const prefix = '{"op":"replay","handle":' + JSON.stringify(session.handle) + ',"delta":';
-      for (const row of this.sql.exec<{ delta: string }>("SELECT delta FROM journal WHERE seq > ? ORDER BY seq", from)) {
-        session.engine.callText(prefix + row.delta + "}");
-      }
+      this.replayRows(session.engine, session.handle, from, head, lazy);
       const value: string = session.engine.call({ op: "digest", handle: session.handle });
+      if (lazy && value !== recorded) {
+        session.engine.close(session.handle);
+        return undefined;
+      }
       if (recorded !== undefined && value !== recorded) {
         if (!this.host().migrate?.includes("engine")) {
           this.mismatch = fail("EngineMismatch", "this engine cannot reproduce the recorded value digest", { retryable: true });
@@ -994,8 +1247,11 @@ export class WorkbookObject extends DurableObject<Env> {
     return session;
   }
 
-  /** The newest snapshot of this release at or before journal row `last`, restored, or no session. */
-  private fromSnapshot(base: unknown, file: Uint8Array | undefined, last: number): { session?: Session; from: number } {
+  /**
+   * The newest snapshot of this release at or before journal row `last`,
+   * restored (`lazy`: with the values it carries), or no session.
+   */
+  private fromSnapshot(base: unknown, file: Uint8Array | undefined, last: number, lazy: boolean): { session?: Session; from: number } {
     const [snapshot] = this.sql.exec<{ tx: number; parts: number; value_digest: string }>(
       "SELECT tx, parts, value_digest FROM snapshots WHERE engine = ? ORDER BY tx DESC LIMIT 1", RELEASE).toArray();
     if (!snapshot || snapshot.tx < 1 || snapshot.tx > last) return { from: 1 };
@@ -1005,7 +1261,7 @@ export class WorkbookObject extends DurableObject<Env> {
     let handle: string | undefined;
     try {
       const checkpoint = decoder.decode(join(parts.map((p) => p.bytes)));
-      handle = engine.start(this, { op: "restore", base, deltas: [], checkpoint }, file).handle;
+      handle = engine.start(this, { op: "restore", base, deltas: [], checkpoint, lazy }, file).handle;
       if (engine.call({ op: "digest", handle }) === snapshot.value_digest) return { session: { engine, handle }, from: snapshot.tx };
     } catch (error) {
       // A damaged snapshot is ignored; a trap it caused lost only that instance.
@@ -1036,8 +1292,10 @@ export class WorkbookObject extends DurableObject<Env> {
     const rid = input.requestId as number;
     const entries = (input.edits as Entry[]).map(normalize);
     const cellOnly = entries.every((e) => e.op === undefined);
-    const editsText = cellOnly && input.baseTx === undefined ? JSON.stringify(entries)
-      : JSON.stringify({ edits: entries, baseTx: input.baseTx ?? null });
+    const keyed: Record<string, unknown> = { edits: entries, baseTx: input.baseTx ?? null };
+    if (input.diffLimit !== undefined) keyed.diffLimit = input.diffLimit;
+    const editsText = cellOnly && input.baseTx === undefined && input.diffLimit === undefined ? JSON.stringify(entries)
+      : JSON.stringify(keyed);
     const stored = this.receipt(rid);
     if (stored) {
       if (stored.edits !== editsText) return fail("RequestMismatch");
@@ -1051,45 +1309,67 @@ export class WorkbookObject extends DurableObject<Env> {
       const refused = this.conflict(session, base, entries);
       if (refused) return refused;
     }
-    return this.commit(session, ctx, rid, editsText, entries, false);
+    return this.commit(session, ctx, rid, editsText, { op: "apply2", entries, unbounded: false }, input.diffLimit as number | undefined);
   }
 
-  private async commit(session: Session, ctx: Context, rid: number, editsText: string, entries: Entry[], unbounded: boolean): Promise<Outcome> {
+  /**
+   * One write (apply2 or import) committed. Without `diffLimit` its value is
+   * M11's (§4 size rule). With it (M12 §5), the value as M11 would answer
+   * carries `counts` and is cut to the limit; either way the change set
+   * stored for changesSince is the one without the limit.
+   */
+  private async commit(session: Session, ctx: Context, rid: number, editsText: string, write: Record<string, unknown>,
+    diffLimit: number | undefined, file?: Uint8Array): Promise<Outcome> {
     const host = this.host();
     const clock = host.edit?.clock_ms ?? String(Date.now());
     const entropy = host.edit?.seed ?? seed();
-    const raw = session.engine.raw({ op: "apply2", handle: session.handle, clock_ms: clock, seed: entropy, entries, unbounded });
+    const before = this.storedCounts() ?? this.facts(session);
+    const request = { ...write, handle: session.handle, clock_ms: clock, seed: entropy, ...(diffLimit === undefined ? {} : { diffLimit }) };
+    const raw = session.engine.raw(request, file);
     const text = decoder.decode(raw);
     const response = JSON.parse(text);
     if (!response || !("ok" in response)) return engineFailure(String(response?.error));
     const p = response.ok;
+    if (p.poisoned) this.drop();
     if (p.refused) return refusedFailure(p);
     // The engine has applied the edits: until the commit is durable, any failure discards the session.
     try {
+      const over = overLimit(before, p.after);
+      if (over) {
+        this.drop();
+        return over;
+      }
       const seq = this.head + 1;
-      if (p.diff.tx_id !== String(seq - 1)) throw new Error("the engine's head is not the journal's");
-      const value = { tx: p.diff.tx_id as string, diff: p.diff, previous: p.previous, changes: p.changes };
-      let result = JSON.stringify(value);
-      if (utf8Length(result) > LIMITS.maxResultBytes && p.changes.cells !== null) {
-        // M11 §4: a value over the limit degrades its change data to truncated, then drops previous.
-        const { cells: _cells, ...rest } = p.changes;
-        p.changes = { ...rest, cells: null, truncated: true };
-        value.changes = p.changes;
-        result = JSON.stringify(value);
+      const tx = String(seq - 1);
+      if (p.delta.tx_id !== tx) throw new Error("the engine's head is not the journal's");
+      const cut = (changes: Record<string, unknown>) => ({ ...changes, cells: null, truncated: true });
+      // M11 §4 on the value as it is without diffLimit (its diff counted, not built, when cut).
+      const size = (changes: unknown, previous: unknown) =>
+        utf8Length(JSON.stringify({ tx, diff: null, previous, changes })) - 4 + (p.diffBytes as number);
+      let { changes, previous } = p;
+      if (size(changes, previous) > LIMITS.maxResultBytes && changes.cells !== null) changes = cut(changes);
+      if (size(changes, previous) > LIMITS.maxResultBytes) previous = null;
+      let value: Record<string, unknown> = { tx, diff: p.diff, previous, changes };
+      if (diffLimit === undefined) {
+        if (size(changes, previous) > LIMITS.maxResultBytes) {
+          this.drop();
+          return fail("ResultTooLarge");
+        }
+      } else {
+        const shown = changes.cells !== null && p.counts.cells > diffLimit ? cut(changes) : changes;
+        value = { tx, diff: p.diff, previous, changes: shown, counts: p.counts };
+        if (shown.truncated || p.diff === null) value.truncated = true;
       }
-      if (utf8Length(result) > LIMITS.maxResultBytes && value.previous !== null) {
-        value.previous = null;
-        result = JSON.stringify(value);
-      }
+      const result = JSON.stringify(value);
       if (utf8Length(result) > LIMITS.maxResultBytes) {
         this.drop();
         return fail("ResultTooLarge");
       }
       this.trace("Apply", rid, seq);
       const delta = JSON.stringify(p.delta);
-      const changesText = JSON.stringify(p.changes);
+      const changesText = JSON.stringify(changes);
       const touched = p.touched as [number, number, number][];
-      const structure = p.changes.structure as { op: string; sheet_id: number; at?: number; count?: number }[];
+      const structure = changes.structure as { op: string; sheet_id: number; at?: number; count?: number }[];
       const valueDigest: string = session.engine.call({ op: "digest", handle: session.handle });
       const snapshot = seq - this.snapshotTx >= LIMITS.snapshotEvery
         ? utf8.encode(session.engine.call({ op: "checkpoint", handle: session.handle, clock_ms: clock, seed: entropy }) as string)
@@ -1098,6 +1378,7 @@ export class WorkbookObject extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         this.createTables();
         this.sql.exec("INSERT INTO journal(seq, delta, actor, clock_ms) VALUES (?, ?, ?, ?)", seq, delta, actor, clock);
+        if (file) chunks(file).forEach((part, i) => this.sql.exec("INSERT INTO journal_files(seq, part, bytes) VALUES (?, ?, ?)", seq, i, part));
         if (utf8Length(result) <= PART_BYTES) {
           this.sql.exec("INSERT INTO receipts(request_id, tx, edits, result) VALUES (?, ?, ?, ?)", rid, seq, editsText, result);
         } else {
@@ -1109,11 +1390,12 @@ export class WorkbookObject extends DurableObject<Env> {
         for (const [s, r, c] of touched) {
           this.sql.exec("INSERT INTO cells(sheet_id, row, col, seq) VALUES (?, ?, ?, ?) ON CONFLICT(sheet_id, row, col) DO UPDATE SET seq = excluded.seq", s, r, c, seq);
         }
-        const changedCells = p.changes.cells === null ? -1 : p.changes.cells.length;
+        const changedCells = changes.cells === null ? -1 : changes.cells.length;
         chunks(utf8.encode(changesText)).forEach((part, i) =>
           this.sql.exec("INSERT INTO changes(seq, part, cells, data) VALUES (?, ?, ?, ?)", seq, i, changedCells, part));
         if (p.structural) this.sql.exec("INSERT INTO structs(seq) VALUES (?)", seq);
         this.writeIdentity(seq, valueDigest);
+        this.writeCounts(p.after);
         if (snapshot) {
           const parts = chunks(snapshot);
           this.sql.exec("DELETE FROM snapshot_parts");

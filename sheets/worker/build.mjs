@@ -36,8 +36,11 @@ const gen = join(here, "build");
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
 mkdirSync(gen, { recursive: true });
-run("wasm-opt", ["--strip-debug", "-Oz", ...["bulk-memory", "sign-ext", "nontrapping-float-to-int", "mutable-globals",
-  "reference-types", "multivalue"].map((f) => "--enable-" + f), built, "-o", join(dist, "engine.wasm")]);
+const features = ["bulk-memory", "sign-ext", "nontrapping-float-to-int", "mutable-globals", "reference-types",
+  "multivalue"].map((f) => "--enable-" + f);
+const named = join(wasmTarget, "engine.named.wasm");
+run("wasm-opt", ["-g", "-Oz", ...features, built, "-o", named]);
+run("wasm-opt", ["--strip-debug", ...features, named, "-o", join(dist, "engine.wasm")]);
 
 // The contract, from its one source.
 const { LIMITS, ERRORS, DEFS, METHODS } = await import(join(here, "src", "contract.ts"));
@@ -106,6 +109,9 @@ const lines = [
 writeFileSync(join(dist, "contract.ts"), lines.join("\n"));
 copyFileSync(join(dist, "contract.ts"), join(gen, "contract.ts"));
 
+// M12 §8: production and staging (the only env); sampled logs, no traces.
+const durableObjects = { bindings: [{ name: "WORKBOOKS", class_name: "WorkbookObject" }] };
+const observability = { enabled: true, head_sampling_rate: 0.05 };
 writeFileSync(join(dist, "wrangler.json"), JSON.stringify({
   name: "chiselkit-sheet",
   main: "sheets.mjs",
@@ -115,8 +121,12 @@ writeFileSync(join(dist, "wrangler.json"), JSON.stringify({
   preview_urls: false,
   no_bundle: true,
   rules: [{ type: "ESModule", globs: ["**/*.mjs"] }, { type: "CompiledWasm", globs: ["**/*.wasm"] }],
-  durable_objects: { bindings: [{ name: "WORKBOOKS", class_name: "WorkbookObject" }] },
+  durable_objects: durableObjects,
   migrations: [{ tag: "v1", new_sqlite_classes: ["WorkbookObject"] }],
+  observability,
+  env: {
+    staging: { name: "chiselkit-staging-sheet", workers_dev: false, preview_urls: false, durable_objects: durableObjects, observability },
+  },
 }, null, 2) + "\n");
 
 await build({

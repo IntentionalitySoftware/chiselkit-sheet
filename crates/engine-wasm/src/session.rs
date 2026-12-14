@@ -1,13 +1,13 @@
 //! Session ABI 1 and its base-plus-journal format. The host owns persistence.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
 
-use engine_core::structure::{CellState, Structural};
-use engine_core::{session::Definition, CellChange, MutationDiff, Workbook};
+use engine_core::structure::{canonical, format_name, valid_time_zone, CellState, Structural};
+use engine_core::{session::Definition, CellChange, Edit, MutationDiff, Workbook};
 use ironcalc::{
     export::save_xlsx_to_writer_with_calc,
-    import::{load_calc_properties_from_xlsx_bytes, load_from_xlsx_bytes, CalcProperties},
+    import::{expanded_within, load_calc_properties_from_xlsx_bytes, load_from_xlsx_bytes, CalcProperties},
 };
 use ironcalc::base::types::DefinedName;
 use serde_json::{json, Value};
@@ -36,7 +36,11 @@ struct Session {
     base_id: String,
     /// The calculation settings of the opened file, written back on export.
     calc: CalcProperties,
+    /// Lazily replayed rows wait for one evaluation as the last of them ran.
+    pending: Option<(i64, u64)>,
 }
+
+type Key = (u32, i32, i32);
 
 fn text<'a>(object: &'a Value, key: &str) -> Result<&'a str> {
     object[key].as_str().ok_or(INVALID)
@@ -55,9 +59,16 @@ fn host(request: &Value) -> Result<(i64, u64)> {
 
 fn replay_header(record: &Value, tx: u64) -> Result<()> {
     let version = record["version"].as_u64().ok_or(INVALID)?;
-    // Version 2 (M11): a transaction of ordered entries, never a base or an M8 delta.
-    let entries = tx > 0 && record["entries"].is_array() && record.get("edits").is_none();
-    if version != REPLAY_VERSION as u64 && !(version == 2 && entries) {
+    // Version 2 (M11) is a transaction of ordered entries and version 3 (M12)
+    // an importCsv: never a base or an M8 delta.
+    let has = |key| record.get(key).is_some();
+    let fits = match version {
+        1 => true,
+        2 => tx > 0 && record["entries"].is_array() && !has("edits"),
+        3 => tx > 0 && record["csv"].is_object() && !has("edits") && !has("entries"),
+        _ => false,
+    };
+    if !fits {
         return Err("ReplayVersion");
     }
     if text(record, "tx_id")? != tx.to_string() {
@@ -147,20 +158,27 @@ impl Sessions {
 
     fn dispatch(&mut self, request: &Value, xlsx: &[u8]) -> Result<Vec<u8>> {
         let op = text(request, "op")?;
-        if !xlsx.is_empty() && !matches!(op, "open" | "restore") {
+        if !xlsx.is_empty() && !matches!(op, "open" | "restore" | "fork" | "replay" | "import") {
             return Err(INVALID);
         }
         match op {
-            "open" | "create" | "restore" => return self.start(op, request, xlsx),
+            "open" | "create" | "restore" | "fork" => return self.start(op, request, xlsx),
             "inspect" | "resolve" | "read" | "apply" | "export" | "close" | "digest"
             | "checkpoint" | "cells" | "replay" | "apply2" | "transition" | "describe"
-            | "trace" | "integrity" | "state" => (),
+            | "trace" | "integrity" | "state" | "import" | "facts" => (),
             _ => return Err(INVALID),
         }
         let handle = text(request, "handle")?;
         if op == "close" {
             self.books.remove(handle).ok_or("StaleHandle")?;
             return Ok(ok(Value::Null));
+        }
+        if op != "replay" {
+            for h in [Some(handle), request["target"].as_str()].into_iter().flatten() {
+                if let Some(session) = self.books.get_mut(h) {
+                    session.settle();
+                }
+            }
         }
         if op == "transition" {
             let target = text(request, "target")?;
@@ -200,8 +218,19 @@ impl Sessions {
                 let flags = book.verify_integrity().map_err(|_| "InvalidEdit")?;
                 json!({"flags": serde_json::to_value(&flags).map_err(|_| INVALID)?})
             }
-            "apply2" => {
-                let out = session.apply2(request)?;
+            "facts" => {
+                let (cells, formulas, sheets) = book.limit_counts();
+                json!({"cells": cells, "formulaCells": formulas, "sheets": sheets, "timeZone": book.time_zone()})
+            }
+            "apply2" | "import" => {
+                let out = if op == "import" {
+                    session.import(request, xlsx)?
+                } else {
+                    session.apply2(request)?
+                };
+                if out.get("poisoned").is_some() {
+                    self.books.remove(handle);
+                }
                 return Ok(ok(out));
             }
             "resolve" => {
@@ -213,23 +242,28 @@ impl Sessions {
             "read" => session.read(request)?,
             "digest" => json!(value_digest(book)),
             "checkpoint" => {
+                // M12: every checkpoint carries the workbook (and its values) as
+                // .xlsx when it exports; one that cannot keeps M10's form.
                 let (clock, seed) = host(request)?;
                 let inner = book.checkpoint(clock, seed);
-                if book.is_m11() {
-                    let bytes = save_xlsx_to_writer_with_calc(book.model(), &session.calc, Cursor::new(Vec::new()))
-                        .map(Cursor::into_inner)
-                        .map_err(|_| "ExportFailed")?;
-                    let names: Vec<Value> = book
-                        .model()
-                        .workbook
-                        .defined_names
-                        .iter()
-                        .map(|n| json!([n.name, n.formula, n.sheet_id, n.hidden, n.comment]))
-                        .collect();
-                    json!(json!({"m11": hex(&bytes), "names": names, "max_sheet_id": book.max_sheet_id(),
-                        "inner": inner}).to_string())
-                } else {
-                    json!(inner)
+                match save_xlsx_to_writer_with_calc(book.model(), &session.calc, Cursor::new(Vec::new())) {
+                    Ok(file) => {
+                        let names: Vec<Value> = book
+                            .model()
+                            .workbook
+                            .defined_names
+                            .iter()
+                            .map(|n| json!([n.name, n.formula, n.sheet_id, n.hidden, n.comment]))
+                            .collect();
+                        let mut full = json!({"m11": hex(&file.into_inner()), "names": names,
+                            "max_sheet_id": book.max_sheet_id(), "inner": inner});
+                        if book.time_zone() != "UTC" {
+                            full["tz"] = json!(book.time_zone());
+                        }
+                        json!(full.to_string())
+                    }
+                    Err(_) if !book.is_m11() => json!(inner),
+                    Err(_) => return Err("ExportFailed"),
                 }
             }
             "cells" => json!(book.populated_cells()),
@@ -239,7 +273,7 @@ impl Sessions {
                 if text(delta, "base_id")? != session.base_id {
                     return Err("BaseMismatch");
                 }
-                session.replay(delta)?;
+                session.replay(delta, xlsx, request["lazy"] == json!(true))?;
                 Value::Null
             }
             "apply" => {
@@ -263,6 +297,7 @@ impl Sessions {
     fn start(&mut self, op: &str, request: &Value, xlsx: &[u8]) -> Result<Vec<u8>> {
         let (kind, source) = match op {
             "create" => ("empty", request),
+            "fork" => ("fork", request),
             "open" if request["format"].as_str() == Some("csv") => ("csv", request),
             "open" => ("xlsx", request),
             _ => {
@@ -275,15 +310,41 @@ impl Sessions {
             return Err(INVALID);
         }
         let (clock, seed) = host(source)?;
+        // M12 §9: a load's zone other than UTC is part of its base.
+        let tz = match &source["tz"] {
+            Value::Null => "UTC",
+            Value::String(tz) if valid_time_zone(tz) => tz.as_str(),
+            _ => return Err("InvalidTimeZone"),
+        };
+        let zone = if tz == "UTC" { String::new() } else { format!("tz={tz}:") };
         let digest = Sha256::new()
-            .chain_update(format!("m8:{REPLAY_VERSION}:{kind}:{clock}:{seed}:"))
+            .chain_update(format!("m8:{REPLAY_VERSION}:{kind}:{clock}:{seed}:{zone}"))
             .chain_update(xlsx)
             .finalize();
         let base_id = format!("{digest:x}");
         if op == "restore" && text(source, "id")? != base_id {
             return Err("BaseMismatch");
         }
-        let (book, calc) = match kind {
+        if let Some(max) = request["maxExpanded"].as_u64() {
+            if !expanded_within(xlsx, max).map_err(|_| "InvalidXlsx")? {
+                return Err("ImportTooLarge");
+            }
+        }
+        // A checkpoint that carries the workbook replaces the base entirely.
+        let checkpoint = match request.get("checkpoint").filter(|c| !c.is_null()) {
+            Some(c) => Some(c.as_str().ok_or(INVALID)?),
+            None => None,
+        };
+        let full = checkpoint.is_some_and(|c| c.starts_with("{\"inner\""));
+        let (mut book, calc) = match kind {
+            _ if full => (
+                Workbook::new().map_err(|_| "InvalidEdit")?,
+                if kind == "xlsx" {
+                    load_calc_properties_from_xlsx_bytes(xlsx).map_err(|_| "InvalidXlsx")?
+                } else {
+                    CalcProperties::default()
+                },
+            ),
             "empty" => (
                 Workbook::new().map_err(|_| "InvalidEdit")?,
                 CalcProperties::default(),
@@ -302,18 +363,33 @@ impl Sessions {
                     .map_err(|e| engine_error(&e, "InvalidCsv"))?;
                 (book, CalcProperties::default())
             }
+            "fork" => {
+                let image = std::str::from_utf8(xlsx).map_err(|_| INVALID)?;
+                let mut book = Workbook::new().map_err(|_| "InvalidEdit")?;
+                if !image.starts_with("{\"inner\"") {
+                    return Err(INVALID);
+                }
+                resume(&mut book, image, false).map_err(|_| INVALID)?;
+                (book.into_fork(clock, seed), CalcProperties::default())
+            }
             _ => return Err(INVALID),
         };
+        if tz != "UTC" && !full {
+            book.set_time_zone(tz, clock, seed).map_err(|_| "InvalidTimeZone")?;
+        }
         let mut session = Session {
             book,
             base_id,
             calc,
+            pending: None,
         };
+        let mut base = json!({"version":REPLAY_VERSION, "id":session.base_id, "kind":kind,
+            "tx_id":"0", "clock_ms":source["clock_ms"], "seed":source["seed"]});
         if op == "restore" {
             let mut at = 0;
-            if let Some(checkpoint) = request.get("checkpoint").filter(|c| !c.is_null()) {
-                let checkpoint = checkpoint.as_str().ok_or(INVALID)?;
-                at = resume(&mut session.book, checkpoint).map_err(|_| "BaseMismatch")?;
+            if let Some(checkpoint) = checkpoint {
+                let lazy = request["lazy"] == json!(true);
+                at = resume(&mut session.book, checkpoint, !lazy).map_err(|_| "BaseMismatch")?;
             }
             for (i, delta) in request["deltas"]
                 .as_array()
@@ -325,14 +401,14 @@ impl Sessions {
                 if text(delta, "base_id")? != session.base_id {
                     return Err("BaseMismatch");
                 }
-                session.replay(delta)?;
+                session.replay(delta, &[], false)?;
             }
+        } else if tz != "UTC" {
+            base["tz"] = json!(tz);
         }
         self.next = self.next.checked_add(1).ok_or(INVALID)?;
         let handle = self.next.to_string();
-        let result = ok(json!({"handle":handle, "base":{"version":REPLAY_VERSION,
-            "id":session.base_id, "kind":kind, "tx_id":"0", "clock_ms":source["clock_ms"],
-            "seed":source["seed"]}}));
+        let result = ok(json!({"handle": handle, "base": base}));
         self.books.insert(handle, session);
         Ok(result)
     }
@@ -340,12 +416,13 @@ impl Sessions {
 
 /// Resumes a session at a checkpoint: an M10 input checkpoint over the base,
 /// or an M11 one whose workbook (tabs, names, formats) travels as .xlsx.
-fn resume(book: &mut Workbook, checkpoint: &str) -> std::result::Result<u64, String> {
+fn resume(book: &mut Workbook, checkpoint: &str, evaluate: bool) -> std::result::Result<u64, String> {
     let value: Value = serde_json::from_str(checkpoint).map_err(|e| e.to_string())?;
     let Some(bytes) = value.get("m11").and_then(Value::as_str) else {
         return Ok(book.resume(checkpoint)?.0);
     };
-    let mut file = load_from_xlsx_bytes(&unhex(bytes)?, "workbook", "en", "UTC").map_err(|e| e.to_string())?;
+    let tz = value["tz"].as_str().unwrap_or("UTC");
+    let mut file = load_from_xlsx_bytes(&unhex(bytes)?, "workbook", "en", tz).map_err(|e| e.to_string())?;
     // Names travel as written: .xlsx keeps only what Excel's syntax can hold.
     let names = value["names"].as_array().ok_or("names")?;
     file.defined_names = names
@@ -364,7 +441,7 @@ fn resume(book: &mut Workbook, checkpoint: &str) -> std::result::Result<u64, Str
     let model = engine_core::import_model(file)?;
     let max_sheet_id = value["max_sheet_id"].as_u64().ok_or("max_sheet_id")? as u32;
     let inner = value["inner"].as_str().ok_or("inner")?;
-    Ok(book.resume_model(model, max_sheet_id, inner)?.0)
+    Ok(book.resume_model(model, max_sheet_id, inner, evaluate)?.0)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -454,20 +531,102 @@ fn shift_key(st: &Structural, (s, r, c): (u32, i32, i32)) -> Option<(u32, i32, i
 
 const MAX_CHANGE_CELLS: usize = 10_000;
 
-impl Session {
-    fn replay(&mut self, delta: &Value) -> Result<()> {
-        if delta["version"].as_u64() == Some(2) {
-            let (clock, seed) = host(delta)?;
-            let entries = delta["entries"].as_array().ok_or(INVALID)?;
-            let (book, ..) = self
-                .book
-                .stage_entries(entries, clock, seed, true)
-                .map_err(|_| "ReplayFailed")?;
-            self.book = book;
-            Ok(())
-        } else {
-            self.apply(delta).map(|_| ())
+/// A writer that only counts bytes.
+struct Counter(usize);
+
+impl std::io::Write for Counter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A 64-bit fingerprint of a cell state: change data without old grids.
+fn fingerprint(state: &CellState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    state.value.to_string().hash(&mut h);
+    (&state.formula, &state.format, &state.display, state.spill).hash(&mut h);
+    h.finish()
+}
+
+/// The cell edits of an importCsv (M12 §6.1) at `reference`, and the cells
+/// they write, or the refusal.
+fn csv_ops(book: &Workbook, reference: &str, csv: &[u8]) -> std::result::Result<(Vec<Edit>, BTreeSet<Key>), Value> {
+    let anchor = book.resolve_reference(reference).map_err(refusal)?;
+    let (top, left, bottom, right) = anchor.bounds();
+    if (top, left) != (bottom, right) {
+        return Err(refusal("NotSingleCell"));
+    }
+    let sheet_id = anchor.sheet_id();
+    let fields = csv_fields(csv, true).map_err(|code| json!({"refused": code}))?;
+    let mut ops = Vec::with_capacity(fields.len());
+    let mut touched = BTreeSet::new();
+    for (r, c, input) in fields {
+        let (row, col) = (top as usize + r, left as usize + c);
+        if row > 1_048_576 || col > 16_384 {
+            return Err(json!({"refused": "InvalidCsv", "reason": "offSheet"}));
         }
+        let (row, col) = (row as i32, col as i32);
+        touched.insert((sheet_id, row, col));
+        ops.push(Edit::Set { sheet_id, row, col, input });
+    }
+    Ok((ops, touched))
+}
+
+impl Session {
+    /// Evaluates lazily replayed rows once.
+    fn settle(&mut self) {
+        if let Some((clock, seed)) = self.pending.take() {
+            self.book.settle(clock, seed);
+        }
+    }
+
+    /// One committed row; `lazy` skips evaluation until the next other call.
+    fn replay(&mut self, delta: &Value, csv: &[u8], lazy: bool) -> Result<()> {
+        let (clock, seed) = host(delta)?;
+        let ops = match delta["version"].as_u64() {
+            Some(2) => {
+                let entries = delta["entries"].as_array().ok_or(INVALID)?;
+                let (book, ..) = self
+                    .book
+                    .stage_entries(entries, clock, seed, !lazy)
+                    .map_err(|_| "ReplayFailed")?;
+                self.book = book;
+                None
+            }
+            Some(3) => {
+                let reference = delta["csv"]["ref"].as_str().ok_or(INVALID)?;
+                Some(csv_ops(&self.book, reference, csv).map_err(|_| "ReplayFailed")?.0)
+            }
+            _ if !lazy => {
+                self.apply(delta)?;
+                None
+            }
+            _ => Some(
+                delta["edits"]
+                    .as_array()
+                    .ok_or(INVALID)?
+                    .iter()
+                    .map(|edit| self.book.resolve_reference(text(edit, "ref")?)?.edit(text(edit, "input")?))
+                    .collect::<Result<_>>()?,
+            ),
+        };
+        if let Some(ops) = ops {
+            let done = if lazy {
+                self.book.replay_lazily(ops, clock, seed)
+            } else {
+                self.book.apply_batch(ops, clock, seed).map(|_| ())
+            };
+            done.map_err(|_| "ReplayFailed")?;
+        }
+        if lazy {
+            self.pending = Some((clock, seed));
+        }
+        Ok(())
     }
 
     fn apply2(&mut self, request: &Value) -> Result<Value> {
@@ -499,9 +658,9 @@ impl Session {
             return Ok(json!({"refused": "DeltaTooLarge"}));
         }
         let old = &self.book;
-        let (new, diff, structurals, touched) = if cell_only {
+        if cell_only {
             let mut ops = Vec::new();
-            let mut touched = std::collections::BTreeSet::new();
+            let mut touched = BTreeSet::new();
             for edit in entries {
                 let target = match old.resolve_reference(text(edit, "ref")?) {
                     Ok(t) => t,
@@ -514,29 +673,15 @@ impl Session {
                     Err(code) => return Ok(refusal(code)),
                 }
             }
-            let mut staged = old.clone_book().map_err(|_| "InvalidEdit")?;
-            match staged.apply_batch(ops, clock, seed) {
-                Ok((diff, _)) => (staged, diff, Vec::new(), touched),
-                Err(e) => return Ok(refusal(&e)),
-            }
-        } else {
-            match old.stage_entries(entries, clock, seed, true) {
-                Ok(r) => r,
-                Err(e) => return Ok(refusal(&e)),
-            }
+            return self.write_cells(request, ops, touched, delta);
+        }
+        let (new, diff, structurals, touched) = match old.stage_entries(entries, clock, seed, true) {
+            Ok(r) => r,
+            Err(e) => return Ok(refusal(&e)),
         };
         // change data
-        let (mut before, after) = if structurals.is_empty() && cell_only {
-            let mut keys = touched.clone();
-            for c in diff.changed_inputs.iter().chain(&diff.recomputed_dependents) {
-                keys.insert((c.sheet_id, c.row, c.col));
-            }
-            keys.extend(old.anchors());
-            keys.extend(new.anchors());
-            (old.grid_of(&keys), new.grid_of(&keys))
-        } else {
-            (old.grid(), new.grid())
-        };
+        let mut before = old.grid();
+        let after = new.grid();
         for st in &structurals {
             before = before
                 .into_iter()
@@ -544,7 +689,7 @@ impl Session {
                 .collect();
         }
         let empty = CellState::empty();
-        let keys: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
+        let keys: BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
         let mut cells = Vec::new();
         for key in keys {
             let b = before.get(&key).unwrap_or(&empty);
@@ -563,28 +708,153 @@ impl Session {
         if names_changed {
             changes["names"] = new_names;
         }
-        if cells.len() > MAX_CHANGE_CELLS {
+        let zone_changed = old.time_zone() != new.time_zone();
+        if zone_changed {
+            changes["timeZone"] = json!(new.time_zone());
+        }
+        let count = cells.len();
+        if count > MAX_CHANGE_CELLS {
             changes["cells"] = Value::Null;
             changes["truncated"] = json!(true);
         } else {
             changes["cells"] = json!(cells);
         }
-        // undo
-        let previous = if cell_only {
-            new.transition_cells(old, &touched, Some(500))
-        } else {
-            new.transition(old, &structurals, Some(500))
-        };
-        let previous = match previous {
-            Ok(p) => p,
-            Err(_) => None,
-        };
-        let structural = !structurals.is_empty() || sheets_changed || names_changed;
-        let diff_json = json!({"changed_inputs": diff.changed_inputs, "recomputed_dependents": diff.recomputed_dependents,
-            "tx_id": diff.tx_id.to_string()});
+        let previous = new.transition(old, &structurals, Some(500)).ok().flatten();
+        let structural = !structurals.is_empty() || sheets_changed || names_changed || zone_changed;
         self.book = new;
-        Ok(json!({"diff": diff_json, "delta": delta, "changes": changes, "previous": previous,
-            "touched": touched.into_iter().collect::<Vec<_>>(), "structural": structural}))
+        self.written(request, diff, delta, changes, count, json!(previous), &touched, structural)
+    }
+
+    /// importCsv (M12 §6.1): the fields of `csv` as M2 user input from the anchor.
+    fn import(&mut self, request: &Value, csv: &[u8]) -> Result<Value> {
+        let (ops, touched) = match csv_ops(&self.book, text(request, "ref")?, csv) {
+            Ok(r) => r,
+            Err(refused) => return Ok(refused),
+        };
+        let delta = json!({"base_id": self.base_id, "clock_ms": request["clock_ms"], "csv": {"ref": request["ref"]},
+            "seed": request["seed"], "tx_id": (self.book.tx() + 1).to_string(), "version": 3});
+        self.write_cells(request, ops, touched, delta)
+    }
+
+    /// A cell-only write applied in place (M12 §6.3): old states are kept as
+    /// fingerprints and the undo from the written cells. A failure once the
+    /// batch has started poisons the session: the host drops it.
+    fn write_cells(&mut self, request: &Value, ops: Vec<Edit>, touched: BTreeSet<Key>, delta: Value) -> Result<Value> {
+        let (clock, seed) = host(request)?;
+        if let Err(e) = self.book.check_ops(&ops, seed) {
+            return Ok(refusal(&e));
+        }
+        let book = &self.book;
+        let mut inputs: BTreeMap<Key, &str> = BTreeMap::new();
+        for op in &ops {
+            if let Edit::Set { sheet_id, row, col, input } = op {
+                inputs.insert((*sheet_id, *row, *col), input);
+            }
+        }
+        let anchors = book.anchors();
+        let old: HashMap<Key, u64> = touched.iter().chain(&anchors).map(|k| (*k, fingerprint(&book.state_at(*k)))).collect();
+        // undo: the written cells whose input changes (at most 500), then their formats
+        let mut undo = Some(Vec::new());
+        for (key, input) in &inputs {
+            let was = book.effective_input(*key);
+            if was.as_deref() != (!input.is_empty()).then_some(*input) {
+                match undo.as_mut() {
+                    Some(list) if list.len() < 500 => list.push((*key, was)),
+                    _ => {
+                        undo = None;
+                        break;
+                    }
+                }
+            }
+        }
+        let formats: Vec<(Key, Option<String>)> = match undo {
+            Some(_) => touched.iter().map(|k| (*k, book.cell_format(*k))).collect(),
+            None => Vec::new(),
+        };
+        drop(inputs);
+        let diff = match self.book.apply_batch(ops, clock, seed) {
+            Ok((diff, _)) => diff,
+            Err(e) => {
+                let mut out = refusal(&e);
+                out["poisoned"] = json!(true);
+                return Ok(out);
+            }
+        };
+        let book = &self.book;
+        // change data: the written cells, the anchors before and after and the moved values
+        let recomputed: BTreeSet<Key> = diff.recomputed_dependents.iter().map(|c| (c.sheet_id, c.row, c.col)).collect();
+        let mut keys = touched.clone();
+        keys.extend(anchors);
+        keys.extend(book.anchors());
+        keys.extend(diff.changed_inputs.iter().map(|c| (c.sheet_id, c.row, c.col)));
+        keys.extend(recomputed.iter().copied());
+        let empty = fingerprint(&CellState::empty());
+        let (mut count, mut cells) = (0, Vec::new());
+        for key in keys {
+            let state = book.state_at(key);
+            let now = fingerprint(&state);
+            let changed = match old.get(&key) {
+                Some(was) => *was != now,
+                None => recomputed.contains(&key) || now != empty,
+            };
+            if changed {
+                count += 1;
+                if count <= MAX_CHANGE_CELLS {
+                    cells.push(state.to_json(key));
+                }
+            }
+        }
+        drop(old);
+        let mut changes = json!({"tx": diff.tx_id.to_string(), "structure": []});
+        if count > MAX_CHANGE_CELLS {
+            changes["cells"] = Value::Null;
+            changes["truncated"] = json!(true);
+        } else {
+            changes["cells"] = json!(cells);
+        }
+        // undo as transition_cells orders it: clears, writes, then formats
+        let catalog: BTreeMap<u32, String> = book.sheet_catalog().into_iter().collect();
+        let previous = undo.and_then(|list| {
+            let entry = |k: &Key, input: &str| catalog.get(&k.0).map(|tab| json!({"ref": canonical(tab, k.1, k.2), "input": input}));
+            let mut out: Vec<Value> = list.iter().filter(|(_, w)| w.is_none()).filter_map(|(k, _)| entry(k, "")).collect();
+            out.extend(list.iter().filter_map(|(k, w)| w.as_deref().and_then(|w| entry(k, w))));
+            for (k, was) in formats {
+                if out.len() > 500 {
+                    break;
+                }
+                if book.cell_format(k) != was {
+                    if let Some(tab) = catalog.get(&k.0) {
+                        out.push(json!({"op": "setFormat", "ref": canonical(tab, k.1, k.2),
+                            "format": was.map(|f| format_name(&f)).unwrap_or_else(|| "General".into())}));
+                    }
+                }
+            }
+            (out.len() <= 500).then_some(out)
+        });
+        self.written(request, diff, delta, changes, count, json!(previous), &touched, false)
+    }
+
+    /// A committed write's response: the diff (null when `diffLimit` cuts it),
+    /// the change data, the uncut counts and the workbook's limit counts.
+    #[allow(clippy::too_many_arguments)]
+    fn written(&self, request: &Value, diff: MutationDiff, delta: Value, changes: Value, count: usize,
+        previous: Value, touched: &BTreeSet<Key>, structural: bool) -> Result<Value> {
+        let (inputs, recomputed) = (diff.changed_inputs.len(), diff.recomputed_dependents.len());
+        let mut size = Counter(0);
+        serde_json::to_writer(&mut size, &(&diff.changed_inputs, &diff.recomputed_dependents)).map_err(|_| INVALID)?;
+        let tx = diff.tx_id.to_string();
+        let diff_bytes = size.0 + tx.len() + r#"{"changed_inputs":,"recomputed_dependents":,"tx_id":""}"#.len() - 3;
+        let cut = request["diffLimit"].as_u64().is_some_and(|limit| (inputs + recomputed) as u64 > limit);
+        let diff = if cut {
+            Value::Null
+        } else {
+            json!({"changed_inputs": diff.changed_inputs, "recomputed_dependents": diff.recomputed_dependents, "tx_id": tx})
+        };
+        let (cells, formulas, sheets) = self.book.limit_counts();
+        Ok(json!({"diff": diff, "delta": delta, "changes": changes, "previous": previous,
+            "touched": touched, "structural": structural,
+            "counts": {"inputs": inputs, "recomputed": recomputed, "cells": count}, "diffBytes": diff_bytes,
+            "after": {"cells": cells, "formulaCells": formulas, "sheets": sheets}}))
     }
 
     fn apply(&mut self, request: &Value) -> Result<MutationDiff> {
@@ -713,6 +983,15 @@ const MAX_CSV_FIELDS: usize = 16_384;
 /// RFC 4180 with a comma separator: `(row, column, text)` of every nonempty
 /// field, one-based. Records end with CRLF, LF or a lone CR outside quotes.
 fn parse_csv(bytes: &[u8]) -> Result<Vec<(i32, i32, String)>> {
+    Ok(csv_fields(bytes, false)?
+        .into_iter()
+        .map(|(r, c, v)| (r as i32 + 1, c as i32 + 1, v))
+        .collect())
+}
+
+/// RFC 4180 fields `(record, field, text)`, zero-based; empty fields only
+/// with `empty` (importCsv clears with them).
+fn csv_fields(bytes: &[u8], empty: bool) -> Result<Vec<(usize, usize, String)>> {
     const BAD: &str = "InvalidCsv";
     let text = std::str::from_utf8(bytes).map_err(|_| BAD)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -763,8 +1042,8 @@ fn parse_csv(bytes: &[u8]) -> Result<Vec<(i32, i32, String)>> {
         if value.encode_utf16().count() > MAX_CELL_TEXT {
             return Err("CellTooLong");
         }
-        if !value.is_empty() {
-            cells.push((record as i32 + 1, field as i32 + 1, value));
+        if empty || !value.is_empty() {
+            cells.push((record, field, value));
         }
         match b.get(i) {
             None => break,
