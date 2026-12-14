@@ -16,16 +16,16 @@ use serde::{Deserialize, Serialize};
 use crate::{recalc, Key, Workbook, M5};
 
 #[derive(Serialize, Deserialize)]
-struct Checkpoint {
-    tx_id: u64,
-    clock_ms: i64,
-    seed: u64,
+pub(crate) struct Checkpoint {
+    pub(crate) tx_id: u64,
+    pub(crate) clock_ms: i64,
+    pub(crate) seed: u64,
     /// `(sheet_id, row, column, input)`
-    inputs: Vec<(u32, i32, i32, String)>,
+    pub(crate) inputs: Vec<(u32, i32, i32, String)>,
     /// `(sheet_id, row, column, tx)`
-    last_tx: Vec<(u32, i32, i32, u64)>,
+    pub(crate) last_tx: Vec<(u32, i32, i32, u64)>,
     /// `(sheet_id, row, column)`
-    overrides: Vec<(u32, i32, i32)>,
+    pub(crate) overrides: Vec<(u32, i32, i32)>,
 }
 
 impl Workbook {

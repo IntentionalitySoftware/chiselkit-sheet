@@ -66,7 +66,7 @@ independent XML reader checks both the live formula and corrected numeric value.
 | tier1_table | 218,807 | 251,217 | 251,217 | 39,783 | **291,000** |
 | tier2_finance | 222,454 | 255,303 | 255,303 | 71,697 | **327,000** |
 | tier3_full (core) | 410,754 | 438,918 | 449,977 | 47,023 | **497,000** |
-| tier3_xlsx (`tier3_full,xlsx_io`) | 586,745 | 619,740 | 619,740 | 68,260 | **688,000** |
+| tier3_xlsx (`tier3_full,xlsx_io`) | 586,745 | 619,740 | 619,740 | 68,260 | ~~688,000~~ **800,000** from M11 |
 
 The first column of measurements is the B4 `eval_a1` probe at spike `850c184`.
 The next is the same spike, remeasured through its `engine-wasm` batch JSON ABI
@@ -78,6 +78,39 @@ validation and host-boundary code; tier2 reserves another ~32 kB over tier1's
 margin to install the whole financial family rather than just six functions.
 The XLSX allowance is separate: no parser bytes can be charged to a core
 ceiling. Actual sizes must also be strictly increasing in the order shown.
+
+### M11 tier3_xlsx ceiling (Noggin ruling, 2026-12-14)
+
+From M11 on, the tier3_xlsx ceiling is **800,000 B**. tier3_xlsx is the module the
+hosted Worker runs, and M11 adds real surface to it (docs/contracts/m11.md).
+Measurements, Brotli quality 11 after `wasm-opt -Oz`, are from the M11 gatekeeper's
+throwaway prototype. Features were bisected by compile-time stubs and attributed with twiggy:
+
+| Build | tier3_xlsx .br |
+| --- | ---: |
+| main `2d1c16a` / m11 gate head (M10 Worker) | 672,622 |
+| prototype, every M11 feature | 805,596 |
+| without the full-model bitcode snapshot | 779,420 (−26,176) |
+| also without describe, traceCell and verifyIntegrity | 712,296 (−67,124) |
+
+The remaining ~40 KB over the baseline is structural ops (engine-base insert, delete
+and displace, defined-name updates), the grid and formatter for change data, the
+revert transition and serde_json glue. The ceiling assumes that snapshots reuse the
+XLSX import/export already linked rather than adding bitcode (an estimated floor of
+760–780 KB). Every other ceiling is unchanged. tier0–tier3_full do not grow from M11
+unless a feature truly belongs there, and the strict monotonicity check still holds
+from the new value.
+
+M11's engine-base pins (the `#REF!` forms in the lexer and stringify, docs/contracts/m11.md §8)
+are in every tier. Measured at the lock (1a11f23) and then at the pin head (afafbe1 plus pins):
+
+| Artifact | lock .br | pinned .br | growth | ceiling |
+| --- | ---: | ---: | ---: | ---: |
+| tier0_calc | 209,673 | 210,250 | +577 | 248,000 |
+| tier1_table | 254,084 | 254,866 | +782 | 291,000 |
+| tier2_finance | 271,382 | 272,131 | +749 | 327,000 |
+| tier3_full | 447,978 | 448,692 | +714 | 497,000 |
+| tier3_xlsx | 672,622 | 785,823 | +113,201 (all of M11) | 800,000 |
 
 The frame gate reads the stack-pointer decrements in **optimized** machine
 functions, not a source estimate. The three shared recursive frames

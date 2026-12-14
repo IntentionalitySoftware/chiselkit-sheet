@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from common import DIST, METHODS, ROOT, Failures, build, session
+from common import DIST, LATER, METHODS, ROOT, Failures, build, session
 
 PATHS = [("GET", "/"), ("POST", "/"), ("GET", "/mcp/dcf/wb_00000000000000000000000000000000"),
          ("POST", "/mcp/dcf/wb_00000000000000000000000000000000"), ("POST", "/mcp/wb_00000000000000000000000000000000"),
@@ -35,8 +35,9 @@ def main():
             failures.expect("default export is a fetch handler", probe.get("defaultFetch"), "function")
             failures.check("Sheets is a WorkerEntrypoint", probe.get("sheetsIsEntrypoint") is True)
             failures.check("WorkbookObject is a DurableObject", probe.get("workbookIsDurableObject") is True)
-            failures.expect("Sheets public methods", [m for m in probe.get("sheetsMethods", []) if m != "fetch"],
-                            sorted(METHODS))
+            public = [m for m in probe.get("sheetsMethods", []) if m != "fetch"]
+            failures.check("Sheets public methods: M10's plus only later additions (tests/m11/additions.json)",
+                           set(METHODS) <= set(public) <= set(METHODS) | set(LATER["methods"]), public)
             for method, path in PATHS:
                 reply = bridge.fetch(method, path)
                 failures.expect(f"default fetch {method} {path}", reply.get("status"), 404)

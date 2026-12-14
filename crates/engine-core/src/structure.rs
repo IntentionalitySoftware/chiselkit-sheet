@@ -1,0 +1,1238 @@
+//! M11 (docs/contracts/m11.md §2, §4, §5): ordered batches of cell, format,
+//! structure, tab and name entries, the grid state behind change data, and
+//! the transition edit list behind `previous` and `revertTo`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, OnceLock};
+
+use engine_base::expressions::utils::number_to_column;
+use engine_base::types::{ArrayKind, Cell};
+use engine_base::{DefinedNameEntry, Model};
+use serde_json::{json, Value};
+
+use crate::session::Extent;
+use crate::{
+    capability, recalc, CellValue, Edit, Key, MutationDiff, Workbook, LANGUAGE, LAST_COLUMN,
+    LAST_ROW, M5,
+};
+
+pub const MAX_FORMAT_CELLS: i64 = 10_000;
+/// The sheet name of a reference to a deleted tab (`#REF!A5`).
+const DELETED_SHEET: &str = "#REF";
+
+/// A structural change, by stable sheet ID (M11 §4 `Structural`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Structural {
+    pub op: &'static str,
+    pub sheet_id: u32,
+    pub at: i32,
+    pub count: i32,
+}
+
+impl Structural {
+    pub fn to_json(&self) -> Value {
+        match self.op {
+            "addSheet" | "deleteSheet" => json!({"op": self.op, "sheet_id": self.sheet_id}),
+            _ => {
+                json!({"op": self.op, "sheet_id": self.sheet_id, "at": self.at, "count": self.count})
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Shift {
+    Rows { sheet: u32, at: i32, count: i32 },
+    Cols { sheet: u32, at: i32, count: i32 },
+    AddSheet { index: u32 },
+    DelSheet { index: u32 },
+    Move { from: u32, to: u32 },
+}
+
+fn shift_line(v: i32, at: i32, count: i32) -> Option<i32> {
+    if count > 0 {
+        Some(if v >= at { v + count } else { v })
+    } else {
+        let n = -count;
+        if v >= at && v < at + n {
+            None
+        } else if v >= at + n {
+            Some(v - n)
+        } else {
+            Some(v)
+        }
+    }
+}
+
+fn remap(shift: Shift, (s, r, c): Key) -> Option<Key> {
+    match shift {
+        Shift::Rows { sheet, at, count } if s == sheet => {
+            shift_line(r, at, count).map(|r| (s, r, c))
+        }
+        Shift::Cols { sheet, at, count } if s == sheet => {
+            shift_line(c, at, count).map(|c| (s, r, c))
+        }
+        Shift::Rows { .. } | Shift::Cols { .. } => Some((s, r, c)),
+        Shift::AddSheet { index } => Some((if s >= index { s + 1 } else { s }, r, c)),
+        Shift::DelSheet { index } => {
+            if s == index {
+                None
+            } else {
+                Some((if s > index { s - 1 } else { s }, r, c))
+            }
+        }
+        Shift::Move { from, to } => {
+            let s2 = if s == from {
+                to
+            } else if from < to && s > from && s <= to {
+                s - 1
+            } else if from > to && s >= to && s < from {
+                s + 1
+            } else {
+                s
+            };
+            Some((s2, r, c))
+        }
+    }
+}
+
+fn structure(reason: &str) -> String {
+    format!("InvalidStructure:{reason}")
+}
+
+fn s<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+    v[key].as_str().ok_or_else(|| "InvalidRequest".to_string())
+}
+
+/// Excel's tab name rules.
+pub fn valid_tab_name(name: &str) -> bool {
+    let n = name.chars().count();
+    (1..=31).contains(&n)
+        && !name.contains([':', '\\', '/', '?', '*', '[', ']'])
+        && !name.starts_with('\'')
+        && !name.ends_with('\'')
+}
+
+pub fn canonical(name: &str, row: i32, col: i32) -> String {
+    format!(
+        "'{}'!${}${}",
+        name.replace('\'', "''"),
+        number_to_column(col).unwrap_or_default(),
+        row
+    )
+}
+
+fn quoted(name: &str) -> String {
+    format!("'{}'", name.replace('\'', "''"))
+}
+
+pub fn format_name(num_fmt: &str) -> String {
+    if num_fmt.eq_ignore_ascii_case("general") {
+        "General".to_string()
+    } else {
+        num_fmt.to_string()
+    }
+}
+
+/// One cell's state for change data (M11 §4 CellState, without the address).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellState {
+    pub value: Value,
+    pub formula: Option<String>,
+    pub format: String,
+    pub display: String,
+    pub spill: Option<(i32, i32)>,
+}
+
+impl CellState {
+    pub fn empty() -> Self {
+        CellState {
+            value: json!(["blank"]),
+            formula: None,
+            format: "General".into(),
+            display: String::new(),
+            spill: None,
+        }
+    }
+    pub fn to_json(&self, (sheet_id, row, col): (u32, i32, i32)) -> Value {
+        json!({"sheet_id": sheet_id, "row": row, "col": col, "value": self.value,
+            "formula": self.formula, "format": self.format, "display": self.display,
+            "spill": self.spill.map(|(r, c)| json!({"rows": r, "cols": c}))})
+    }
+}
+
+pub type Grid = BTreeMap<(u32, i32, i32), CellState>;
+
+impl Workbook {
+    /// An independent copy of this workbook (as the staging of M8 batches).
+    pub fn clone_book(&self) -> Result<Workbook, String> {
+        let mut model = Model::from_workbook(self.model.workbook.clone(), LANGUAGE)?;
+        for (parsed, original) in model
+            .parsed_formulas
+            .iter_mut()
+            .zip(&self.model.parsed_formulas)
+        {
+            for (formula, source) in parsed.iter_mut().zip(original) {
+                formula.0 = source.0.clone();
+            }
+        }
+        Ok(Self {
+            tx_id: self.tx_id,
+            inputs: self.inputs.clone(),
+            nesting: self.nesting.clone(),
+            nesting_counts: self.nesting_counts.clone(),
+            name_nesting: self.name_nesting,
+            names: self.names.clone(),
+            last_tx: self.last_tx.clone(),
+            overrides: self.overrides.clone(),
+            max_sheet_id: self.max_sheet_id,
+            m11: self.m11,
+            ..Self::from_model(model)
+        })
+    }
+
+    pub fn is_m11(&self) -> bool {
+        self.m11
+    }
+
+    /// The state of one cell by tab index.
+    pub fn cell_state(&self, sheet: u32, row: i32, col: i32) -> CellState {
+        let value = self
+            .cell_value(sheet, row, col)
+            .map(|v| serde_json::to_value(&v).unwrap_or(Value::Null))
+            .unwrap_or(json!(["blank"]));
+        let cell = self.model.workbook.worksheets[sheet as usize].cell(row, col);
+        let cell = cell.as_deref();
+        let formula = match cell {
+            Some(c) if c.get_formula().is_some() => {
+                self.model.get_cell_formula(sheet, row, col).ok().flatten()
+            }
+            _ => None,
+        };
+        let spill = match cell {
+            Some(Cell::ArrayFormula {
+                r,
+                kind: ArrayKind::Dynamic,
+                ..
+            }) if *r != (1, 1) => Some((r.1, r.0)),
+            _ => None,
+        };
+        let format = self
+            .model
+            .get_style_for_cell(sheet, row, col)
+            .map(|s| format_name(&s.num_fmt))
+            .unwrap_or_else(|_| "General".into());
+        let system = self.model.get_date_system();
+        let display = match self.cell_value(sheet, row, col) {
+            Ok(CellValue::Number(x)) => crate::display::number(x, &format, system),
+            Ok(CellValue::Text(text)) => crate::display::text(&text, &format),
+            _ => self
+                .model
+                .get_formatted_cell_value(sheet, row, col)
+                .unwrap_or_default(),
+        };
+        CellState {
+            value,
+            formula,
+            format,
+            display,
+            spill,
+        }
+    }
+
+    /// Every cell whose state is not the empty state, keyed by sheet ID.
+    pub fn grid(&self) -> Grid {
+        let empty = CellState::empty();
+        let mut grid = Grid::new();
+        for (index, ws) in self.model.workbook.worksheets.iter().enumerate() {
+            for (row, col, _) in ws.sheet_data.cells() {
+                let state = self.cell_state(index as u32, row, col);
+                if state != empty {
+                    grid.insert((ws.sheet_id, row, col), state);
+                }
+            }
+        }
+        grid
+    }
+
+    /// The states of the given cells (sheet ID keyed), empty included.
+    pub fn grid_of(&self, keys: &BTreeSet<(u32, i32, i32)>) -> Grid {
+        keys.iter()
+            .filter_map(|&(id, r, c)| {
+                self.index(id)
+                    .map(|i| ((id, r, c), self.cell_state(i, r, c)))
+            })
+            .collect()
+    }
+
+    /// The dynamic anchors, by sheet ID.
+    pub fn anchors(&self) -> BTreeSet<(u32, i32, i32)> {
+        let mut out = BTreeSet::new();
+        for ws in &self.model.workbook.worksheets {
+            for (row, col, cell) in ws.sheet_data.cells() {
+                if matches!(&*cell, Cell::ArrayFormula { .. }) {
+                    out.insert((ws.sheet_id, row, col));
+                }
+            }
+        }
+        out
+    }
+
+    /// Effective cell inputs, by sheet ID: the recorded input, else an
+    /// imported literal's content.
+    pub fn input_map(&self) -> BTreeMap<(u32, i32, i32), String> {
+        let mut out = BTreeMap::new();
+        for (&(s, r, c), input) in &self.inputs {
+            if !input.is_empty() {
+                out.insert((self.ids[s as usize], r, c), input.to_string());
+            }
+        }
+        for (index, ws) in self.model.workbook.worksheets.iter().enumerate() {
+            for (row, col, cell) in ws.sheet_data.cells() {
+                let key = (ws.sheet_id, row, col);
+                if out.contains_key(&key) {
+                    continue;
+                }
+                let literal = matches!(
+                    &*cell,
+                    Cell::BooleanCell { .. }
+                        | Cell::NumberCell { .. }
+                        | Cell::ErrorCell { .. }
+                        | Cell::SharedString { .. }
+                ) || (cell.get_formula().is_some());
+                if literal {
+                    if let Ok(content) =
+                        self.model
+                            .get_localized_cell_content(index as u32, row, col)
+                    {
+                        if !content.is_empty() {
+                            out.insert(key, content);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Non-General formats of stored cells, by sheet ID.
+    pub fn format_map(&self) -> BTreeMap<(u32, i32, i32), String> {
+        let mut out = BTreeMap::new();
+        for (index, ws) in self.model.workbook.worksheets.iter().enumerate() {
+            for (row, col, _) in ws.sheet_data.cells() {
+                if let Ok(style) = self.model.get_style_for_cell(index as u32, row, col) {
+                    if !style.num_fmt.eq_ignore_ascii_case("general") {
+                        out.insert((ws.sheet_id, row, col), style.num_fmt.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Defined names (not named functions): (UPPER name, scope sheet ID) -> (name, formula).
+    fn name_map(&self) -> BTreeMap<(String, Option<u32>), (String, String)> {
+        self.model
+            .workbook
+            .defined_names
+            .iter()
+            .map(|n| {
+                (
+                    (n.name.to_uppercase(), n.sheet_id),
+                    (n.name.clone(), n.formula.clone()),
+                )
+            })
+            .collect()
+    }
+
+    fn tab_index(&self, name: &str) -> Result<u32, String> {
+        let upper = name.to_uppercase();
+        self.model
+            .workbook
+            .worksheets
+            .iter()
+            .position(|w| w.name.to_uppercase() == upper)
+            .map(|i| i as u32)
+            .ok_or_else(|| "MissingSheet".to_string())
+    }
+
+    fn apply_shift(
+        &mut self,
+        shift: Shift,
+        written: &mut BTreeSet<Key>,
+        touched: &mut BTreeSet<Key>,
+    ) {
+        let inputs = std::mem::take(&mut self.inputs);
+        self.inputs = inputs
+            .into_iter()
+            .filter_map(|(k, v)| remap(shift, k).map(|k| (k, v)))
+            .collect();
+        let last = std::mem::take(&mut self.last_tx);
+        self.last_tx = last
+            .into_iter()
+            .filter_map(|(k, v)| remap(shift, k).map(|k| (k, v)))
+            .collect();
+        let over = std::mem::take(&mut self.overrides);
+        self.overrides = over.into_iter().filter_map(|k| remap(shift, k)).collect();
+        *written = written.iter().filter_map(|k| remap(shift, *k)).collect();
+        *touched = touched.iter().filter_map(|k| remap(shift, *k)).collect();
+    }
+
+    fn formula_texts(&self) -> BTreeMap<Key, String> {
+        let mut out = BTreeMap::new();
+        for (index, ws) in self.model.workbook.worksheets.iter().enumerate() {
+            for (row, col, cell) in ws.sheet_data.cells() {
+                if cell.get_formula().is_some() {
+                    if let Ok(Some(f)) = self.model.get_cell_formula(index as u32, row, col) {
+                        out.insert((index as u32, row, col), f);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// After a structural op: inputs of formula cells whose text the op changed take the new text.
+    fn refresh_inputs(&mut self, before: BTreeMap<Key, String>, shifts: &[Shift]) {
+        for (key, text) in before {
+            let mut k = Some(key);
+            for sh in shifts {
+                k = k.and_then(|k| remap(*sh, k));
+            }
+            let Some(k) = k else { continue };
+            let now = self.model.get_cell_formula(k.0, k.1, k.2).ok().flatten();
+            if let Some(now) = now {
+                if now != text && self.inputs.contains_key(&k) {
+                    self.inputs.insert(k, std::sync::Arc::from(now.as_str()));
+                }
+            }
+        }
+    }
+
+    fn rebuild_meta(&mut self) {
+        self.ids = self
+            .model
+            .workbook
+            .worksheets
+            .iter()
+            .map(|w| w.sheet_id)
+            .collect();
+        self.nesting = Default::default();
+        self.nesting_counts = BTreeMap::new();
+        if M5 {
+            let keys: Vec<(Key, std::sync::Arc<str>)> =
+                self.inputs.iter().map(|(k, v)| (*k, v.clone())).collect();
+            for (key, input) in keys {
+                if let Some(formula) = capability::formula_text(&input) {
+                    let depth = capability::nesting_of(formula);
+                    self.nesting.insert(key, depth);
+                    *self.nesting_counts.entry(depth).or_default() += 1;
+                }
+            }
+        }
+        let file = &self.model.workbook;
+        self.name_nesting = file
+            .defined_names
+            .iter()
+            .map(|n| &n.formula)
+            .chain(file.named_functions.iter().map(|n| &n.formula))
+            .map(|s| capability::nesting_of(s.trim_start_matches('=')))
+            .max()
+            .unwrap_or(0);
+        self.names = file
+            .defined_names
+            .iter()
+            .filter(|n| n.sheet_id.is_none())
+            .map(|n| (n.name.clone(), n.formula.clone()))
+            .collect();
+    }
+
+    /// Applies M11 entries in order to a copy of this workbook and returns it.
+    /// `recalc` false skips evaluation (simulation only).
+    #[allow(clippy::type_complexity)]
+    pub fn stage_entries(
+        &self,
+        entries: &[Value],
+        clock_ms: i64,
+        seed: u64,
+        recalc: bool,
+    ) -> Result<
+        (
+            Workbook,
+            MutationDiff,
+            Vec<Structural>,
+            BTreeSet<(u32, i32, i32)>,
+        ),
+        String,
+    > {
+        let mut b = self.clone_book()?;
+        b.m11 = true;
+        let before_values = if recalc {
+            self.values()?
+        } else {
+            Default::default()
+        };
+        let mut shifts: Vec<Shift> = Vec::new();
+        let mut structurals = Vec::new();
+        let mut written: BTreeSet<Key> = BTreeSet::new();
+        let mut touched: BTreeSet<Key> = BTreeSet::new();
+        {
+            let _host = crate::HostScope::install(clock_ms, seed);
+            for e in entries {
+                b.entry(
+                    e,
+                    seed,
+                    &mut shifts,
+                    &mut structurals,
+                    &mut written,
+                    &mut touched,
+                )?;
+            }
+        }
+        b.rebuild_meta();
+        b.lineage = OnceLock::new();
+        b.handles = Mutex::new(None);
+        if recalc {
+            if M5 {
+                let host = b.host(clock_ms, seed, b.tx_id + 1);
+                recalc::recalculate(&mut b.model, &host);
+            } else {
+                let _host = crate::HostScope::install(clock_ms, seed);
+                b.model.evaluate();
+            }
+        }
+        b.tx_id += 1;
+        for key in &written {
+            b.last_tx.insert(*key, b.tx_id);
+        }
+        let (model, inputs) = (&b.model, &b.inputs);
+        b.overrides
+            .retain(|key| crate::integrity::is_literal(model, inputs, *key));
+        let mut before = crate::lineage::Values::default();
+        for (key, value) in before_values {
+            let mut k = Some(key);
+            for sh in &shifts {
+                k = k.and_then(|k| remap(*sh, k));
+            }
+            if let Some(k) = k {
+                before.insert(k, value);
+            }
+        }
+        let after = if recalc {
+            b.values()?
+        } else {
+            Default::default()
+        };
+        let diff = b.diff(before, after, &written);
+        let touched = touched
+            .into_iter()
+            .filter(|k| (k.0 as usize) < b.ids.len())
+            .map(|(s, r, c)| (b.ids[s as usize], r, c))
+            .collect();
+        Ok((b, diff, structurals, touched))
+    }
+
+    fn entry(
+        &mut self,
+        e: &Value,
+        seed: u64,
+        shifts: &mut Vec<Shift>,
+        structurals: &mut Vec<Structural>,
+        written: &mut BTreeSet<Key>,
+        touched: &mut BTreeSet<Key>,
+    ) -> Result<(), String> {
+        let op = e.get("op").and_then(Value::as_str);
+        match op {
+            None => {
+                let edit = self.resolve_reference(s(e, "ref")?)?.edit(s(e, "input")?)?;
+                self.validate(std::slice::from_ref(&edit), seed)?;
+                if let Edit::Set {
+                    sheet_id,
+                    row,
+                    col,
+                    input,
+                } = edit
+                {
+                    let sheet = self.index(sheet_id).ok_or("MissingSheet")?;
+                    self.model.set_user_input(sheet, row, col, input.clone())?;
+                    self.record_input((sheet, row, col), &input);
+                    written.insert((sheet, row, col));
+                    touched.insert((sheet, row, col));
+                }
+            }
+            Some("setFormat") => {
+                let (sheet, top, left, bottom, right, extent) = {
+                    let r = self.resolve_reference(s(e, "ref")?)?;
+                    let a = r.area;
+                    (a.sheet, a.top, a.left, a.bottom, a.right, r.extent)
+                };
+                if !matches!(extent, Extent::Fixed) {
+                    return Err(structure("formatArea"));
+                }
+                let cells = (bottom - top + 1) as i64 * (right - left + 1) as i64;
+                if cells > MAX_FORMAT_CELLS {
+                    return Err("FormatAreaExceeded".into());
+                }
+                let format = s(e, "format")?;
+                let fmt = if format.eq_ignore_ascii_case("general") {
+                    "general"
+                } else {
+                    format
+                };
+                for row in top..=bottom {
+                    for col in left..=right {
+                        let mut style = self.model.get_style_for_cell(sheet, row, col)?;
+                        style.num_fmt = fmt.to_string();
+                        self.model.set_cell_style(sheet, row, col, &style)?;
+                        touched.insert((sheet, row, col));
+                    }
+                }
+            }
+            Some(op @ ("insertRows" | "deleteRows" | "insertColumns" | "deleteColumns")) => {
+                let rows = op.ends_with("Rows");
+                let (sheet, top, left, bottom, right, extent) = {
+                    let r = self.resolve_reference(s(e, "ref")?)?;
+                    let a = r.area;
+                    (a.sheet, a.top, a.left, a.bottom, a.right, r.extent)
+                };
+                let whole = if rows {
+                    matches!(extent, Extent::WholeRows)
+                } else {
+                    matches!(extent, Extent::WholeColumns)
+                };
+                if !whole {
+                    return Err(structure(if rows {
+                        "notWholeRows"
+                    } else {
+                        "notWholeColumns"
+                    }));
+                }
+                let (at, count) = if rows {
+                    (top, bottom - top + 1)
+                } else {
+                    (left, right - left + 1)
+                };
+                let insert = op.starts_with("insert");
+                if insert {
+                    let limit = if rows { LAST_ROW } else { LAST_COLUMN } - count;
+                    let off = self.model.workbook.worksheets[sheet as usize]
+                        .sheet_data
+                        .cells()
+                        .any(|(r, c, cell)| {
+                            !matches!(&*cell, Cell::EmptyCell { .. })
+                                && if rows { r > limit } else { c > limit }
+                        });
+                    if off {
+                        return Err(structure("dataOffSheet"));
+                    }
+                }
+                let texts = self.formula_texts();
+                let names: Vec<String> = self
+                    .model
+                    .workbook
+                    .defined_names
+                    .iter()
+                    .map(|n| n.formula.clone())
+                    .collect();
+                let scratch = self.model.workbook.worksheets.len() as u32;
+                let mut probes = Vec::new();
+                if !names.is_empty() {
+                    self.model
+                        .insert_sheet("__ck_names__", scratch, Some(u32::MAX - 7))?;
+                    for (i, f) in names.iter().enumerate() {
+                        self.model
+                            .set_user_input(scratch, i as i32 + 1, 1, format!("={f}"))?;
+                        probes.push(
+                            self.model
+                                .get_cell_formula(scratch, i as i32 + 1, 1)
+                                .ok()
+                                .flatten(),
+                        );
+                    }
+                }
+                let result = match op {
+                    "insertRows" => self.model.insert_rows(sheet, at, count),
+                    "deleteRows" => self.model.delete_rows(sheet, at, count),
+                    "insertColumns" => self.model.insert_columns(sheet, at, count),
+                    _ => self.model.delete_columns(sheet, at, count),
+                };
+                if !names.is_empty() {
+                    if result.is_ok() {
+                        for (i, before) in probes.iter().enumerate() {
+                            let now = self
+                                .model
+                                .get_cell_formula(scratch, i as i32 + 1, 1)
+                                .ok()
+                                .flatten();
+                            let Some(now) = now.filter(|now| Some(now) != before.as_ref()) else {
+                                continue;
+                            };
+                            self.model.workbook.defined_names[i].formula =
+                                now.strip_prefix('=').unwrap_or(&now).to_string();
+                        }
+                    }
+                    self.model.delete_sheet(scratch)?;
+                }
+                if let Err(message) = result {
+                    return Err(structure(if message.contains("array") {
+                        "splitsArray"
+                    } else {
+                        "dataOffSheet"
+                    }));
+                }
+                let delta = if insert { count } else { -count };
+                let shift = if rows {
+                    Shift::Rows {
+                        sheet,
+                        at,
+                        count: delta,
+                    }
+                } else {
+                    Shift::Cols {
+                        sheet,
+                        at,
+                        count: delta,
+                    }
+                };
+                self.apply_shift(shift, written, touched);
+                self.refresh_inputs(texts, &[shift]);
+                shifts.push(shift);
+                structurals.push(Structural {
+                    op: match op {
+                        "insertRows" => "insertRows",
+                        "deleteRows" => "deleteRows",
+                        "insertColumns" => "insertColumns",
+                        _ => "deleteColumns",
+                    },
+                    sheet_id: self.ids[sheet as usize],
+                    at,
+                    count,
+                });
+            }
+            Some("addSheet") => {
+                let name = s(e, "name")?;
+                if !valid_tab_name(name) {
+                    return Err(structure("invalidSheetName"));
+                }
+                if self.tab_index(name).is_ok() {
+                    return Err(structure("sheetExists"));
+                }
+                let len = self.model.workbook.worksheets.len() as u32;
+                let index = match e.get("index").filter(|v| !v.is_null()) {
+                    Some(v) => v.as_u64().ok_or("InvalidRequest")? as u32,
+                    None => len,
+                };
+                if index > len {
+                    return Err(structure("invalidIndex"));
+                }
+                let id = match e.get("id").filter(|v| !v.is_null()) {
+                    Some(v) => {
+                        let id = v.as_u64().ok_or("InvalidRequest")?;
+                        if !(1..=65535).contains(&id) {
+                            return Err("InvalidRequest".into());
+                        }
+                        let id = id as u32;
+                        if self.ids.contains(&id) {
+                            return Err(structure("sheetIdTaken"));
+                        }
+                        id
+                    }
+                    None => self.max_sheet_id + 1,
+                };
+                let texts = self.formula_texts();
+                self.model
+                    .insert_sheet(name, index, Some(id))
+                    .map_err(|_| structure("invalidSheetName"))?;
+                self.max_sheet_id = self.max_sheet_id.max(id);
+                let shift = Shift::AddSheet { index };
+                self.apply_shift(shift, written, touched);
+                self.ids = self
+                    .model
+                    .workbook
+                    .worksheets
+                    .iter()
+                    .map(|w| w.sheet_id)
+                    .collect();
+                self.refresh_inputs(texts, &[shift]);
+                shifts.push(shift);
+                structurals.push(Structural {
+                    op: "addSheet",
+                    sheet_id: id,
+                    at: 0,
+                    count: 0,
+                });
+            }
+            Some("renameSheet") => {
+                let index = self.tab_index(s(e, "sheet")?)?;
+                let name = s(e, "name")?;
+                if !valid_tab_name(name) {
+                    return Err(structure("invalidSheetName"));
+                }
+                if let Ok(other) = self.tab_index(name) {
+                    if other != index {
+                        return Err(structure("sheetExists"));
+                    }
+                }
+                let texts = self.formula_texts();
+                self.model
+                    .rename_sheet_by_index(index, name)
+                    .map_err(|_| structure("invalidSheetName"))?;
+                self.refresh_inputs(texts, &[]);
+            }
+            Some("deleteSheet") => {
+                let index = self.tab_index(s(e, "sheet")?)?;
+                if self.model.workbook.worksheets.len() == 1 {
+                    return Err(structure("lastSheet"));
+                }
+                let id = self.ids[index as usize];
+                let texts = self.formula_texts();
+                self.model
+                    .workbook
+                    .defined_names
+                    .retain(|n| n.sheet_id != Some(id));
+                // Excel's form: every reference to the tab becomes `#REF!A5`, and stays so
+                // when a tab of the same name comes back. `#REF` is the deleted sheet's name.
+                if self.tab_index(DELETED_SHEET).is_err() {
+                    self.model
+                        .rename_sheet_by_index(index, DELETED_SHEET)
+                        .map_err(|_| structure("invalidSheetName"))?;
+                }
+                self.model
+                    .delete_sheet(index)
+                    .map_err(|_| structure("lastSheet"))?;
+                let shift = Shift::DelSheet { index };
+                self.apply_shift(shift, written, touched);
+                self.ids = self
+                    .model
+                    .workbook
+                    .worksheets
+                    .iter()
+                    .map(|w| w.sheet_id)
+                    .collect();
+                self.refresh_inputs(texts, &[shift]);
+                shifts.push(shift);
+                structurals.push(Structural {
+                    op: "deleteSheet",
+                    sheet_id: id,
+                    at: 0,
+                    count: 0,
+                });
+            }
+            Some("moveSheet") => {
+                let index = self.tab_index(s(e, "sheet")?)?;
+                let to = e["index"].as_u64().ok_or("InvalidRequest")? as u32;
+                if to as usize >= self.model.workbook.worksheets.len() {
+                    return Err(structure("invalidIndex"));
+                }
+                self.model
+                    .move_sheet(index, to)
+                    .map_err(|_| structure("invalidIndex"))?;
+                let shift = Shift::Move { from: index, to };
+                self.apply_shift(shift, written, touched);
+                self.ids = self
+                    .model
+                    .workbook
+                    .worksheets
+                    .iter()
+                    .map(|w| w.sheet_id)
+                    .collect();
+                shifts.push(shift);
+            }
+            Some("defineName") => {
+                let name = s(e, "name")?;
+                let scope = match &e["scope"] {
+                    Value::Null => None,
+                    Value::String(tab) => Some(self.tab_index(tab)?),
+                    _ => return Err("InvalidRequest".into()),
+                };
+                let definition = s(e, "definition")?;
+                let body = definition.strip_prefix('=').unwrap_or(definition);
+                if M5 {
+                    capability::admit(body, || format!("the definition of {name}")).map_err(
+                        |m| {
+                            if m.starts_with("FormulaNestingExceeded") {
+                                "FormulaNestingExceeded".to_string()
+                            } else {
+                                structure("invalidDefinition")
+                            }
+                        },
+                    )?;
+                }
+                let sheet_id = scope.map(|i| self.ids[i as usize]);
+                let upper = name.to_uppercase();
+                let exists = self
+                    .model
+                    .workbook
+                    .defined_names
+                    .iter()
+                    .any(|n| n.name.to_uppercase() == upper && n.sheet_id == sheet_id);
+                let mut entry = DefinedNameEntry::new(name, body);
+                entry.scope = scope;
+                let result = if exists {
+                    let old = self
+                        .model
+                        .workbook
+                        .defined_names
+                        .iter()
+                        .find(|n| n.name.to_uppercase() == upper && n.sheet_id == sheet_id)
+                        .map(|n| n.name.clone())
+                        .unwrap_or_default();
+                    self.model.update_defined_name(&old, scope, entry)
+                } else {
+                    self.model.new_defined_name(entry)
+                };
+                result.map_err(|m| {
+                    if m.starts_with("Name:") {
+                        structure("invalidName")
+                    } else {
+                        structure("invalidDefinition")
+                    }
+                })?;
+            }
+            Some("deleteName") => {
+                let name = s(e, "name")?;
+                let scope = match &e["scope"] {
+                    Value::Null => None,
+                    Value::String(tab) => Some(self.tab_index(tab)?),
+                    _ => return Err("InvalidRequest".into()),
+                };
+                self.model
+                    .delete_defined_name(name, scope)
+                    .map_err(|_| "MissingName".to_string())?;
+            }
+            Some(_) => return Err("InvalidRequest".into()),
+        }
+        Ok(())
+    }
+
+    /// The edit list that turns this workbook into `target` (inputs, formats,
+    /// tabs, names), using `hints` (inverse structural ops) first. `None` when
+    /// it would exceed `cap`.
+    pub fn transition(
+        &self,
+        target: &Workbook,
+        hints: &[Structural],
+        cap: Option<usize>,
+    ) -> Result<Option<Vec<Value>>, String> {
+        let tgt = target.sheet_catalog();
+        let mut cur = self.sheet_catalog();
+        let mut tabs: Vec<Value> = Vec::new();
+        let find = |list: &Vec<(u32, String)>, id: u32| list.iter().position(|(i, _)| *i == id);
+        for i in 0..cur.len() {
+            let (id, name) = cur[i].clone();
+            let tname = tgt.iter().find(|(t, _)| *t == id).map(|(_, n)| n.clone());
+            if tname.as_deref() != Some(name.as_str())
+                && tgt
+                    .iter()
+                    .any(|(t, n)| *t != id && n.to_uppercase() == name.to_uppercase())
+            {
+                let tmp = format!("~ck{id}");
+                tabs.push(json!({"op": "renameSheet", "sheet": name, "name": tmp}));
+                cur[i].1 = tmp;
+            }
+        }
+        for (pos, (id, name)) in tgt.iter().enumerate() {
+            if find(&cur, *id).is_none() {
+                let index = pos.min(cur.len());
+                tabs.push(json!({"op": "addSheet", "name": name, "index": index, "id": id}));
+                cur.insert(index, (*id, name.clone()));
+            }
+        }
+        for (id, name) in cur.clone() {
+            if find(&tgt, id).is_none() {
+                tabs.push(json!({"op": "deleteSheet", "sheet": name}));
+                cur.retain(|(i, _)| *i != id);
+            }
+        }
+        for i in 0..cur.len() {
+            let (id, name) = cur[i].clone();
+            let tname = &tgt[find(&tgt, id).unwrap()].1;
+            if *tname != name {
+                tabs.push(json!({"op": "renameSheet", "sheet": name, "name": tname}));
+                cur[i].1 = tname.clone();
+            }
+        }
+        for (i, (id, _)) in tgt.iter().enumerate() {
+            let p = find(&cur, *id).unwrap();
+            if p != i {
+                let item = cur.remove(p);
+                tabs.push(json!({"op": "moveSheet", "sheet": item.1, "index": i}));
+                cur.insert(i, item);
+            }
+        }
+        let mut structure: Vec<Value> = Vec::new();
+        for h in hints.iter().rev() {
+            let in_both = find(&cur, h.sheet_id).is_some() && self.ids.contains(&h.sheet_id);
+            if !in_both {
+                continue;
+            }
+            let name = &cur[find(&cur, h.sheet_id).unwrap()].1;
+            let (a, b) = (h.at, h.at + h.count - 1);
+            let entry = match h.op {
+                "insertRows" => {
+                    json!({"op": "deleteRows", "ref": format!("{}!{a}:{b}", quoted(name))})
+                }
+                "deleteRows" => {
+                    json!({"op": "insertRows", "ref": format!("{}!{a}:{b}", quoted(name))})
+                }
+                "insertColumns" | "deleteColumns" => {
+                    let col = |c: i32| number_to_column(c).unwrap_or_default();
+                    let op = if h.op == "insertColumns" {
+                        "deleteColumns"
+                    } else {
+                        "insertColumns"
+                    };
+                    json!({"op": op, "ref": format!("{}!{}:{}", quoted(name), col(a), col(b))})
+                }
+                _ => continue,
+            };
+            structure.push(entry);
+        }
+        let mut first: Vec<Value> = tabs
+            .iter()
+            .cloned()
+            .chain(structure.iter().cloned())
+            .collect();
+        let sim = match self.stage_entries(&first, 0, 0, false) {
+            Ok(r) => r.0,
+            Err(_) => {
+                first = tabs.clone();
+                self.stage_entries(&first, 0, 0, false)?.0
+            }
+        };
+        // names
+        let have = sim.name_map();
+        let want = target.name_map();
+        let tab_name = |book: &Workbook, id: Option<u32>| -> Value {
+            match id {
+                None => Value::Null,
+                Some(id) => book
+                    .sheet_catalog()
+                    .into_iter()
+                    .find(|(i, _)| *i == id)
+                    .map(|(_, n)| Value::String(n))
+                    .unwrap_or(Value::Null),
+            }
+        };
+        let mut names = Vec::new();
+        for (key, (name, _)) in &have {
+            if !want.contains_key(key) {
+                names.push(
+                    json!({"op": "deleteName", "name": name, "scope": tab_name(&sim, key.1)}),
+                );
+            }
+        }
+        for (key, (name, formula)) in &want {
+            if have.get(key).map(|(n, f)| (n, f)) != Some((name, formula)) {
+                names.push(json!({"op": "defineName", "name": name, "scope": tab_name(&sim, key.1), "definition": formula}));
+            }
+        }
+        let sim = if names.is_empty() {
+            sim
+        } else {
+            sim.stage_entries(&names, 0, 0, false)?.0
+        };
+        // cells
+        let catalog: BTreeMap<u32, String> = sim.sheet_catalog().into_iter().collect();
+        let have = sim.input_map();
+        let want = target.input_map();
+        let mut clears = Vec::new();
+        let mut writes = Vec::new();
+        let keys: BTreeSet<_> = have.keys().chain(want.keys()).copied().collect();
+        for key in keys {
+            let (a, b) = (have.get(&key), want.get(&key));
+            if a != b {
+                let Some(tab) = catalog.get(&key.0) else {
+                    continue;
+                };
+                let entry = json!({"ref": canonical(tab, key.1, key.2), "input": b.cloned().unwrap_or_default()});
+                if b.is_none() {
+                    clears.push(entry)
+                } else {
+                    writes.push(entry)
+                }
+            }
+        }
+        let cells: Vec<Value> = clears.into_iter().chain(writes).collect();
+        let sim = if cells.is_empty() {
+            sim
+        } else {
+            sim.stage_entries(&cells, 0, 0, false)?.0
+        };
+        // formats
+        let have = sim.format_map();
+        let want = target.format_map();
+        let mut formats = Vec::new();
+        let keys: BTreeSet<_> = have.keys().chain(want.keys()).copied().collect();
+        for key in keys {
+            let (a, b) = (have.get(&key), want.get(&key));
+            if a != b {
+                let Some(tab) = catalog.get(&key.0) else {
+                    continue;
+                };
+                formats.push(
+                    json!({"op": "setFormat", "ref": canonical(tab, key.1, key.2),
+                    "format": b.map(|f| format_name(f)).unwrap_or_else(|| "General".into())}),
+                );
+            }
+        }
+        let all: Vec<Value> = first
+            .into_iter()
+            .chain(names)
+            .chain(cells)
+            .chain(formats)
+            .collect();
+        Ok(match cap {
+            Some(cap) if all.len() > cap => None,
+            _ => Some(all),
+        })
+    }
+}
+
+impl Workbook {
+    /// The largest sheet ID this workbook has ever used.
+    pub fn max_sheet_id(&self) -> u32 {
+        self.max_sheet_id
+    }
+
+    /// Moves this workbook onto `model`, the workbook of an M11 checkpoint
+    /// (tabs, names and formats included), with the checkpoint's inputs,
+    /// provenance and head, recalculated with the head's clock and seed.
+    pub fn resume_model(
+        &mut self,
+        model: Model<'static>,
+        max_sheet_id: u32,
+        checkpoint: &str,
+    ) -> Result<(u64, i64, u64), String> {
+        let inner: crate::snapshot::Checkpoint =
+            serde_json::from_str(checkpoint).map_err(|e| e.to_string())?;
+        self.model = model;
+        self.ids = self
+            .model
+            .workbook
+            .worksheets
+            .iter()
+            .map(|w| w.sheet_id)
+            .collect();
+        self.max_sheet_id = max_sheet_id.max(self.ids.iter().copied().max().unwrap_or(0));
+        self.m11 = true;
+        let key = |b: &Workbook, s: u32, r: i32, c: i32| -> Result<Key, String> {
+            Ok((b.index(s).ok_or("checkpoint: unknown sheet")?, r, c))
+        };
+        let mut inputs = BTreeMap::new();
+        for (s, r, c, input) in inner.inputs {
+            inputs.insert(key(self, s, r, c)?, std::sync::Arc::from(input.as_str()));
+        }
+        self.inputs = inputs;
+        let mut last_tx = crate::lineage::FxMap::default();
+        for (s, r, c, tx) in inner.last_tx {
+            last_tx.insert(key(self, s, r, c)?, tx);
+        }
+        self.last_tx = last_tx;
+        let mut overrides = BTreeSet::new();
+        for (s, r, c) in inner.overrides {
+            overrides.insert(key(self, s, r, c)?);
+        }
+        self.overrides = overrides;
+        self.tx_id = inner.tx_id;
+        self.rebuild_meta();
+        self.lineage = OnceLock::new();
+        self.handles = Mutex::new(None);
+        if M5 {
+            let host = self.host(inner.clock_ms, inner.seed, self.tx_id);
+            recalc::recalculate(&mut self.model, &host);
+        } else {
+            let _host = crate::HostScope::install(inner.clock_ms, inner.seed);
+            self.model.evaluate();
+        }
+        Ok((self.tx_id, inner.clock_ms, inner.seed))
+    }
+}
+
+impl Workbook {
+    /// The effective input of one cell, by sheet ID.
+    pub fn effective_input(&self, (id, r, c): (u32, i32, i32)) -> Option<String> {
+        let sheet = self.index(id)?;
+        if let Some(input) = self.inputs.get(&(sheet, r, c)) {
+            return (!input.is_empty()).then(|| input.to_string());
+        }
+        let ws = &self.model.workbook.worksheets[sheet as usize];
+        let cell = ws.cell(r, c)?;
+        let literal = matches!(
+            &*cell,
+            Cell::BooleanCell { .. }
+                | Cell::NumberCell { .. }
+                | Cell::ErrorCell { .. }
+                | Cell::SharedString { .. }
+        ) || cell.get_formula().is_some();
+        if !literal {
+            return None;
+        }
+        self.model
+            .get_localized_cell_content(sheet, r, c)
+            .ok()
+            .filter(|s| !s.is_empty())
+    }
+
+    /// The non-General format of one cell, by sheet ID.
+    pub fn cell_format(&self, (id, r, c): (u32, i32, i32)) -> Option<String> {
+        let sheet = self.index(id)?;
+        self.model
+            .get_style_for_cell(sheet, r, c)
+            .ok()
+            .map(|s| s.num_fmt)
+            .filter(|f| !f.eq_ignore_ascii_case("general"))
+    }
+
+    /// The transition restricted to the inputs and formats of `keys` (same tabs).
+    pub fn transition_cells(
+        &self,
+        target: &Workbook,
+        keys: &BTreeSet<(u32, i32, i32)>,
+        cap: Option<usize>,
+    ) -> Result<Option<Vec<Value>>, String> {
+        let catalog: BTreeMap<u32, String> = self.sheet_catalog().into_iter().collect();
+        let mut clears = Vec::new();
+        let mut writes = Vec::new();
+        for key in keys {
+            let (a, b) = (self.effective_input(*key), target.effective_input(*key));
+            if a != b {
+                let Some(tab) = catalog.get(&key.0) else {
+                    continue;
+                };
+                let entry = json!({"ref": canonical(tab, key.1, key.2), "input": b.clone().unwrap_or_default()});
+                if b.is_none() {
+                    clears.push(entry)
+                } else {
+                    writes.push(entry)
+                }
+            }
+        }
+        let cells: Vec<Value> = clears.into_iter().chain(writes).collect();
+        let staged;
+        let sim = if cells.is_empty() {
+            self
+        } else {
+            staged = self.stage_entries(&cells, 0, 0, false)?.0;
+            &staged
+        };
+        let mut formats = Vec::new();
+        for key in keys {
+            let (a, b) = (sim.cell_format(*key), target.cell_format(*key));
+            if a != b {
+                let Some(tab) = catalog.get(&key.0) else {
+                    continue;
+                };
+                formats.push(
+                    json!({"op": "setFormat", "ref": canonical(tab, key.1, key.2),
+                    "format": b.map(|f| format_name(&f)).unwrap_or_else(|| "General".into())}),
+                );
+            }
+        }
+        let all: Vec<Value> = cells.into_iter().chain(formats).collect();
+        Ok(match cap {
+            Some(cap) if all.len() > cap => None,
+            _ => Some(all),
+        })
+    }
+}

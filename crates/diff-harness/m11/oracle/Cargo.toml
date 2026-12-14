@@ -1,0 +1,11 @@
+[package]
+name = "m11-oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+ironcalc_base = { path = "../../../../oracle/ironcalc-upstream/base", features = ["mock_time"] }
+serde_json = "1"

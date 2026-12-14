@@ -14,6 +14,11 @@ export const LIMITS = {
   maxRequestId: 9007199254740991,
   maxStoredValueBytes: 8000000,
   snapshotEvery: 64,
+  maxChangeCells: 10000,
+  maxChangesSinceTx: 1000,
+  maxFormatCells: 10000,
+  maxDescribeBudget: 100000,
+  maxConflictCells: 100,
 } as const;
 
 export const ERRORS = {
@@ -45,6 +50,11 @@ export const ERRORS = {
   EngineMismatch: [true, "this engine cannot reproduce the recorded digest"],
   MigrationFailed: [true, "migration could not complete"],
   EngineUnavailable: [true, "trap, overload, unreachable object or unexpected exception"],
+  InvalidStructure: [false, "a structural, tab, name or format entry cannot apply (details.reason)"],
+  FormatAreaExceeded: [false, "setFormat over maxFormatCells"],
+  Conflict: [false, "changed since baseTx"],
+  ChangesUnavailable: [false, "reload instead"],
+  BudgetUnverified: [false, "catalogue longer in bytes than the budget"],
 } as const;
 
 const BASE = ["InvalidContext", "TenantMismatch", "InvalidRequest", "EngineUnavailable"];
@@ -97,6 +107,39 @@ export const DEFS = {
     recomputed_dependents: { type: "array", items: ctx("CellChange") },
   }),
   Edit: obj({ ref: str, input: str }),
+  Json: { anyOf: [{ type: ["string", "number", "boolean", "null"] }, { type: "array", items: { $ref: "#/$defs/Json" } }] },
+  Entry: {
+    oneOf: [
+      obj({ ref: str, input: str }),
+      obj({ op: { const: "setFormat" }, ref: str, format: { type: "string", minLength: 1, maxLength: 255 } }),
+      obj({ op: { enum: ["insertRows", "deleteRows", "insertColumns", "deleteColumns"] }, ref: str }),
+      obj({ op: { const: "addSheet" }, name: str, index: { type: "integer", minimum: 0 }, id: { type: "integer", minimum: 1, maximum: 65535 } }, ["op", "name"]),
+      obj({ op: { const: "renameSheet" }, sheet: str, name: str }),
+      obj({ op: { const: "deleteSheet" }, sheet: str }),
+      obj({ op: { const: "moveSheet" }, sheet: str, index: { type: "integer", minimum: 0 } }),
+      obj({ op: { const: "defineName" }, name: str, scope: { type: ["string", "null"] }, definition: str }),
+      obj({ op: { const: "deleteName" }, name: str, scope: { type: ["string", "null"] } }),
+    ],
+  },
+  InspectName: obj({ name: str, scope: { type: ["integer", "null"] }, definition: str, hidden: { type: "boolean" } }),
+  Structural: {
+    oneOf: [
+      obj({ op: { enum: ["insertRows", "deleteRows", "insertColumns", "deleteColumns"] }, sheet_id: int, at: int, count: int }),
+      obj({ op: { enum: ["addSheet", "deleteSheet"] }, sheet_id: int }),
+    ],
+  },
+  CellState: obj({
+    sheet_id: int, row: int, col: int, value: ctx("CellValue"), formula: { type: ["string", "null"] }, format: str, display: str,
+    spill: { anyOf: [{ type: "null" }, obj({ rows: int, cols: int })] },
+  }),
+  ChangeSet: obj({
+    tx: decimal,
+    structure: { type: "array", items: ctx("Structural") },
+    sheets: { type: "array", items: { type: "array", prefixItems: [int, str], minItems: 2, maxItems: 2 } },
+    names: { type: "array", items: ctx("InspectName") },
+    cells: { anyOf: [{ type: "null" }, { type: "array", items: ctx("CellState") }] },
+    truncated: { const: true },
+  }, ["tx", "structure", "cells"]),
   Provenance: {
     anyOf: [
       { type: "null" },
@@ -106,6 +149,8 @@ export const DEFS = {
 };
 
 const loaded = obj({ tx: { const: "0" }, engine: str });
+const previous = { anyOf: [{ type: "null" }, { type: "array", items: ctx("Entry") }] };
+const matrix = (items: unknown) => ({ type: "array", items: { type: "array", items } });
 const limit = { type: "integer", minimum: 1, maximum: LIMITS.maxReadCells };
 
 export const METHODS = {
@@ -118,7 +163,7 @@ export const METHODS = {
   },
   inspect: {
     write: false,
-    input: obj({}),
+    input: obj({ at: decimal }, []),
     output: obj({
       tx: decimal,
       sheets: { type: "array", items: { type: "array", prefixItems: [int, str], minItems: 2, maxItems: 2 } },
@@ -137,13 +182,17 @@ export const METHODS = {
   },
   read: {
     write: false,
-    input: obj({ ref: str, limit, formulas: { type: "boolean" } }, ["ref"]),
+    input: obj({ ref: str, limit, formulas: { type: "boolean" }, display: { type: "boolean" }, formats: { type: "boolean" },
+      spills: { type: "boolean" }, at: decimal }, ["ref"]),
     output: obj({
       tx: decimal,
       rows: int,
       cols: int,
       values: { type: "array", items: { type: "array", items: ctx("CellValue") } },
       formulas: { type: "array", items: { type: "array", items: { type: ["string", "null"] } } },
+      display: matrix(str),
+      formats: matrix(str),
+      spills: matrix({ anyOf: [{ type: "null" }, obj({ rows: int, cols: int })] }),
     }, ["tx", "rows", "cols", "values"]),
     errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge", "ReadLimitExceeded", "ResultTooLarge", ...REF],
   },
@@ -151,11 +200,20 @@ export const METHODS = {
     write: true,
     input: obj({
       requestId: { type: "integer", minimum: 1, maximum: LIMITS.maxRequestId },
-      edits: { type: "array", items: ctx("Edit") },
-    }),
-    output: obj({ tx: decimal, diff: ctx("MutationDiff") }),
+      edits: { type: "array", items: ctx("Entry") },
+      baseTx: decimal,
+    }, ["requestId", "edits"]),
+    output: obj({ tx: decimal, diff: ctx("MutationDiff"), previous, changes: ctx("ChangeSet") }, ["tx", "diff"]),
     errors: [...COMMON, "RoleForbidden", "WorkbookNotFound", "RequestTooLarge", "RequestMismatch", "NotSingleCell", "InvalidEdit",
-      "BatchLimitExceeded", "CellTooLong", "DeltaTooLarge", "FormulaNestingExceeded", "ResultTooLarge", ...REF],
+      "BatchLimitExceeded", "CellTooLong", "DeltaTooLarge", "FormulaNestingExceeded", "ResultTooLarge", ...REF,
+      "InvalidStructure", "FormatAreaExceeded", "Conflict"],
+  },
+  revertTo: {
+    write: true,
+    input: obj({ requestId: { type: "integer", minimum: 1, maximum: LIMITS.maxRequestId }, tx: decimal, baseTx: decimal }, ["requestId", "tx"]),
+    output: obj({ tx: decimal, diff: ctx("MutationDiff"), previous, changes: ctx("ChangeSet") }),
+    errors: [...COMMON, "RoleForbidden", "WorkbookNotFound", "RequestTooLarge", "RequestMismatch",
+      "DeltaTooLarge", "FormulaNestingExceeded", "ResultTooLarge", ...REF, "InvalidStructure", "Conflict"],
   },
   destroy: {
     write: true,
@@ -165,7 +223,7 @@ export const METHODS = {
   },
   export: {
     write: false,
-    input: obj({}),
+    input: obj({ at: decimal }, []),
     output: obj({ tx: decimal, bytes: { type: "bytes" } }),
     errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge", "ExportFailed", "ResultTooLarge"],
   },
@@ -179,5 +237,35 @@ export const METHODS = {
       cells: { type: "array", items: { type: "array", items: ctx("Provenance") } },
     }),
     errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge", "ReadLimitExceeded", "ResultTooLarge", ...REF],
+  },
+  changesSince: {
+    write: false,
+    input: obj({ tx: decimal }),
+    output: obj({ tx: decimal, changes: { type: "array", items: ctx("ChangeSet") } }),
+    errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge", "ResultTooLarge", "ChangesUnavailable"],
+  },
+  head: {
+    write: false,
+    input: obj({}),
+    output: obj({ tx: decimal, digest: { type: "string", pattern: "^[0-9a-f]{64}$" }, engine: str }),
+    errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge", "ResultTooLarge"],
+  },
+  describe: {
+    write: false,
+    input: obj({ budget: { type: "integer", minimum: 1, maximum: LIMITS.maxDescribeBudget } }, []),
+    output: obj({ tx: decimal, catalogue: obj({ s: { type: "array", items: ctx("Json") }, n: { type: "array", items: ctx("Json") }, p: { type: "array", items: ctx("Json") }, k: { type: "array", items: ctx("Json") }, t: { type: "array", items: ctx("Json") }, f: { type: "array", items: ctx("Json") } }) }),
+    errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge", "ResultTooLarge", "BudgetUnverified"],
+  },
+  traceCell: {
+    write: false,
+    input: obj({ ref: str }),
+    output: obj({ tx: decimal, proof: obj({ target: { type: "array", items: ctx("Json") }, nodes: { type: "array", items: obj({ cell: { type: "array", items: ctx("Json") }, value: ctx("CellValue"), formula: { type: ["string", "null"] }, reads: { type: "array", items: ctx("Json") }, last_tx: { type: ["integer", "null"] } }) } }) }),
+    errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge", "ResultTooLarge", ...REF, "NotSingleCell"],
+  },
+  verifyIntegrity: {
+    write: false,
+    input: obj({}),
+    output: obj({ tx: decimal, flags: { type: "array", items: obj({ kind: str, cells: { type: "array", items: ctx("Json") }, certainty: { const: "possible" } }, ["kind", "cells"]) } }),
+    errors: [...COMMON, "WorkbookNotFound", "RequestTooLarge", "ResultTooLarge"],
   },
 };

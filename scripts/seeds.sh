@@ -21,4 +21,5 @@ committed_seed M6_SEED 49158621578 53
 committed_seed M9_SEED 49158621578 62
 committed_seed M9B_SEED 49158621578 62
 committed_seed M10_SEED 49158621578 62
+committed_seed M11_SEED 49158621578 62
 committed_seed PROPTEST_RNG_SEED 49158621578 63

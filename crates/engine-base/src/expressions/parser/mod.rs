@@ -1042,7 +1042,9 @@ impl<'a> Parser<'a> {
                 } else {
                     column - context.column
                 };
-                match sheet_index {
+                // `Sheet1!#REF!` is row 0, column 0 (see the lexer): always a wrong reference
+                let gone = absolute_row && absolute_column && row == 0 && column == 0;
+                match sheet_index.filter(|_| !gone) {
                     Some(index) => Node::ReferenceKind {
                         sheet_name: sheet,
                         sheet_index: index,

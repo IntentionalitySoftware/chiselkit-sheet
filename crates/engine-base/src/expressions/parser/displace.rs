@@ -233,7 +233,7 @@ pub(crate) fn displaced_node(node: &Node, displacement: &Displacement) -> Option
                 false,
             )?;
             Some(match displaced {
-                Displaced::Gone => ErrorKind(Error::REF),
+                Displaced::Gone => gone(sheet_name),
                 Displaced::At { row, column } => ReferenceKind {
                     sheet_name: sheet_name.clone(),
                     sheet_index: *sheet_index,
@@ -261,7 +261,7 @@ pub(crate) fn displaced_node(node: &Node, displacement: &Displacement) -> Option
                 false,
             )?;
             Some(match displaced {
-                Displaced::Gone => ErrorKind(Error::REF),
+                Displaced::Gone => gone(sheet_name),
                 Displaced::At { row, column } => WrongReferenceKind {
                     sheet_name: sheet_name.clone(),
                     absolute_row: *absolute_row,
@@ -296,7 +296,7 @@ pub(crate) fn displaced_node(node: &Node, displacement: &Displacement) -> Option
                 full_column,
             ) {
                 ShrunkRange::Corners => {}
-                ShrunkRange::Gone => return Some(ErrorKind(Error::REF)),
+                ShrunkRange::Gone => return Some(gone(sheet_name)),
                 ShrunkRange::At((new_row1, new_column1), (new_row2, new_column2)) => {
                     if (new_row1, new_column1, new_row2, new_column2)
                         == (*row1, *column1, *row2, *column2)
@@ -556,9 +556,16 @@ pub(crate) fn displaced_node(node: &Node, displacement: &Displacement) -> Option
             automatic: *automatic,
             child: Box::new(displaced_node(child, displacement)?),
         }),
-        SpillRangeOperator { child } => Some(SpillRangeOperator {
-            child: Box::new(displaced_node(child, displacement)?),
-        }),
+        SpillRangeOperator { child } => {
+            let child = displaced_node(child, displacement)?;
+            // A spill reference whose anchor is deleted is `#REF!`, as in Excel
+            if is_gone(&child) {
+                return Some(child);
+            }
+            Some(SpillRangeOperator {
+                child: Box::new(child),
+            })
+        }
         FunctionKind { kind, args } => Some(FunctionKind {
             kind: kind.clone(),
             args: displaced_list(args, displacement)?,
@@ -598,6 +605,44 @@ pub(crate) fn displaced_node(node: &Node, displacement: &Displacement) -> Option
 }
 
 /// Both children of a node, displaced, if either of them changes
+/// What a reference to deleted cells becomes: `Sheet1!#REF!` when it named
+/// its sheet, as Excel keeps it (a wrong reference to row 0, column 0, see the
+/// lexer), else `#REF!`.
+fn gone(sheet_name: &Option<String>) -> Node {
+    match sheet_name {
+        Some(name) if name != "#REF" => Node::WrongReferenceKind {
+            sheet_name: Some(name.clone()),
+            absolute_row: true,
+            absolute_column: true,
+            row: 0,
+            column: 0,
+        },
+        _ => Node::ErrorKind(Error::REF),
+    }
+}
+
+fn is_gone(node: &Node) -> bool {
+    matches!(node, Node::ErrorKind(Error::REF)) || is_deleted_reference(node)
+}
+
+/// Excel's forms of a reference to deleted cells or a deleted sheet:
+/// `Sheet1!#REF!` (row 0, column 0) and `#REF!A5` (the sheet `#REF`).
+pub(crate) fn is_deleted_reference(node: &Node) -> bool {
+    match node {
+        Node::WrongReferenceKind {
+            absolute_row: true,
+            absolute_column: true,
+            row: 0,
+            column: 0,
+            ..
+        } => true,
+        Node::WrongReferenceKind { sheet_name, .. } | Node::WrongRangeKind { sheet_name, .. } => {
+            sheet_name.as_deref() == Some("#REF")
+        }
+        _ => false,
+    }
+}
+
 fn displaced_pair(
     left: &Node,
     right: &Node,

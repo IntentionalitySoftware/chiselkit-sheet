@@ -54,6 +54,10 @@ impl ParsedReference {
                 row: row_id,
                 ..
             } => {
+                // `Sheet1!#REF!` (row 0, see the lexer) refers to no cell
+                if row_id < 1 {
+                    return Err("Invalid reference. The cells are deleted.".to_string());
+                }
                 let sheet_index;
                 if let Some(name) = sheet_name {
                     match get_sheet_index_by_name(&name) {

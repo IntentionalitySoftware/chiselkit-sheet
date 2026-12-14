@@ -10,6 +10,7 @@ use crate::{
     expressions::{
         lexer::LexerMode,
         parser::{
+            displace::is_deleted_reference,
             stringify::{
                 rename_defined_name_in_node, to_english_string, to_rc_format, visit_free_names,
                 NameUse,
@@ -265,7 +266,9 @@ fn has_unqualified_reference(node: &Node) -> bool {
         Node::ReferenceKind { sheet_name, .. } | Node::RangeKind { sheet_name, .. } => {
             sheet_name.is_none()
         }
-        Node::WrongReferenceKind { .. } | Node::WrongRangeKind { .. } => true,
+        Node::WrongReferenceKind { .. } | Node::WrongRangeKind { .. } => {
+            !is_deleted_reference(node)
+        }
         Node::OpRangeKind { left, right }
         | Node::OpIntersectKind { left, right }
         | Node::OpConcatenateKind { left, right }

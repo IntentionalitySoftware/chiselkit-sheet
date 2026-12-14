@@ -723,10 +723,36 @@ impl<'a> Lexer<'a> {
 
     // Reads an error from the input stream
     fn consume_error(&mut self) -> TokenType {
-        let errors = &self.language.errors;
+        let language: &'a Language = self.language;
+        let errors = &language.errors;
         let rest_of_formula: String = self.chars[self.position - 1..self.len].iter().collect();
         if rest_of_formula.starts_with(&errors.r#ref) {
             self.position += errors.r#ref.chars().count() - 1;
+            // `#REF!A5`: Excel's reference to a deleted sheet
+            if self.peek_char().is_some_and(|c| c == '$' || c.is_ascii_alphabetic()) {
+                let start = self.position;
+                let range = if self.mode == LexerMode::A1 {
+                    self.consume_range_a1()
+                } else {
+                    self.consume_range_r1c1()
+                };
+                if let Ok(ParsedRange { left, right }) = range {
+                    if !self.peek_char().is_some_and(is_identifier_char) {
+                        let sheet = Some(errors.r#ref.trim_end_matches('!').to_string());
+                        return match right {
+                            Some(right) => TokenType::Range { sheet, left, right },
+                            None => TokenType::Reference {
+                                sheet,
+                                column: left.column,
+                                row: left.row,
+                                absolute_row: left.absolute_row,
+                                absolute_column: left.absolute_column,
+                            },
+                        };
+                    }
+                }
+                self.position = start;
+            }
             return TokenType::Error(Error::REF);
         } else if rest_of_formula.starts_with(&errors.name) {
             self.position += errors.name.chars().count() - 1;
@@ -812,7 +838,14 @@ impl<'a> Lexer<'a> {
         if sheet.is_some() && self.peek_char() == Some('#') {
             self.position += 1;
             return match self.consume_error() {
-                TokenType::Error(Error::REF) => TokenType::Error(Error::REF),
+                // Kept as a reference to row 0, column 0 of the sheet, written back as `Sheet1!#REF!`
+                TokenType::Error(Error::REF) => TokenType::Reference {
+                    sheet,
+                    column: 0,
+                    row: 0,
+                    absolute_row: true,
+                    absolute_column: true,
+                },
                 _ => TokenType::Illegal(self.set_error("Invalid reference or identifier", start)),
             };
         }

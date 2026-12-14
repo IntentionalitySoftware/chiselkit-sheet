@@ -1,0 +1,99 @@
+# M11 register of Excel divergences (docs/contracts/m11.md §9): every golden case
+# (tests/m11/golden.py) where pristine IronCalc (oracle/ironcalc-upstream, 4a72046) differs from
+# Excel. The candidate must give Excel's result. The oracle phase (tests/m11/register.py) fails on
+# a listed case that matches pristine (stale) and on an unlisted case that does not.
+#
+# Ruling for every entry: Noggin's M11 brief (2026-12-14) makes Excel the target for structural
+# reference adjustment and format rendering, with the divergences from pristine in this register;
+# each entry is a case where Excel's documented behaviour and LibreOffice agree, under Noggin's
+# standing rule (AGENTS.md, David 2026-12-12).
+
+[[entry]]
+id = "names-adjust"
+kind = "structure"
+cases = ["name-follows-insert", "name-follows-columns", "name-of-deleted-row"]
+pristine = "insert_rows/delete_rows/insert_columns/delete_columns never touch defined names: Rate = Sheet1!$B$2 stays put after inserting row 1, so =Rate*2 reads the wrong cell (0), and a name over a deleted row keeps pointing at the cell that moved into its place"
+excel = "names move with their cells like formulas: Sheet1!$B$3 after inserting row 1, Sheet1!$D$2 after inserting columns A:B, Sheet1!#REF! when the row is deleted (formulas using it give #REF!), Sheet1!$A$1:$A$9 when a range loses a row"
+reason = "displace_formulas adjusts cell formulas only (actions.rs); names are not displaced"
+source = "CHIS-95 probe"
+
+[[entry]]
+id = "qualified-ref-error"
+kind = "structure"
+cases = ["other-tab-deleted-reference"]
+pristine = "a reference to a deleted cell on another tab becomes =#REF! (and SUM(Data!A5:A6) becomes SUM(#REF!))"
+excel = "the tab stays in the text: =Data!#REF! and =SUM(Data!#REF!); the value is #REF! either way"
+reason = "stringify writes a gone reference as a bare #REF! token"
+source = "CHIS-95 probe"
+
+[[entry]]
+id = "delete-sheet-refs"
+kind = "structure"
+cases = ["delete-tab-references", "delete-tab-not-revived"]
+pristine = "references to a deleted tab keep their text (=Data!A5) with value #REF!, names over it answer #NAME?, and a tab added later under the same name revives them"
+excel = "every reference to the tab becomes #REF! in Excel's form (=#REF!A5, =SUM(#REF!A1:A9), name #REF!$A$5), values #REF!, never revived"
+reason = "delete_sheet removes the worksheet and reparses; references resolve by name"
+source = "CHIS-95 probe"
+
+[[entry]]
+id = "delete-sheet-local-names"
+kind = "structure"
+cases = ["delete-tab-local-names"]
+pristine = "a name local to the deleted tab survives and is reported as a workbook name"
+excel = "the deleted tab's local names are deleted with it"
+reason = "delete_sheet drops named functions of the sheet, not defined names"
+source = "CHIS-95 probe"
+
+[[entry]]
+id = "spill-anchor-ref"
+kind = "structure"
+cases = ["spill-anchor-deleted"]
+pristine = "=SUM(A2#) becomes =SUM(#REF!#) with value #ERROR! when row 2 is deleted"
+excel = "=SUM(#REF!) with value #REF!"
+reason = "the spill operator is kept around the #REF! token"
+source = "CHIS-95 probe"
+
+[[entry]]
+id = "format-fraction"
+kind = "display"
+cases = ["format-9", "format-10", "format-71"]
+pristine = "5.25 with # ???/??? shows '    /  5'; # ?/4 is #VALUE!"
+excel = "'5   1/4  ', '5   3/10 ', and 1.25 with # ?/4 shows '1 1/4' (Microsoft, Number format codes)"
+reason = "fraction placeholders and fixed denominators are not implemented in the formatter"
+source = "CHIS-95 probe"
+
+[[entry]]
+id = "format-text-section"
+kind = "display"
+cases = ["format-36", "format-37"]
+pristine = "text is shown as is; the @ section is ignored"
+excel = "text goes through the text section: 'sales abc', 'gross receipts for abc' (Microsoft, Review guidelines for customizing a number format)"
+reason = "Cell::formatted_value does not format text"
+source = "CHIS-95 probe"
+
+[[entry]]
+id = "format-ampm-short"
+kind = "display"
+cases = ["format-61"]
+pristine = "h:mm:ss A/P is #VALUE!"
+excel = "6:00:00 A (Microsoft, Number format codes: A/P)"
+reason = "the A/P token is not lexed"
+source = "CHIS-95 probe"
+
+[[entry]]
+id = "format-rounding"
+kind = "display"
+cases = ["format-68", "format-69"]
+pristine = "exact binary ties round to even: 2.5 with 0 shows 2, 0.125 with 0.00 shows 0.12"
+excel = "half away from zero: 3 and 0.13"
+reason = "format! rounding of the binary value"
+source = "CHIS-95 probe"
+
+[[entry]]
+id = "format-general"
+kind = "display"
+cases = ["format-79", "format-87", "format-88", "format-93", "format-94"]
+pristine = "General prints up to 9 decimals with no width rule (1234.56789012, 3141592653.589793205, 1234567890.119999886) and the scientific format writes 1.5E+300 as 1.50E+30300"
+excel = "General is at most 11 characters and 10 significant digits (1234.56789, 3141592654, 1234567890); 1.5E+300 typed shows 1.50E+300"
+reason = "the General branch formats with {:.9} and trims; the exponent is written with :02 twice"
+source = "CHIS-95 probe"
