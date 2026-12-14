@@ -1,6 +1,6 @@
-"""M11 agent step (docs/contracts/m11.md §6): describe, trace and verifyIntegrity on M4 fixtures
+"""M11 agent step (docs/contracts/m11.md §6): describe, traceCell and verifyIntegrity on M4 fixtures
 built through the Worker equal engine-core's own answers on the same tabs, names and batches
-(crates/diff-harness/m11/reference); BudgetExceeded; a tampered formula is flagged."""
+(crates/diff-harness/m11/reference, built like the Worker without exact_tokens); BudgetUnverified; a tampered formula is flagged."""
 
 import json
 import os
@@ -78,25 +78,31 @@ def compare_fixture(failures, bridge, name, tamper=None):
     native = Native({"sheets": data["sheets"], "names": data["names"], "batches": batches})
     try:
         if not tamper:
-            want = native.ask({"describe": 1500})
+            want = native.ask({"describe": 4000})
             got = book.call("describe", {})
-            if "ok" in want:
-                failures.expect(f"{label}: describe (default budget 1,500) is engine-core's catalogue",
-                                got.value.get("catalogue") if got.ok else got.describe(), want["ok"])
-            else:
-                failures.expect(f"{label}: describe refusal", got.code, "BudgetExceeded")
+            failures.check(f"{label}: engine-core describes the fixture in 4,000 bytes", "ok" in want, want)
+            failures.expect(f"{label}: describe (default budget 4,000) is engine-core's catalogue",
+                            got.value.get("catalogue") if got.ok else got.describe(), want.get("ok"))
             small = book.call("describe", {"budget": 10})
             want = native.ask({"describe": 10})
-            failures.expect(f"{label}: describe under budget is BudgetExceeded", small.code, "BudgetExceeded")
-            if small.code == "BudgetExceeded" and isinstance(want.get("error"), dict):
-                failures.expect(f"{label}: BudgetExceeded details", details(small),
-                                {"budget": 10, "required": want["error"].get("required")})
+            failures.expect(f"{label}: describe over budget is BudgetUnverified", small.code, "BudgetUnverified")
+            failures.expect(f"{label}: engine-core refuses budget 10 the same way", (want.get("error") or {}).get("code"),
+                            "BudgetUnverified")
+            bound = (want.get("error") or {}).get("upper_bound_bytes")
+            failures.expect(f"{label}: BudgetUnverified details", details(small), {"budget": 10, "upperBoundBytes": bound})
+            if isinstance(bound, int):
+                exact = book.call("describe", {"budget": bound})
+                failures.expect(f"{label}: describe retried at upperBoundBytes",
+                                exact.value.get("catalogue") if exact.ok else exact.describe(),
+                                native.ask({"describe": bound}).get("ok"))
+                under = book.call("describe", {"budget": bound - 1})
+                failures.expect(f"{label}: describe one byte under", under.code, "BudgetUnverified")
             for target in data["targets"][:6]:
                 sid, row, col = target
                 tab = dict(data["sheets"])[sid]
-                got = book.call("trace", {"ref": cell_ref(tab, row, col)})
+                got = book.call("traceCell", {"ref": cell_ref(tab, row, col)})
                 want = native.ask({"trace": target})
-                failures.expect(f"{label}: trace {tab}!{col_name(col)}{row}",
+                failures.expect(f"{label}: traceCell {tab}!{col_name(col)}{row}",
                                 got.value.get("proof") if got.ok else got.describe(), want.get("ok", want))
         got = book.call("verifyIntegrity", {})
         want = native.ask({"integrity": True})
@@ -126,8 +132,8 @@ def main():
             book = Book(bridge)
             for budget in (0, 100001, 1.5, "10"):
                 failures.expect(f"describe budget {budget!r}", book.call("describe", {"budget": budget}).code, "InvalidRequest")
-            failures.expect("trace of a range", book.call("trace", {"ref": "A1:B2"}).code, "NotSingleCell")
-            failures.expect("trace of a missing tab", book.call("trace", {"ref": "Nope!A1"}).code, "MissingSheet")
+            failures.expect("traceCell of a range", book.call("traceCell", {"ref": "A1:B2"}).code, "NotSingleCell")
+            failures.expect("traceCell of a missing tab", book.call("traceCell", {"ref": "Nope!A1"}).code, "MissingSheet")
             bridge.observer.merge_into(failures)
         finally:
             server.stop()

@@ -15,8 +15,8 @@ NEW_CODES = {
                           "FormulaNestingExceeded"},
     "changesSince": COMMON | {"ChangesUnavailable"},
     "head": set(COMMON),
-    "describe": COMMON | {"BudgetExceeded"},
-    "trace": COMMON | REFS | {"NotSingleCell"},
+    "describe": COMMON | {"BudgetUnverified"},
+    "traceCell": COMMON | REFS | {"NotSingleCell"},
     "verifyIntegrity": set(COMMON),
 }
 NOT_FOR = {"revertTo": {"NotSingleCell", "InvalidEdit", "BatchLimitExceeded", "CellTooLong", "FormatAreaExceeded"}}

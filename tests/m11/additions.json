@@ -1,9 +1,9 @@
 {
   "comment": "What M11 adds to the M10 contract (docs/contracts/m11.md §1). The M10 gate accepts exactly these additions and checks everything else exactly; the M11 gate requires them.",
-  "methods": ["revertTo", "changesSince", "head", "describe", "trace", "verifyIntegrity"],
+  "methods": ["revertTo", "changesSince", "head", "describe", "traceCell", "verifyIntegrity"],
   "writes": ["revertTo"],
   "limits": {"maxChangeCells": 10000, "maxChangesSinceTx": 1000, "maxFormatCells": 10000,
              "maxDescribeBudget": 100000, "maxConflictCells": 100},
   "applyValueKeys": ["previous", "changes"],
-  "errors": ["InvalidStructure", "FormatAreaExceeded", "Conflict", "ChangesUnavailable", "BudgetExceeded"]
+  "errors": ["InvalidStructure", "FormatAreaExceeded", "Conflict", "ChangesUnavailable", "BudgetUnverified"]
 }

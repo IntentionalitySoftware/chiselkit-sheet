@@ -62,7 +62,7 @@ def main():
             failures.expect("a viewer's retry of a committed revertTo",
                             call(bridge, workbook, "revertTo", {"requestId": 2, "tx": "0"}, role="viewer").code, "RoleForbidden")
             for method, payload in (("changesSince", {"tx": "0"}), ("head", {}), ("describe", {}),
-                                    ("trace", {"ref": "A1"}), ("verifyIntegrity", {})):
+                                    ("traceCell", {"ref": "A1"}), ("verifyIntegrity", {})):
                 failures.check(f"a viewer may call {method}", call(bridge, workbook, method, payload, role="viewer").ok)
                 failures.expect(f"{method} for another tenant",
                                 call(bridge, workbook, method, payload, organization="org_other").code, "TenantMismatch")
@@ -162,7 +162,7 @@ def main():
                                     ("apply", {"requestId": 1, "edits": structural["edits"]}),
                                     ("revertTo", {"requestId": 5001, "tx": "0"}), ("revertTo", {"requestId": 2, "tx": "0"}),
                                     ("changesSince", {"tx": "0"}), ("head", {}), ("describe", {}),
-                                    ("trace", {"ref": "A1"}), ("verifyIntegrity", {}), ("read", {"ref": "A1", "at": "1"})):
+                                    ("traceCell", {"ref": "A1"}), ("verifyIntegrity", {}), ("read", {"ref": "A1", "at": "1"})):
                 failures.expect(f"{method} after destroy", call(bridge, workbook, method, payload).code, "Deleted")
         finally:
             server.stop()
