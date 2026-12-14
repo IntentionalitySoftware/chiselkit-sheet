@@ -4,6 +4,7 @@ journaled in contiguous rows (cell-only rows stay M8 deltas), rebuilt by cold op
 without snapshots, tenant- and role-checked, and refused with Deleted after destroy, leaving no byte."""
 
 import json
+import shutil
 import sys
 import tempfile
 import time
@@ -145,6 +146,32 @@ def main():
                 failures.append(f"journal row {seq}: a structural row has version {parsed.get('version')!r}")
                 break
         failures.check("snapshots exist after 80 writes", tables(db).get("snapshots"))
+
+        # The snapshot is used, not silently replaced by a full replay: a pre-snapshot row that no
+        # replay can apply (an unknown version) is never read, and with the snapshot dropped it is.
+        newest = max((row[0] for row in tables(db).get("snapshots") or []), default=0)
+        early = [seq for seq, _ in rows[1:] if seq <= newest]
+        if failures.check("a journal row precedes the newest snapshot", early, newest):
+            def unreadable(conn):
+                conn.execute("UPDATE journal SET delta = ? WHERE seq = ?", (json.dumps({"version": 999}), early[-1]))
+
+            def unreadable_without_snapshot(conn):
+                unreadable(conn)
+                conn.execute("DELETE FROM snapshot_parts")
+                conn.execute("DELETE FROM snapshots")
+            for name, change, used in (("unreadable", unreadable, True), ("unreadable-unsnapshotted", unreadable_without_snapshot, False)):
+                copy = Path(tmp) / name
+                shutil.copytree(state, copy)
+                (copied,) = [p for p in databases(copy) if "journal" in tables(p)]
+                edit(copied, change)
+                server = Workerd(directory, copy)
+                bridge = server.start()
+                try:
+                    same = picture(bridge, workbook) == live
+                finally:
+                    server.stop()
+                failures.check("a cold open restores the snapshot without reading earlier rows" if used else
+                               "control: without the snapshot, the unreadable row is read", same == used)
 
         # Cold open from the snapshots, then with every snapshot dropped (full replay).
         for label in ("cold open from a snapshot", "cold open replaying the whole journal"):

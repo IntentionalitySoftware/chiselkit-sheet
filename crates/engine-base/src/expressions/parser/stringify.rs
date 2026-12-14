@@ -556,6 +556,9 @@ pub(crate) fn stringify_reference(
     let absolute_column = reference.absolute_column;
     let row = reference.row;
     let column = reference.column;
+    if absolute_row && absolute_column && row == 0 && column == 0 {
+        return gone_reference(sheet_name, language);
+    }
     match context {
         Some(context) => {
             let row = if absolute_row { row } else { row + context.row };
@@ -572,10 +575,10 @@ pub(crate) fn stringify_reference(
                 full_column,
                 displace_data,
             ) else {
-                return language.errors.r#ref.to_string();
+                return gone_reference(sheet_name, language);
             };
             if row < 1 {
-                return language.errors.r#ref.to_string();
+                return gone_reference(sheet_name, language);
             }
             let mut row_abs = if absolute_row {
                 format!("${row}")
@@ -584,7 +587,7 @@ pub(crate) fn stringify_reference(
             };
             let column = match crate::expressions::utils::number_to_column(column) {
                 Some(s) => s,
-                None => return language.errors.r#ref.to_string(),
+                None => return gone_reference(sheet_name, language),
             };
             let mut col_abs = if absolute_column {
                 format!("${column}")
@@ -599,7 +602,7 @@ pub(crate) fn stringify_reference(
             }
             match &sheet_name {
                 Some(name) => {
-                    format!("{}!{}{}", quote_name(name), col_abs, row_abs)
+                    format!("{}!{}{}", sheet_prefix(name, language), col_abs, row_abs)
                 }
                 None => {
                     format!("{col_abs}{row_abs}")
@@ -619,7 +622,7 @@ pub(crate) fn stringify_reference(
             };
             match &sheet_name {
                 Some(name) => {
-                    format!("{}!{}{}", quote_name(name), row_abs, col_abs)
+                    format!("{}!{}{}", sheet_prefix(name, language), row_abs, col_abs)
                 }
                 None => {
                     format!("{row_abs}{col_abs}")
@@ -627,6 +630,26 @@ pub(crate) fn stringify_reference(
             }
         }
     }
+}
+
+/// A reference whose cells are deleted: `Sheet1!#REF!` when it named its
+/// sheet, as Excel keeps it, else `#REF!`.
+fn gone_reference(sheet_name: &Option<String>, language: &Language) -> String {
+    let error = &language.errors.r#ref;
+    match sheet_name {
+        Some(name) if name != error.trim_end_matches('!') => {
+            format!("{}!{error}", quote_name(name))
+        }
+        _ => error.to_string(),
+    }
+}
+
+/// The sheet of a reference; `#REF` (a deleted sheet, `#REF!A5`) is not quoted.
+fn sheet_prefix(name: &str, language: &Language) -> String {
+    if name == language.errors.r#ref.trim_end_matches('!') {
+        return name.to_string();
+    }
+    quote_name(name)
 }
 
 fn format_function(
@@ -816,7 +839,7 @@ fn stringify(
                     displace_data,
                 ) {
                     ShrunkRange::Corners => {}
-                    ShrunkRange::Gone => return language.errors.r#ref.to_string(),
+                    ShrunkRange::Gone => return gone_reference(sheet_name, language),
                     ShrunkRange::At(first, second) => {
                         // Written out as they are now, with nothing more to displace
                         let relative = |is_absolute: bool, value: i32, origin: i32| {
@@ -1316,17 +1339,19 @@ fn stringify(
                     )
                 );
             };
-            format!(
-                "{}#",
-                stringify(
-                    child,
-                    context,
-                    displace_data,
-                    export_to_excel,
-                    locale,
-                    language
-                )
-            )
+            let anchor = stringify(
+                child,
+                context,
+                displace_data,
+                export_to_excel,
+                locale,
+                language,
+            );
+            // A spill reference whose anchor is deleted is `#REF!`, as in Excel
+            if anchor.ends_with(&language.errors.r#ref) {
+                return anchor;
+            }
+            format!("{anchor}#")
         }
         LambdaDefKind { parameters, body } => {
             let lambda_name = if export_to_excel {
