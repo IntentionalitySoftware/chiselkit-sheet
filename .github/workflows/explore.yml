@@ -36,6 +36,7 @@ env:
   M9_SEED: random
   M9B_SEED: random
   M10_SEED: random
+  M11_SEED: random
   PROPTEST_RNG_SEED: random
 
 jobs:
@@ -125,3 +126,12 @@ jobs:
       - *node_toolchain
       - *wasm_tools
       - run: scripts/verify.sh --m10-only
+  usable-grid:
+    runs-on: *local_runner
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *rust_wasm
+      - *node_toolchain
+      - *wasm_tools
+      - run: scripts/verify.sh --m11-only

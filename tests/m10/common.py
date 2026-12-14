@@ -39,6 +39,9 @@ SIZE_CODES = {"RequestTooLarge": "maxRequestBytes", "BatchLimitExceeded": "maxEd
               "ReadLimitExceeded": "maxReadCells", "CellTooLong": "maxCellText", "DeltaTooLarge": "maxDeltaBytes",
               "ResultTooLarge": "maxResultBytes", "FormulaNestingExceeded": "maxFormulaNesting"}
 RETRYABLE = {"EngineUnavailable", "EngineMismatch", "MigrationFailed"}
+# Later milestones may add methods, limits and apply value keys, but only those listed in
+# tests/m11/additions.json (docs/contracts/m11.md §1); the M10 parts stay exact here.
+LATER = json.loads((Path(__file__).resolve().parents[1] / "m11/additions.json").read_text())
 REQUIRED_CODES = {
     "InvalidContext": set(METHODS), "TenantMismatch": set(METHODS), "RoleForbidden": WRITES,
     "WorkbookNotFound": set(METHODS) - {"create", "open", "destroy"}, "WorkbookExists": {"create", "open"},

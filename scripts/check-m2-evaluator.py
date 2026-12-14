@@ -262,6 +262,12 @@ M9B_NEW_FILES: dict[Path, str] = {
 # it after review. An M10 pin replaces any earlier pin of its path.
 M10_PATCHES: dict[Path, tuple[str, str]] = {}
 M10_NEW_FILES: dict[Path, str] = {}
+# M11 (docs/contracts/m11.md §8): structural reference adjustment and display fixes may need
+# engine-base changes (names, deleted-tab and spill references, the formatter). The builder proposes
+# path -> (pristine SHA-256, patched SHA-256) and the gatekeeper pins it after review. An M11 pin
+# replaces any earlier pin of its path.
+M11_PATCHES: dict[Path, tuple[str, str]] = {}
+M11_NEW_FILES: dict[Path, str] = {}
 TIER_DISPATCH = b"        crate::tiers::tier_dispatch!(self, kind, args, cell);\n"
 DISPATCH_POINT = b"        match kind {\n            Function::And => self.fn_and(args, cell),"
 TZ_SELECTOR = b"""#[cfg(feature = "tz_db")]
@@ -280,8 +286,11 @@ def patch_pin(upstream, candidate):
 
 
 def allowed(path, upstream, candidate, m8_patches=M8_PATCHES, m9_patches=M9_PATCHES,
-            m9b_patches=M9B_PATCHES, m10_patches=None):
+            m9b_patches=M9B_PATCHES, m10_patches=None, m11_patches=None):
     m10_patches = M10_PATCHES if m10_patches is None else m10_patches
+    m11_patches = M11_PATCHES if m11_patches is None else m11_patches
+    if path in m11_patches:
+        return upstream != candidate and patch_pin(upstream, candidate) == m11_patches[path]
     if path in m10_patches:
         return upstream != candidate and patch_pin(upstream, candidate) == m10_patches[path]
     if path in m9b_patches:
@@ -327,7 +336,7 @@ def sources(root):
 
 
 def patch_controls():
-    for path in (*M8_PATCHES, *M9_PATCHES, *M9B_PATCHES, *M10_PATCHES, Path("model.rs")):
+    for path in (*M8_PATCHES, *M9_PATCHES, *M9B_PATCHES, *M10_PATCHES, *M11_PATCHES, Path("model.rs")):
         if allowed(path, (UPSTREAM / path).read_bytes(), (FORK / path).read_bytes() + b"\n"):
             return False
     original = b"fn original() {}\n"
@@ -340,7 +349,8 @@ def patch_controls():
             and not allowed(STRINGIFY, original, patched, pins, {})
             and m9_controls()
             and m9b_controls()
-            and m10_controls())
+            and m10_controls()
+            and m11_controls())
 
 
 def m9_controls():
@@ -410,9 +420,34 @@ def m10_controls():
             and not new_file_ok(new, m10, M10_NEW_FILES))
 
 
+def m11_controls():
+    """An M11 pin replaces the M10 pin of its path: the M10 bytes no longer pass, the M11 bytes pass
+    only with their pin, and an extra edit, a missing edit, the wrong path or changed upstream
+    bytes fail; a new file needs its own M11 pin."""
+    original = b"fn original() {}\n"
+    m10 = b"fn guarded() {}\n"
+    m11 = b"fn guarded() {}\nfn displaced() {}\n"
+    path = Path("names.rs")
+    m10_pins = {path: patch_pin(original, m10)}
+    m11_pins = {path: patch_pin(original, m11)}
+    new = Path("excel_display.rs")
+    return (allowed(path, original, m11, {}, {}, {}, m10_pins, m11_pins)
+            and allowed(path, original, m10, {}, {}, {}, m10_pins, {})
+            and not allowed(path, original, m10, {}, {}, {}, m10_pins, m11_pins)
+            and not allowed(path, original, m11, {}, {}, {}, m10_pins, {})
+            and not allowed(path, original, original, {}, {}, {}, m10_pins, m11_pins)
+            and not allowed(path, original, m11 + b"fn unrelated() {}\n", {}, {}, {}, m10_pins, m11_pins)
+            and not allowed(path, original + b"\n", m11, {}, {}, {}, m10_pins, m11_pins)
+            and not allowed(Path("model.rs"), original, m11, {}, {}, {}, m10_pins, m11_pins)
+            and new_file_ok(new, m11, {new: hashlib.sha256(m11).hexdigest()})
+            and not new_file_ok(new, m11 + b"\n", {new: hashlib.sha256(m11).hexdigest()})
+            and not new_file_ok(new, m11, M10_NEW_FILES)
+            and not new_file_ok(new, m11, M11_NEW_FILES))
+
+
 def new_file_ok(path, candidate, pins=None):
     if pins is None:
-        pins = {**M9_NEW_FILES, **M9B_NEW_FILES, **M10_NEW_FILES}
+        pins = {**M9_NEW_FILES, **M9B_NEW_FILES, **M10_NEW_FILES, **M11_NEW_FILES}
     return path in pins and hashlib.sha256(candidate).hexdigest() == pins[path]
 
 
@@ -422,7 +457,8 @@ def main():
     added = {p for p in fork - upstream - extra if new_file_ok(p, (FORK / p).read_bytes())}
     bad = sorted((fork - upstream - extra - added) | (upstream - fork) | (M8_PATCHES.keys() - upstream)
                  | (M9_PATCHES.keys() - upstream) | (M9B_PATCHES.keys() - upstream) | (M10_PATCHES.keys() - upstream)
-                 | ((M9_NEW_FILES.keys() | M9B_NEW_FILES.keys() | M10_NEW_FILES.keys()) - added)
+                 | (M11_PATCHES.keys() - upstream)
+                 | ((M9_NEW_FILES.keys() | M9B_NEW_FILES.keys() | M10_NEW_FILES.keys() | M11_NEW_FILES.keys()) - added)
                  | {p for p in upstream & fork
                     if not allowed(p, (UPSTREAM / p).read_bytes(), (FORK / p).read_bytes())})
     tz = FORK / "tz/utc_tz.rs"
@@ -439,7 +475,8 @@ def main():
     print("Evaluator sources OK (entropy leaf, mechanical tier dispatch, timezone selector, "
           f"M5-EVAL-1, {len(M8_PATCHES)} exact M8 patches, {len(M9_PATCHES)} M9 patches, "
           f"{len(M9_NEW_FILES)} M9 files, {len(M9B_PATCHES)} M9b patches, {len(M9B_NEW_FILES)} M9b files, "
-          f"{len(M10_PATCHES)} M10 patches, {len(M10_NEW_FILES)} M10 files; "
+          f"{len(M10_PATCHES)} M10 patches, {len(M10_NEW_FILES)} M10 files, "
+          f"{len(M11_PATCHES)} M11 patches, {len(M11_NEW_FILES)} M11 files; "
           "negative controls passed)")
     return 0
 

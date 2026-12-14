@@ -37,7 +37,8 @@ every run. Every randomized gate step draws its randomness from one seed
 variable, and `scripts/seeds.sh` commits a value for each: `M2_SEED` (M2 and,
 through it, M3), `M4_SEED`, `M5_SEED`, `M6_SEED`, `M9_SEED` (the fuzz random
 phase, the WASM leg's sample and random formulas, the round-one generators),
-`M9B_SEED`, `M10_SEED` and `PROPTEST_RNG_SEED` (M1's generated workbooks and
+`M9B_SEED`, `M10_SEED`, `M11_SEED` (the M11 structural mirror and change
+batches) and `PROPTEST_RNG_SEED` (M1's generated workbooks and
 every `proptest!` test). `M8_SEED` was already fixed in
 `tests/m8/roundtrip.rs`. Every verify script sources `scripts/seeds.sh`, and
 a variable already set in the environment wins, so a failing seed replays with
@@ -50,7 +51,7 @@ same steps run the same number of cases, from the committed seeds.
 Fresh seeds run in **Seed exploration** (`.github/workflows/explore.yml`),
 which is not part of the milestone gate and never blocks a merge. It runs the
 same randomized jobs (parity in both profiles, semantic, tiers, facade,
-hardening, whole-column, sessions) nightly at 08:17 UTC and on manual
+hardening, whole-column, sessions, usable-grid) nightly at 08:17 UTC and on manual
 dispatch, with every seed variable set to `random`. `scripts/seeds.sh` draws
 each one and prints it as `exploration seed NAME=VALUE`. The `deep_m5`,
 `deep_m6` and `deep_m9` inputs run the long campaigns. Like the gate's manual

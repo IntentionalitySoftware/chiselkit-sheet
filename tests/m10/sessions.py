@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from common import HOST, ROOT, Failures, build, ctx, b, f64, new_workbook, session, short, unbytes
+from common import HOST, LATER, ROOT, Failures, build, ctx, b, f64, new_workbook, session, short, unbytes
 from reference import Reference
 
 LOAD, EDIT = HOST["load"], HOST["edit"]
@@ -44,6 +44,13 @@ def same(failures, label, hosted, expected, *, tx=None):
         failures.append(f"{label}: {hosted.describe()}")
         return
     value = dict(hosted.value)
+    if hosted.method == "apply":
+        # M11 adds exactly these apply keys (checked by the M11 gate); M10's keys stay exact.
+        later = set(value) - {"tx", "diff"}
+        failures.check(f"{label}: apply keys beyond M10 are M11's", later in (set(), set(LATER["applyValueKeys"])),
+                       sorted(later))
+        for key in later:
+            value.pop(key)
     if tx is not None:
         failures.expect(f"{label} head tx", value.pop("tx", None), tx)
     failures.expect(label, value, expected)

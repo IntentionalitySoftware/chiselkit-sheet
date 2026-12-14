@@ -13,7 +13,7 @@ import tomllib
 from pathlib import Path
 
 import schema
-from common import (DIST, LIMITS, METHODS, REQUIRED_CODES, RETRYABLE, ROOT, WORKER, WRITES, Failures, build, contract)
+from common import (DIST, LATER, LIMITS, METHODS, REQUIRED_CODES, RETRYABLE, ROOT, WORKER, WRITES, Failures, build, contract)
 
 
 def release():
@@ -38,14 +38,16 @@ def json_problems(spec, head):
     except schema.SchemaError as error:
         out.append(f"$defs: {error}")
     methods = spec.get("methods")
-    if not isinstance(methods, dict) or sorted(methods) != sorted(METHODS):
-        out.append(f"methods are {sorted(methods) if isinstance(methods, dict) else methods!r}, expected {sorted(METHODS)}")
+    allowed = set(METHODS) | set(LATER["methods"])
+    if not isinstance(methods, dict) or not set(METHODS) <= set(methods) <= allowed:
+        out.append(f"methods are {sorted(methods) if isinstance(methods, dict) else methods!r}, expected {sorted(METHODS)}"
+                   f" plus only these later additions: {sorted(LATER['methods'])}")
         methods = methods if isinstance(methods, dict) else {}
     for name, method in methods.items():
         if not isinstance(method, dict):
             out.append(f"{name} is not an object")
             continue
-        if method.get("write") is not (name in WRITES):
+        if method.get("write") is not (name in WRITES or name in LATER["writes"]):
             out.append(f"{name}.write is {method.get('write')!r}")
         for part in ("input", "output"):
             try:
@@ -83,8 +85,11 @@ def json_problems(spec, head):
             continue
         if entry.get("retryable") is not (code in RETRYABLE):
             out.append(f"errors.{code}.retryable is {entry.get('retryable')!r}, expected {code in RETRYABLE}")
-    if spec.get("limits") != LIMITS:
-        out.append(f"limits are {spec.get('limits')!r}, expected {LIMITS}")
+    limits = spec.get("limits")
+    later = {k: v for k, v in (limits or {}).items() if k not in LIMITS} if isinstance(limits, dict) else None
+    if not isinstance(limits, dict) or {k: limits.get(k) for k in LIMITS} != LIMITS \
+            or any(LATER["limits"].get(k) != v for k, v in later.items()):
+        out.append(f"limits are {limits!r}, expected {LIMITS} plus only these later additions: {LATER['limits']}")
     try:
         schema.check_schema(spec.get("context"), root, "#/context")
         if spec.get("context") in (None, True, {}):
