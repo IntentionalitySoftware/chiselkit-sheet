@@ -2,8 +2,8 @@
   "comment": "What M12 adds to the M11 contract (docs/contracts/m12.md §1, §11, §12). The M10 and M11 gates accept exactly these additions and check everything else exactly; the M12 gate requires them.",
   "methods": ["fork", "importCsv", "stats", "digest"],
   "writes": ["fork", "importCsv"],
-  "limits": {"maxCells": 200000, "maxFormulaCells": 50000, "maxSheets": 50,
-             "maxImportBytes": 10485760, "maxImportExpandedBytes": 104857600},
+  "limits": {"maxCells": 100000, "maxFormulaCells": 25000, "maxSheets": 50,
+             "maxImportBytes": 4194304, "maxImportExpandedBytes": 33554432},
   "applyValueKeys": [],
   "diffLimitValueKeys": ["counts", "truncated"],
   "errors": ["WorkbookTooLarge", "ImportTooLarge"]
