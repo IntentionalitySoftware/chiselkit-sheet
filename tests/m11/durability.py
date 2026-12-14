@@ -105,6 +105,9 @@ def main():
             failures.expect("the last write's retry after the kill answers its original bytes",
                             call(bridge, workbook, "apply", {"requestId": key, "edits": last_edits}).json, last.json)
             # A lost reply: the caller detaches, the process dies, the caller retries under the same key.
+            # (revertTo tx 0 above removed the marker tab, so it is added back first.)
+            marked = call(bridge, workbook, "apply", {"requestId": 899, "edits": [{"op": "addSheet", "name": MARKER}]})
+            failures.check("the marker tab is added back", marked.ok, marked.describe())
             lost = {"requestId": 900, "edits": [{"op": "insertRows", "ref": f"'{MARKER}'!1:1"},
                                                 {"ref": f"'{MARKER}'!A1", "input": "once"}]}
             bridge.detach("apply", [ctx(workbook), lost])

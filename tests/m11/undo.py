@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from harness import (SEED, Failures, Workerd, b, build, ctx, databases, details, new_workbook, read_grid, readonly, session,
-                     short, unbytes)
+                     short, tables, unbytes)
 from mirror import Generator, Mirror, entry
 from structure import Book
 
@@ -231,7 +231,10 @@ def head_digest(failures):
             failures.expect("head tx", back["tx"], "3")
         finally:
             server.stop()
-        (path,) = [p for p in databases(state)]
+        found = [p for p in databases(state) if "journal" in tables(p)]
+        if not failures.check("one workbook database holds a journal", len(found) == 1, [p.name for p in found]):
+            return
+        (path,) = found
         with readonly(path) as db:
             stored = db.execute("SELECT tx, value_digest FROM identity").fetchall()
         failures.expect("head digest is the identity row's", stored, [(4, back["digest"])])
@@ -247,9 +250,11 @@ def main():
                 with failures.guard(f"undo {label}"):
                     undo_round_trip(failures, bridge, label, BASE, edits)
             book = Book(bridge)
-            book.apply([{"ref": f"A{i}", "input": str(i)} for i in range(1, 501)] +
-                       [{"ref": f"B{i}", "input": str(i)} for i in range(1, 101)])
+            for column, last in (("A", 500), ("B", 100)):
+                filled = book.apply([{"ref": f"{column}{i}", "input": str(i)} for i in range(1, last + 1)])
+                failures.check(f"setup: fill {column}1:{column}{last}", filled.ok, filled.describe())
             big = book.apply([{"op": "deleteRows", "ref": "1:600"}])
+            failures.check("deleting 600 rows holding 600 cells", big.ok, big.describe())
             failures.expect("previous is null past 500 entries", (big.value or {}).get("previous", "missing"), None)
             for label, check in (("conflicts", conflicts), ("seeded undo", seeded), ("exports and volatile", exports_and_volatile)):
                 with failures.guard(label):

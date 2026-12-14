@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from harness import ROOT, Failures, build, details, cell_ref, col_name, ctx, session, short
+from harness import ROOT, Failures, build, details, same_up_to_ulps, cell_ref, col_name, ctx, session, short
 from structure import Book
 
 FIXTURES = ["dcf", "freight-tariff", "saas-cohort"]
@@ -102,11 +102,14 @@ def compare_fixture(failures, bridge, name, tamper=None):
                 tab = dict(data["sheets"])[sid]
                 got = book.call("traceCell", {"ref": cell_ref(tab, row, col)})
                 want = native.ask({"trace": target})
-                failures.expect(f"{label}: traceCell {tab}!{col_name(col)}{row}",
-                                got.value.get("proof") if got.ok else got.describe(), want.get("ok", want))
+                proof = got.value.get("proof") if got.ok else got.describe()
+                if not same_up_to_ulps(proof, want.get("ok", want)):
+                    failures.expect(f"{label}: traceCell {tab}!{col_name(col)}{row} (values within 4 ulps)", proof, want.get("ok", want))
         got = book.call("verifyIntegrity", {})
         want = native.ask({"integrity": True})
-        failures.expect(f"{label}: verifyIntegrity", got.value.get("flags") if got.ok else got.describe(), want.get("ok", want))
+        flags = got.value.get("flags") if got.ok else got.describe()
+        if not same_up_to_ulps(flags, want.get("ok", want)):
+            failures.expect(f"{label}: verifyIntegrity (values within 4 ulps)", flags, want.get("ok", want))
         if tamper and got.ok:
             flagged = [f for f in got.value["flags"] if f.get("kind") == "FormulaOverrideDetected"
                        and tamper[:3] in [list(c) for c in f.get("cells", [])]]

@@ -1,10 +1,14 @@
 """M11 contract step (docs/contracts/m11.md §1, §10, §11): the generated contract lists exactly the
 fifteen methods with revertTo a write, M10's limits plus exactly M11's, the new codes with their
-method lists and retryable flags, and contract.ts agrees; M10's contract step covers the rest."""
+method lists and retryable flags; then M10's contract step (tests/m10/contract.py) runs over the same
+build, so every method, the new ones included, has closed output schemas and contract.ts compiles
+under tsc --strict and agrees with contract.json."""
 
+import os
+import subprocess
 import sys
 
-from harness import ADDITIONS, M11_LIMITS, M11_METHODS, M11_WRITES, RETRYABLE, Failures, build, contract
+from harness import ROOT, ADDITIONS, M11_LIMITS, M11_METHODS, M11_WRITES, RETRYABLE, Failures, build, contract
 
 COMMON = {"InvalidContext", "TenantMismatch", "WorkbookNotFound", "Deleted", "InvalidRequest", "RequestTooLarge",
           "EngineMismatch", "MigrationFailed", "EngineUnavailable"}
@@ -68,6 +72,9 @@ def main():
         except (AttributeError, KeyError, TypeError):
             pass
         failures.check(f"control: the checker refuses {label}", problems(bad))
+    m10 = subprocess.run([sys.executable, "-B", "contract.py"], cwd=ROOT / "tests/m10", capture_output=True, text=True,
+                         env={**os.environ, "M10_BUILT": "1"})
+    failures.check("M10's contract step over the M11 build", m10.returncode == 0, (m10.stdout + m10.stderr)[-1500:])
     return failures.report("contract")
 
 

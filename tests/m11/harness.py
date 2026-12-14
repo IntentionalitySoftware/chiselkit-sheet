@@ -22,6 +22,28 @@ from common import (HOST, LIMITS, METHODS, REQUIRED_CODES, RETRYABLE, WRITES, Ob
                     stage, tables, unbytes)
 
 
+def ulps_apart(a, b):
+    """Distance in units in the last place between two f64 bit patterns given as 16 hex digits."""
+    def ordered(h):
+        n = int(h, 16)
+        return (1 << 63) - (n & ~(1 << 63)) if n >> 63 else n + (1 << 63)
+    return abs(ordered(a) - ordered(b))
+
+
+def same_up_to_ulps(got, want, ulps=4):
+    """Equal JSON, except that ["number", hex] values may differ by a few ulps (Wasm vs native libm
+    drift, which CREW.md's realism rule leaves ungated)."""
+    if (isinstance(got, list) and isinstance(want, list) and len(got) == len(want) == 2
+            and got[0] == want[0] == "number" and isinstance(got[1], str) and isinstance(want[1], str)
+            and re.fullmatch("[0-9a-f]{16}", got[1]) and re.fullmatch("[0-9a-f]{16}", want[1])):
+        return ulps_apart(got[1], want[1]) <= ulps
+    if isinstance(got, list) and isinstance(want, list):
+        return len(got) == len(want) and all(same_up_to_ulps(g, w, ulps) for g, w in zip(got, want))
+    if isinstance(got, dict) and isinstance(want, dict):
+        return got.keys() == want.keys() and all(same_up_to_ulps(got[k], want[k], ulps) for k in got)
+    return got == want
+
+
 def details(result):
     """A refusal's details object, or None when the call did not resolve to an object."""
     return result.outcome.get("details") if isinstance(result.outcome, dict) else None
@@ -93,6 +115,8 @@ class Grid:
         self.cells = cells
 
     def __eq__(self, other):
+        if not isinstance(other, Grid):
+            return NotImplemented
         return (self.sheets, self.names, self.cells) == (other.sheets, other.names, other.cells)
 
     def diff(self, other, limit=8):
