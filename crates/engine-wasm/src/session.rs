@@ -839,3 +839,66 @@ mod csv_tests {
         assert!(parse_csv("x".repeat(32_767).as_bytes()).is_ok());
     }
 }
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::Sessions;
+    use serde_json::{json, Value};
+
+    fn call(s: &mut Sessions, request: Value) -> Value {
+        serde_json::from_slice(&s.call(request.to_string().as_bytes(), &[])).unwrap()
+    }
+
+    fn state(s: &mut Sessions, handle: &str) -> Value {
+        let inspect = call(s, json!({"op": "inspect", "handle": handle}));
+        let reads: Vec<Value> = inspect["ok"]["sheets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tab| {
+                let r = format!("'{}'!A1:F12", tab[1].as_str().unwrap());
+                call(s, json!({"op": "read", "handle": handle, "ref": r, "limit": 100,
+                    "formulas": true, "display": true, "formats": true, "spills": true}))
+            })
+            .collect();
+        json!([inspect, reads, call(s, json!({"op": "digest", "handle": handle}))])
+    }
+
+    /// An M11 checkpoint (the workbook as .xlsx, names as data) restores the
+    /// same tabs, IDs, names, formulas, formats, spills and digest as the live
+    /// session and as a full replay of its deltas.
+    #[test]
+    fn m11_checkpoint_restores_structure() {
+        let mut s = Sessions::default();
+        let started = call(&mut s, json!({"op": "create", "clock_ms": "1704067200000", "seed": "7"}));
+        let handle = started["ok"]["handle"].as_str().unwrap().to_string();
+        let base = started["ok"]["base"].clone();
+        let batches = [
+            json!([{"ref": "A1", "input": "5"}, {"ref": "B1", "input": "=SEQUENCE(3)"}, {"ref": "C1", "input": "8%"}]),
+            json!([{"op": "addSheet", "name": "Data"}, {"ref": "Data!A5", "input": "3"},
+                {"ref": "A3", "input": "=Data!A5+1"}, {"op": "defineName", "name": "Rate", "scope": null, "definition": "=Data!$A$5"},
+                {"op": "defineName", "name": "Gone", "scope": null, "definition": "=Data!$A$9"}]),
+            json!([{"op": "insertRows", "ref": "1:2"}, {"op": "setFormat", "ref": "A3:A5", "format": "0.00"},
+                {"op": "deleteRows", "ref": "Data!9:9"}, {"op": "addSheet", "name": "Tmp", "id": 40}]),
+            json!([{"op": "addSheet", "name": "Other", "index": 0}, {"ref": "Other!A1", "input": "=Data!A5"},
+                {"op": "deleteSheet", "sheet": "Data"}, {"op": "moveSheet", "sheet": "Other", "index": 1}]),
+        ];
+        let mut deltas = Vec::new();
+        for (i, entries) in batches.iter().enumerate() {
+            let r = call(&mut s, json!({"op": "apply2", "handle": handle, "clock_ms": "1704067200000",
+                "seed": (i + 11).to_string(), "entries": entries, "unbounded": false}));
+            assert!(r["ok"]["refused"].is_null(), "{r}");
+            deltas.push(r["ok"]["delta"].clone());
+        }
+        let live = state(&mut s, &handle);
+        let checkpoint = call(&mut s, json!({"op": "checkpoint", "handle": handle, "clock_ms": "1704067200000", "seed": "14"}));
+        let checkpoint = checkpoint["ok"].as_str().unwrap().to_string();
+        assert!(checkpoint.contains("\"m11\""));
+        let restored = call(&mut s, json!({"op": "restore", "base": base, "deltas": [], "checkpoint": checkpoint}));
+        let restored = restored["ok"]["handle"].as_str().unwrap().to_string();
+        assert_eq!(state(&mut s, &restored), live);
+        let replayed = call(&mut s, json!({"op": "restore", "base": base, "deltas": deltas}));
+        let replayed = replayed["ok"]["handle"].as_str().unwrap().to_string();
+        assert_eq!(state(&mut s, &replayed), live);
+    }
+}
