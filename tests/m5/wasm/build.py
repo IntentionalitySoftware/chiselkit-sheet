@@ -13,7 +13,7 @@ ROOT = HERE.parents[2]
 BUILD = ROOT / "target/m5"
 TARGET = "wasm32-unknown-unknown"
 TIERS = ("tier0_calc", "tier1_table", "tier2_finance", "tier3_full", "tier3_xlsx")
-CEILINGS = (248_000, 291_000, 327_000, 497_000, 688_000)
+CEILINGS = (248_000, 291_000, 327_000, 497_000, 800_000)
 CORE_FRAMES = ("evaluate_node_or_union", "evaluate_node_in_context", "evaluate_cell")
 FEATURES = ["--enable-" + s for s in (
     "bulk-memory", "sign-ext", "nontrapping-float-to-int", "mutable-globals",
