@@ -29,7 +29,7 @@ pub struct SessionName<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum Extent {
+pub(crate) enum Extent {
     Fixed,
     WholeRows,
     WholeColumns,
@@ -53,8 +53,8 @@ impl Extent {
 }
 
 pub struct Reference<'a> {
-    area: Area,
-    extent: Extent,
+    pub(crate) area: Area,
+    pub(crate) extent: Extent,
     worksheet: &'a Worksheet,
 }
 
@@ -415,6 +415,8 @@ impl Workbook {
             names: self.names.clone(),
             last_tx: self.last_tx.clone(),
             overrides: self.overrides.clone(),
+            max_sheet_id: self.max_sheet_id,
+            m11: self.m11,
             ..Self::from_model(model)
         };
         let (diff, _) = staged.apply_batch(edits, clock_ms, seed)?;

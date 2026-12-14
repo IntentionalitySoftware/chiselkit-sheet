@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
+use engine_core::structure::{CellState, Structural};
 use engine_core::{session::Definition, CellChange, MutationDiff, Workbook};
 use ironcalc::{
     export::save_xlsx_to_writer_with_calc,
     import::{load_calc_properties_from_xlsx_bytes, load_from_xlsx_bytes, CalcProperties},
 };
+use ironcalc::base::types::DefinedName;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -52,7 +54,8 @@ fn host(request: &Value) -> Result<(i64, u64)> {
 }
 
 fn replay_header(record: &Value, tx: u64) -> Result<()> {
-    if record["version"].as_u64().ok_or(INVALID)? != REPLAY_VERSION as u64 {
+    let version = record["version"].as_u64().ok_or(INVALID)?;
+    if version != REPLAY_VERSION as u64 && version != 2 {
         return Err("ReplayVersion");
     }
     if text(record, "tx_id")? != tx.to_string() {
@@ -148,7 +151,8 @@ impl Sessions {
         match op {
             "open" | "create" | "restore" => return self.start(op, request, xlsx),
             "inspect" | "resolve" | "read" | "apply" | "export" | "close" | "digest"
-            | "checkpoint" | "cells" | "replay" => (),
+            | "checkpoint" | "cells" | "replay" | "apply2" | "transition" | "describe"
+            | "trace" | "integrity" | "state" => (),
             _ => return Err(INVALID),
         }
         let handle = text(request, "handle")?;
@@ -156,26 +160,47 @@ impl Sessions {
             self.books.remove(handle).ok_or("StaleHandle")?;
             return Ok(ok(Value::Null));
         }
+        if op == "transition" {
+            let target = text(request, "target")?;
+            let from = &self.books.get(handle).ok_or("StaleHandle")?.book;
+            let to = &self.books.get(target).ok_or("StaleHandle")?.book;
+            let entries = from.transition(to, &[], None).map_err(|_| "InvalidEdit")?;
+            return Ok(ok(json!(entries)));
+        }
         let session = self.books.get_mut(handle).ok_or("StaleHandle")?;
         let book = &session.book;
         let payload = match op {
-            "inspect" => {
-                let names: Vec<_> = book
-                    .session_names()
-                    .map(|n| {
-                        let definition = match n.definition {
-                            Definition::Formula(formula) => formula.to_owned(),
-                            Definition::Lambda(f) => ironcalc::export::lambda_definition(f),
-                        };
-                        json!({
-                            "name": n.name,
-                            "scope": n.scope,
-                            "definition": definition,
-                            "hidden": n.hidden,
-                        })
-                    })
-                    .collect();
-                json!({"sheets":book.sheet_catalog(), "names":names})
+            "inspect" => json!({"sheets":book.sheet_catalog(), "names":names_of(book)}),
+            "state" => json!({"sheets":book.sheet_catalog(), "names":names_of(book)}),
+            "describe" => {
+                let budget = request["budget"].as_u64().ok_or(INVALID)? as usize;
+                match book.describe_model(budget) {
+                    Ok(text) => json!({"catalogue": text}),
+                    Err(text) => {
+                        let details: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                        json!({"refused": details["code"].as_str().unwrap_or("BudgetExceeded"), "details": details})
+                    }
+                }
+            }
+            "trace" => {
+                let target = book.resolve_reference(text(request, "ref")?)?;
+                let (top, left, bottom, right) = target.bounds();
+                if (top, left) != (bottom, right) {
+                    return Err("NotSingleCell");
+                }
+                let addr = (target.sheet_id(), top, left);
+                match book.trace_cell(addr) {
+                    Ok(proof) => json!({"proof": serde_json::to_value(&proof).map_err(|_| INVALID)?}),
+                    Err(message) => json!({"refused": "TraceInexact", "message": message}),
+                }
+            }
+            "integrity" => {
+                let flags = book.verify_integrity().map_err(|_| "InvalidEdit")?;
+                json!({"flags": serde_json::to_value(&flags).map_err(|_| INVALID)?})
+            }
+            "apply2" => {
+                let out = session.apply2(request)?;
+                return Ok(ok(out));
             }
             "resolve" => {
                 let target = book.resolve_reference(text(request, "ref")?)?;
@@ -187,7 +212,23 @@ impl Sessions {
             "digest" => json!(value_digest(book)),
             "checkpoint" => {
                 let (clock, seed) = host(request)?;
-                json!(book.checkpoint(clock, seed))
+                let inner = book.checkpoint(clock, seed);
+                if book.is_m11() {
+                    let bytes = save_xlsx_to_writer_with_calc(book.model(), &session.calc, Cursor::new(Vec::new()))
+                        .map(Cursor::into_inner)
+                        .map_err(|_| "ExportFailed")?;
+                    let names: Vec<Value> = book
+                        .model()
+                        .workbook
+                        .defined_names
+                        .iter()
+                        .map(|n| json!([n.name, n.formula, n.sheet_id, n.hidden, n.comment]))
+                        .collect();
+                    json!(json!({"m11": hex(&bytes), "names": names, "max_sheet_id": book.max_sheet_id(),
+                        "inner": inner}).to_string())
+                } else {
+                    json!(inner)
+                }
             }
             "cells" => json!(book.populated_cells()),
             "replay" => {
@@ -196,7 +237,7 @@ impl Sessions {
                 if text(delta, "base_id")? != session.base_id {
                     return Err("BaseMismatch");
                 }
-                session.apply(delta)?;
+                session.replay(delta)?;
                 Value::Null
             }
             "apply" => {
@@ -270,11 +311,7 @@ impl Sessions {
             let mut at = 0;
             if let Some(checkpoint) = request.get("checkpoint").filter(|c| !c.is_null()) {
                 let checkpoint = checkpoint.as_str().ok_or(INVALID)?;
-                at = session
-                    .book
-                    .resume(checkpoint)
-                    .map_err(|_| "BaseMismatch")?
-                    .0;
+                at = resume(&mut session.book, checkpoint).map_err(|_| "BaseMismatch")?;
             }
             for (i, delta) in request["deltas"]
                 .as_array()
@@ -286,7 +323,7 @@ impl Sessions {
                 if text(delta, "base_id")? != session.base_id {
                     return Err("BaseMismatch");
                 }
-                session.apply(delta)?;
+                session.replay(delta)?;
             }
         }
         self.next = self.next.checked_add(1).ok_or(INVALID)?;
@@ -299,7 +336,255 @@ impl Sessions {
     }
 }
 
+/// Resumes a session at a checkpoint: an M10 input checkpoint over the base,
+/// or an M11 one whose workbook (tabs, names, formats) travels as .xlsx.
+fn resume(book: &mut Workbook, checkpoint: &str) -> std::result::Result<u64, String> {
+    let value: Value = serde_json::from_str(checkpoint).map_err(|e| e.to_string())?;
+    let Some(bytes) = value.get("m11").and_then(Value::as_str) else {
+        return Ok(book.resume(checkpoint)?.0);
+    };
+    let mut file = load_from_xlsx_bytes(&unhex(bytes)?, "workbook", "en", "UTC").map_err(|e| e.to_string())?;
+    // Names travel as written: .xlsx keeps only what Excel's syntax can hold.
+    let names = value["names"].as_array().ok_or("names")?;
+    file.defined_names = names
+        .iter()
+        .map(|n| {
+            Some(DefinedName {
+                name: n[0].as_str()?.to_string(),
+                formula: n[1].as_str()?.to_string(),
+                sheet_id: if n[2].is_null() { None } else { Some(n[2].as_u64()? as u32) },
+                hidden: n[3].as_bool()?,
+                comment: n[4].as_str()?.to_string(),
+            })
+        })
+        .collect::<Option<_>>()
+        .ok_or("names")?;
+    let model = engine_core::import_model(file)?;
+    let max_sheet_id = value["max_sheet_id"].as_u64().ok_or("max_sheet_id")? as u32;
+    let inner = value["inner"].as_str().ok_or("inner")?;
+    Ok(book.resume_model(model, max_sheet_id, inner)?.0)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(DIGITS[(b >> 4) as usize] as char);
+        out.push(DIGITS[(b & 15) as usize] as char);
+    }
+    out
+}
+
+fn unhex(text: &str) -> std::result::Result<Vec<u8>, String> {
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Ok(c - b'0'),
+        b'a'..=b'f' => Ok(c - b'a' + 10),
+        _ => Err("bad hex".to_string()),
+    };
+    if text.len() % 2 != 0 {
+        return Err("odd hex".into());
+    }
+    text.as_bytes().chunks(2).map(|p| Ok(digit(p[0])? << 4 | digit(p[1])?)).collect()
+}
+
+fn names_of(book: &Workbook) -> Value {
+    let names: Vec<_> = book
+        .session_names()
+        .map(|n| {
+            let definition = match n.definition {
+                Definition::Formula(formula) => formula.to_owned(),
+                Definition::Lambda(f) => ironcalc::export::lambda_definition(f),
+            };
+            json!({
+                "name": n.name,
+                "scope": n.scope,
+                "definition": definition,
+                "hidden": n.hidden,
+            })
+        })
+        .collect();
+    json!(names)
+}
+
+const PUBLIC: &[&str] = &[
+    "MissingSheet", "MissingName", "FormatAreaExceeded", "InvalidReference", "AmbiguousName",
+    "NonRangeName", "NotSingleCell", "InvalidRequest", "FormulaNestingExceeded", "CellTooLong",
+    "BatchLimitExceeded", "DeltaTooLarge", "InvalidEdit",
+];
+
+fn refusal(message: &str) -> Value {
+    if let Some(reason) = message.strip_prefix("InvalidStructure:") {
+        return json!({"refused": "InvalidStructure", "reason": reason});
+    }
+    if message.starts_with("FormulaNestingExceeded") {
+        return json!({"refused": "FormulaNestingExceeded"});
+    }
+    if PUBLIC.contains(&message) {
+        return json!({"refused": message});
+    }
+    json!({"refused": "InvalidEdit", "message": message})
+}
+
+fn shift_key(st: &Structural, (s, r, c): (u32, i32, i32)) -> Option<(u32, i32, i32)> {
+    if s != st.sheet_id {
+        return Some((s, r, c));
+    }
+    let line = |v: i32, insert: bool| -> Option<i32> {
+        if insert {
+            Some(if v >= st.at { v + st.count } else { v })
+        } else if v >= st.at && v < st.at + st.count {
+            None
+        } else if v >= st.at + st.count {
+            Some(v - st.count)
+        } else {
+            Some(v)
+        }
+    };
+    match st.op {
+        "insertRows" => line(r, true).map(|r| (s, r, c)),
+        "deleteRows" => line(r, false).map(|r| (s, r, c)),
+        "insertColumns" => line(c, true).map(|c| (s, r, c)),
+        "deleteColumns" => line(c, false).map(|c| (s, r, c)),
+        "deleteSheet" => None,
+        _ => Some((s, r, c)),
+    }
+}
+
+const MAX_CHANGE_CELLS: usize = 10_000;
+
 impl Session {
+    fn replay(&mut self, delta: &Value) -> Result<()> {
+        if delta["version"].as_u64() == Some(2) {
+            let (clock, seed) = host(delta)?;
+            let entries = delta["entries"].as_array().ok_or(INVALID)?;
+            let (book, ..) = self
+                .book
+                .stage_entries(entries, clock, seed, true)
+                .map_err(|_| "ReplayFailed")?;
+            self.book = book;
+            Ok(())
+        } else {
+            self.apply(delta).map(|_| ())
+        }
+    }
+
+    fn apply2(&mut self, request: &Value) -> Result<Value> {
+        let (clock, seed) = host(request)?;
+        let entries = request["entries"].as_array().ok_or(INVALID)?;
+        let unbounded = request["unbounded"].as_bool() == Some(true);
+        if !unbounded && entries.len() > 500 {
+            return Ok(json!({"refused": "BatchLimitExceeded"}));
+        }
+        if entries.iter().any(|edit| {
+            edit.get("op").is_none()
+                && edit["input"].as_str().is_some_and(|input| {
+                    let text = input.strip_prefix('\'').unwrap_or(input);
+                    text.len() > MAX_CELL_TEXT && text.encode_utf16().count() > MAX_CELL_TEXT
+                })
+        }) {
+            return Ok(json!({"refused": "CellTooLong"}));
+        }
+        let cell_only = !unbounded && entries.iter().all(|e| e.get("op").is_none());
+        let tx = (self.book.tx() + 1).to_string();
+        let delta = if cell_only {
+            json!({"base_id": self.base_id, "clock_ms": request["clock_ms"], "edits": entries,
+                "seed": request["seed"], "tx_id": tx, "version": REPLAY_VERSION})
+        } else {
+            json!({"base_id": self.base_id, "clock_ms": request["clock_ms"], "entries": entries,
+                "seed": request["seed"], "tx_id": tx, "version": 2})
+        };
+        if serde_json::to_string(&delta).map_err(|_| INVALID)?.len() > MAX_DELTA {
+            return Ok(json!({"refused": "DeltaTooLarge"}));
+        }
+        let old = &self.book;
+        let (new, diff, structurals, touched) = if cell_only {
+            let mut ops = Vec::new();
+            let mut touched = std::collections::BTreeSet::new();
+            for edit in entries {
+                let target = match old.resolve_reference(text(edit, "ref")?) {
+                    Ok(t) => t,
+                    Err(code) => return Ok(refusal(code)),
+                };
+                let (top, left, ..) = target.bounds();
+                touched.insert((target.sheet_id(), top, left));
+                match target.edit(text(edit, "input")?) {
+                    Ok(op) => ops.push(op),
+                    Err(code) => return Ok(refusal(code)),
+                }
+            }
+            let mut staged = old.clone_book().map_err(|_| "InvalidEdit")?;
+            match staged.apply_batch(ops, clock, seed) {
+                Ok((diff, _)) => (staged, diff, Vec::new(), touched),
+                Err(e) => return Ok(refusal(&e)),
+            }
+        } else {
+            match old.stage_entries(entries, clock, seed, true) {
+                Ok(r) => r,
+                Err(e) => return Ok(refusal(&e)),
+            }
+        };
+        // change data
+        let (mut before, after) = if structurals.is_empty() && cell_only {
+            let mut keys = touched.clone();
+            for c in diff.changed_inputs.iter().chain(&diff.recomputed_dependents) {
+                keys.insert((c.sheet_id, c.row, c.col));
+            }
+            keys.extend(old.anchors());
+            keys.extend(new.anchors());
+            (old.grid_of(&keys), new.grid_of(&keys))
+        } else {
+            (old.grid(), new.grid())
+        };
+        for st in &structurals {
+            before = before
+                .into_iter()
+                .filter_map(|(k, v)| shift_key(st, k).map(|k| (k, v)))
+                .collect();
+        }
+        let empty = CellState::empty();
+        let keys: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
+        let mut cells = Vec::new();
+        for key in keys {
+            let b = before.get(&key).unwrap_or(&empty);
+            let a = after.get(&key).unwrap_or(&empty);
+            if a != b {
+                cells.push(a.to_json(key));
+            }
+        }
+        let mut changes = json!({"tx": tx, "structure": structurals.iter().map(Structural::to_json).collect::<Vec<_>>()});
+        let sheets_changed = old.sheet_catalog() != new.sheet_catalog();
+        if sheets_changed {
+            changes["sheets"] = json!(new.sheet_catalog());
+        }
+        let (old_names, new_names) = (names_of(old), names_of(&new));
+        let names_changed = old_names != new_names;
+        if names_changed {
+            changes["names"] = new_names;
+        }
+        if cells.len() > MAX_CHANGE_CELLS {
+            changes["cells"] = Value::Null;
+            changes["truncated"] = json!(true);
+        } else {
+            changes["cells"] = json!(cells);
+        }
+        // undo
+        let previous = if cell_only {
+            new.transition_cells(old, &touched, Some(500))
+        } else {
+            new.transition(old, &structurals, Some(500))
+        };
+        let previous = match previous {
+            Ok(p) => p,
+            Err(_) => None,
+        };
+        let structural = !structurals.is_empty() || sheets_changed || names_changed;
+        let diff_json = json!({"changed_inputs": diff.changed_inputs, "recomputed_dependents": diff.recomputed_dependents,
+            "tx_id": diff.tx_id.to_string()});
+        self.book = new;
+        Ok(json!({"diff": diff_json, "delta": delta, "changes": changes, "previous": previous,
+            "touched": touched.into_iter().collect::<Vec<_>>(), "structural": structural}))
+    }
+
     fn apply(&mut self, request: &Value) -> Result<MutationDiff> {
         let (clock, seed) = host(request)?;
         let edits = request["edits"].as_array().ok_or(INVALID)?;
@@ -335,6 +620,10 @@ impl Session {
     fn read(&self, request: &Value) -> Result<Value> {
         let limit = request["limit"].as_u64().ok_or(INVALID)?;
         let formulas = request["formulas"].as_bool().ok_or(INVALID)?;
+        let display = request["display"].as_bool() == Some(true);
+        let formats = request["formats"].as_bool() == Some(true);
+        let spills = request["spills"].as_bool() == Some(true);
+        let (mut displays, mut fmts, mut sps) = (Vec::new(), Vec::new(), Vec::new());
         let target = self.book.resolve_reference(text(request, "ref")?)?;
         let (rows, cols) = target.read_size(limit)?;
         let sheet = target.sheet();
@@ -363,10 +652,31 @@ impl Session {
             if formulas {
                 expressions.push(inputs);
             }
+            if display || formats || spills {
+                let (mut d, mut f, mut p) = (Vec::new(), Vec::new(), Vec::new());
+                for col in left..left + cols {
+                    let state = self.book.cell_state(sheet, row, col);
+                    d.push(json!(state.display));
+                    f.push(json!(state.format));
+                    p.push(state.spill.map(|(r, c)| json!({"rows": r, "cols": c})).unwrap_or(Value::Null));
+                }
+                displays.push(d);
+                fmts.push(f);
+                sps.push(p);
+            }
         }
         let mut result = json!({"rows":rows, "cols":cols, "values":values});
         if formulas {
             result["formulas"] = json!(expressions);
+        }
+        if display {
+            result["display"] = json!(displays);
+        }
+        if formats {
+            result["formats"] = json!(fmts);
+        }
+        if spills {
+            result["spills"] = json!(sps);
         }
         Ok(result)
     }

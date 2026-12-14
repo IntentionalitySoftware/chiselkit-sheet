@@ -27,6 +27,7 @@ Verify with `diff -r oracle/ironcalc-upstream/base crates/engine-base` and `pyth
 | `src/host_entropy.rs` (fix round 1) | `begin_run(cell)` drops that cell's draw ordinal. | A formula replayed after an unwind or restart draws from ordinal 1 again. |
 | `src/expressions/parser/stringify.rs` (M8) | Preserve expression grouping when writing internal R1C1 and Excel formulas. | A comparison under `&` could lose its parentheses even during import. The no-tier replay build retains the historical plain-reference R1C1 range key. |
 | `src/functions/lookup_and_reference/mod.rs` (M8) | Search stored rows of whole lookup columns in order and register intervening empty ranges with the spill evaluator. | Preserve the first matching blank or duplicate, and the logical binary-search indices for approximate lookups, without allocating 1,048,576 values per lookup. |
+| `src/expressions/lexer/mod.rs`, `src/expressions/parser/{mod,stringify,displace}.rs`, `src/new_empty.rs`, `src/names.rs`, `src/utils.rs` (M11, proposed for `M11_PATCHES`) | Excel's `#REF!` forms: a reference to deleted cells keeps the sheet it named (`Data!#REF!`, held as a wrong reference to row 0, column 0); a reference to a deleted tab is `#REF!A5` (the sheet `#REF`, which never resolves); a spill reference over a deleted anchor is `#REF!`; a name in either form is the error #REF! and can be defined; `parse_reference_formula` refuses row 0. No evaluator, Node or Token change. | The register entries `qualified-ref-error`, `delete-sheet-refs` and `spill-anchor-ref` (`tests/m11/deviations.toml`). `engine-core` deletes a tab by renaming it to `#REF` first, so upstream's rename rewrites every reference and name. |
 
 The clock is not patched: `engine-core` enables upstream's existing `mock_time` feature and installs the batch clock with `mock_time::set_mock_time`. Timezone code is upstream's `os_tz` on every target, over the workspace crate `engine-tz`; on wasm32 the clock and zone names are mapped to what pristine wasm's `Intl` gives (Milestone 5, fix round 1).
 
@@ -842,3 +843,22 @@ One object per workbook (`idFromName(ctx.workbook)`). Tables are created by the 
 ### Verification
 
 `scripts/verify.sh --m10-only` passed all ten steps (build, deploy, contract, envelope, sessions, tenancy, exactly_once, durability, recycling, destroy) on Linux x86_64, 4 vCPU, Rust 1.99.0, Node 24.22.3, workerd 1.20261209.1. `--m8-only` and `--m5-only` also passed; `tier3_xlsx` is 3,160,932 B raw and 668,340 B Brotli (ceiling 688,000).
+
+## Milestone 11 — a usable grid
+
+[`docs/contracts/m11.md`](docs/contracts/m11.md): structure, number formats and display, change data, and the undo and agent surface on the M10 `Sheets` entrypoint. Built from the gatekeeper's prototype (CHIS-95), reviewed and finished.
+
+- **Entries** ([`engine-core/src/structure.rs`](crates/engine-core/src/structure.rs)). `apply` runs up to 500 entries in order on a staged copy, as one transaction and one recalculation. Cell writes go through M8. `setFormat` sets `num_fmt` per cell. Rows and columns use upstream's insert and delete. Names are adjusted the way formulas are: each definition is placed as a formula on a scratch tab while the rows or columns move, and only definitions whose text changed are rewritten. `deleteSheet` drops the tab's local names, renames it to `#REF`, then deletes it. Stable tab IDs come from `max_sheet_id`.
+- **Display** ([`engine-core/src/display.rs`](crates/engine-core/src/display.rs)). IronCalc's formatter renders every format it gets right. On top of it this module adds Excel's General (at most 11 characters, half away from zero, scientific from 10^11 and below 10^-4), exact-tie rounding away from zero, text sections, fractions (`# ?/?`, `# ???/???`, `# ?/4`), `A/P` and three-digit exponents. `TEXT()` still uses IronCalc's formatter.
+- **Change data and undo** ([`engine-wasm/src/session.rs`](crates/engine-wasm/src/session.rs) `apply2`):
+  - A cell-only batch compares the touched cells, the changed values and every spill anchor.
+  - A structural batch compares the whole grid after shifting the old one.
+  - `previous` is the transition back: tabs, inverse row and column moves, names, inputs, then formats. `revertTo` stages the transition to a replayed past state.
+  - Cell-only rows without `baseTx` keep the exact M8 delta (version 1). Other rows are version 2, which replays the entries.
+- **Worker** ([`sheets/worker/src/index.ts`](sheets/worker/src/index.ts)). New tables: `changes(seq, part, cells, data)` holds each ChangeSet, split into 4,000,000-byte parts; `structs(seq)` marks structural transactions for `Conflict`. Provenance rows (`cells`) shift with structure. `read`/`inspect`/`export` `at`, and `revertTo`, replay from the newest snapshot at or before the target, else from the base. A value over `maxResultBytes` truncates `changes` first, then drops `previous`.
+- **Snapshots.** Once an M11 entry has run, a checkpoint carries the workbook as .xlsx (the import and export the Worker already links), its names as data (.xlsx cannot hold every name text), `max_sheet_id`, and the M10 input checkpoint. Other workbooks keep the M10 checkpoint, and M10-era snapshots still restore.
+
+### Verification
+
+`scripts/verify.sh --m11-only`: `build=0 contract=0 structure=0 formats=0 changes=0 undo=0 agent=0 durability=0 upgrade=0`. `tier3_xlsx` is 3,691,015 B raw and 785,697 B Brotli (ceiling 800,000). The M11 engine-base patches above need gatekeeper pins first. Until then `check-m2-evaluator.py` fails on them, and local runs use the proposed pins.
+

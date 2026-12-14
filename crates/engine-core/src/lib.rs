@@ -19,6 +19,10 @@ mod semantic;
 #[cfg(feature = "workbook_sessions")]
 pub mod session;
 mod snapshot;
+#[cfg(feature = "workbook_sessions")]
+pub mod structure;
+#[cfg(feature = "workbook_sessions")]
+mod display;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -258,6 +262,12 @@ pub struct Workbook {
     name_nesting: u32,
     /// The handles of the last successful `describe_model`.
     handles: Mutex<Option<Arc<semantic::Catalogue>>>,
+    /// The largest sheet ID this workbook has ever used (M11 `addSheet`).
+    #[cfg_attr(not(feature = "workbook_sessions"), allow(dead_code))]
+    pub(crate) max_sheet_id: u32,
+    /// Whether an M11 entry batch has run: checkpoints then carry the workbook.
+    #[cfg_attr(not(feature = "workbook_sessions"), allow(dead_code))]
+    pub(crate) m11: bool,
 }
 
 /// The batch clock and entropy stream, installed on this thread for one
@@ -347,6 +357,7 @@ impl Workbook {
     }
 
     fn from_model(model: Model<'static>) -> Self {
+        let max_sheet_id = model.workbook.worksheets.iter().map(|w| w.sheet_id).max().unwrap_or(0);
         let ids = model
             .workbook
             .worksheets
@@ -366,6 +377,8 @@ impl Workbook {
             nesting: FxMap::default(),
             nesting_counts: BTreeMap::new(),
             name_nesting: 0,
+            max_sheet_id,
+            m11: false,
         }
     }
 
