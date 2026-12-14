@@ -8,11 +8,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-from harness import (SEED, Failures, Workerd, build, check_change, ctx, details, new_workbook, read_grid, replay,
+from harness import (ROOT, SEED, Failures, Workerd, b, build, check_change, ctx, details, new_workbook, read_grid, replay,
                      session, short, stage)
 from mirror import Generator, Mirror, entry
 from structure import Book
 
+XLSX = ROOT / "tests/m8/fixtures/revenue-v1.xlsx"
 SESSIONS = [(SEED + 100, 30), (SEED + 101, 30), (SEED + 102, 70)]
 
 
@@ -58,6 +59,33 @@ def since(bridge, book, tx):
     return bridge.call("changesSince", ctx(book.id), {"tx": tx})
 
 
+def imports(failures, bridge):
+    """create and open land as tx 0 without change data; the next write lists only its own cells (§4)."""
+    csv = "".join(",".join(str(r * 10 + c) for c in range(10)) + "\n" for r in range(2000)).encode()
+    for label, method, payload in (("create", "create", {}),
+                                   ("open csv (20,000 cells)", "open", {"format": "csv", "bytes": b(csv)}),
+                                   ("open xlsx", "open", {"format": "xlsx", "bytes": b(XLSX.read_bytes())})):
+        book = new_workbook()
+        made = bridge.call(method, ctx(book), payload)
+        if not failures.check(label, made.ok, made.describe()):
+            continue
+        failures.expect(f"{label}: one transaction, tx 0", made.value.get("tx"), "0")
+        failures.check(f"{label}: no change data in its value", not {"changes", "previous"} & set(made.value), sorted(made.value))
+        failures.expect(f"{label}: head", (bridge.call("head", ctx(book), {}).value or {}).get("tx"), "0")
+        empty = bridge.call("changesSince", ctx(book), {"tx": "0"})
+        failures.expect(f"{label}: changesSince 0 right after", empty.value if empty.ok else empty.describe(),
+                        {"tx": "0", "changes": []})
+        wrote = bridge.call("apply", ctx(book), {"requestId": 1, "edits": [{"ref": "Z5000", "input": "1"}]})
+        changes = (wrote.value or {}).get("changes") or {}
+        cells = changes.get("cells")
+        failures.expect(f"{label}: the next write lists only its own cell",
+                        [(c.get("row"), c.get("col")) for c in cells] if isinstance(cells, list) else wrote.describe(),
+                        [(5000, 26)])
+        later = bridge.call("changesSince", ctx(book), {"tx": "0"})
+        failures.expect(f"{label}: changesSince 0 after it", later.value if later.ok else later.describe(),
+                        {"tx": "1", "changes": [changes]})
+
+
 def main():
     failures = Failures()
     build()
@@ -67,6 +95,8 @@ def main():
         bridge, server = session(directory, state=state)
         books = []
         try:
+            with failures.guard("imports"):
+                imports(failures, bridge)
             for seed, batches in SESSIONS:
                 done = run_session(bridge, failures, seed, batches)
                 if done:
