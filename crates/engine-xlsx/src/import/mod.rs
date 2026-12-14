@@ -251,6 +251,24 @@ pub fn load_from_xlsx_bytes(
     load_xlsx_from_reader(name.to_string(), reader, locale, tz)
 }
 
+/// Whether the parts of an xlsx file inflate to at most `max` bytes in
+/// total (by their actual size), inflating at most `max + 1` bytes.
+pub fn expanded_within(bytes: &[u8], max: u64) -> Result<bool, XlsxError> {
+    use std::io::Read;
+    let invalid = |e: zip::result::ZipError| XlsxError::IO(e.to_string());
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?;
+    let mut total = 0u64;
+    for i in 0..archive.len() {
+        let mut part = archive.by_index(i).map_err(invalid)?;
+        let mut limited = (&mut part).take(max - total + 1);
+        total += std::io::copy(&mut limited, &mut std::io::sink()).map_err(|e| XlsxError::IO(e.to_string()))?;
+        if total > max {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Loads a [Model] from an xlsx file
 pub fn load_from_xlsx<'a>(
     file_name: &str,

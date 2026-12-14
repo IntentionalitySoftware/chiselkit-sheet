@@ -7,7 +7,7 @@ use engine_core::structure::{canonical, format_name, valid_time_zone, CellState,
 use engine_core::{session::Definition, CellChange, Edit, MutationDiff, Workbook};
 use ironcalc::{
     export::save_xlsx_to_writer_with_calc,
-    import::{load_calc_properties_from_xlsx_bytes, load_from_xlsx_bytes, CalcProperties},
+    import::{expanded_within, load_calc_properties_from_xlsx_bytes, load_from_xlsx_bytes, CalcProperties},
 };
 use ironcalc::base::types::DefinedName;
 use serde_json::{json, Value};
@@ -326,7 +326,9 @@ impl Sessions {
             return Err("BaseMismatch");
         }
         if let Some(max) = request["maxExpanded"].as_u64() {
-            expanded_within(xlsx, max)?;
+            if !expanded_within(xlsx, max).map_err(|_| "InvalidXlsx")? {
+                return Err("ImportTooLarge");
+            }
         }
         // A checkpoint that carries the workbook replaces the base entirely.
         let checkpoint = match request.get("checkpoint").filter(|c| !c.is_null()) {
@@ -410,23 +412,6 @@ impl Sessions {
         self.books.insert(handle, session);
         Ok(result)
     }
-}
-
-/// M12 §6.2: refuses an .xlsx whose parts inflate to more than `max` bytes
-/// in total (by their actual size), inflating at most `max + 1` bytes.
-fn expanded_within(bytes: &[u8], max: u64) -> Result<()> {
-    use std::io::Read;
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "InvalidXlsx")?;
-    let mut total = 0u64;
-    for i in 0..archive.len() {
-        let mut part = archive.by_index(i).map_err(|_| "InvalidXlsx")?;
-        let mut limited = (&mut part).take(max - total + 1);
-        total += std::io::copy(&mut limited, &mut std::io::sink()).map_err(|_| "InvalidXlsx")?;
-        if total > max {
-            return Err("ImportTooLarge");
-        }
-    }
-    Ok(())
 }
 
 /// Resumes a session at a checkpoint: an M10 input checkpoint over the base,
