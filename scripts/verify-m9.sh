@@ -3,6 +3,7 @@
 # candidate step then runs and reports, and the gate fails if any failed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/seeds.sh
 export LC_ALL=C CARGO_TARGET_DIR="$PWD/target"
 fuzz=()
 oracle_only=0
@@ -13,7 +14,6 @@ for arg in "$@"; do
         *) echo "Usage: scripts/verify-m9.sh [--oracle-only] [--m9-fuzz]" >&2; exit 2 ;;
     esac
 done
-export M9_SEED="${M9_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
 echo "==> M9 seed $M9_SEED (fuzz=${fuzz[*]:-gate budget})"
 if [[ -d $HOME/.cache/sheet-m5-tools/bin ]]; then
     export PATH="$PATH:$HOME/.cache/sheet-m5-tools/bin"

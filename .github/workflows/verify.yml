@@ -48,7 +48,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: scripts/verify.sh --through-m3 --profile "${{ matrix.profile }}"
         env:
-          M2_SEED: ${{ github.run_id }}
           PROPTEST_CASES: '512'
   tiers:
     if: *run_gate
@@ -73,7 +72,6 @@ jobs:
       - run: scripts/install-m5-wasm-tools.sh "$RUNNER_TEMP/m5-tools" && echo "$RUNNER_TEMP/m5-tools/bin" >> "$GITHUB_PATH"
       - run: scripts/verify.sh --m5-only
         env:
-          M5_SEED: ${{ github.run_id }}
           M5_MULTI_HOST: '1'
           M5_DEEP: ${{ inputs.deep_m5 && '1' || '0' }}
       - run: scripts/verify.sh --m8-only
@@ -133,7 +131,6 @@ jobs:
           node-version: 24.22.3
       - run: scripts/verify.sh --m6-only
         env:
-          M6_SEED: ${{ github.run_id }}
           M6_DEEP: ${{ inputs.deep_m6 && '1' || '0' }}
   hardening:
     if: *run_gate
@@ -145,8 +142,6 @@ jobs:
       - *node_toolchain
       - run: scripts/install-m5-wasm-tools.sh "$RUNNER_TEMP/m5-tools" && echo "$RUNNER_TEMP/m5-tools/bin" >> "$GITHUB_PATH"
       - run: scripts/verify.sh ${{ inputs.deep_m9 && '--m9-fuzz' || '--m9-only' }}
-        env:
-          M9_SEED: ${{ github.run_id }}
   whole-column:
     if: *run_gate
     runs-on: *local_runner
@@ -157,8 +152,6 @@ jobs:
       - *node_toolchain
       - run: scripts/install-m5-wasm-tools.sh "$RUNNER_TEMP/m5-tools" && echo "$RUNNER_TEMP/m5-tools/bin" >> "$GITHUB_PATH"
       - run: scripts/verify.sh --m9b-only
-        env:
-          M9B_SEED: ${{ github.run_id }}
   sessions:
     if: *run_gate
     runs-on: *local_runner
@@ -169,8 +162,6 @@ jobs:
       - *node_toolchain
       - run: scripts/install-m5-wasm-tools.sh "$RUNNER_TEMP/m5-tools" && echo "$RUNNER_TEMP/m5-tools/bin" >> "$GITHUB_PATH"
       - run: scripts/verify.sh --m10-only
-        env:
-          M10_SEED: ${{ github.run_id }}
   protocol-model:
     if: *run_gate
     runs-on: *local_runner

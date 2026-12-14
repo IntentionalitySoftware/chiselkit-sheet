@@ -4,6 +4,7 @@
 # and the gate fails if any failed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/seeds.sh
 export LC_ALL=C CARGO_TARGET_DIR="$PWD/target"
 oracle_only=0
 for arg in "$@"; do
@@ -12,7 +13,6 @@ for arg in "$@"; do
         *) echo "Usage: scripts/verify-m10.sh [--oracle-only]" >&2; exit 2 ;;
     esac
 done
-export M10_SEED="${M10_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
 echo "==> M10 seed $M10_SEED"
 if [[ -d $HOME/.cache/sheet-m5-tools/bin ]]; then
     export PATH="$PATH:$HOME/.cache/sheet-m5-tools/bin"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/seeds.sh
 export LC_ALL=C
 profiles=(debug release)
 scope=all
@@ -34,6 +35,7 @@ echo "Oracle OK ($(wc -l < "$actual") files)"
 echo '==> Checking commit boundaries'
 bash tests/boundaries.sh
 scripts/check-boundaries.sh
+python3 -B tests/ci_seeds.py
 
 export CARGO_TARGET_DIR="$PWD/target"
 run_m7() {
@@ -66,7 +68,6 @@ if [[ $scope == m5-only ]]; then exec scripts/verify-m5.sh; fi
 if [[ $scope == m5-oracle-only ]]; then exec scripts/verify-m5.sh --oracle-only; fi
 run_m4() {
     echo '==> Checking M4 labels, semantic addressability, oracle parity and token budgets'
-    export M4_SEED="${M4_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
     cargo test --release -p engine-core --lib || return 1
     python3 -B -m unittest discover -s tests/m4 || return 1
     local campaign=0 spills=0 detection=0 patches=0 layouts=0 names=0 novel=0
@@ -124,7 +125,6 @@ if [[ ${profiles[0]} == debug ]]; then
     cargo test --manifest-path crates/diff-harness/engine-check/Cargo.toml
 fi
 
-export M2_SEED="${M2_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
 echo "M2 seed: $M2_SEED"
 failed=0
 results=()
