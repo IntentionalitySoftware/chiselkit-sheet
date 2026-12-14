@@ -3,6 +3,7 @@
 # controls first; every candidate step then runs and reports, and the gate fails if any failed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/seeds.sh
 export LC_ALL=C CARGO_TARGET_DIR="$PWD/target"
 oracle_only=0
 for arg in "$@"; do
@@ -11,7 +12,6 @@ for arg in "$@"; do
         *) echo "Usage: scripts/verify-m9b.sh [--oracle-only]" >&2; exit 2 ;;
     esac
 done
-export M9B_SEED="${M9B_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
 echo "==> M9b seed $M9B_SEED (${M9B_BOOKS:-60} generated books)"
 if [[ -d $HOME/.cache/sheet-m5-tools/bin ]]; then
     export PATH="$PATH:$HOME/.cache/sheet-m5-tools/bin"

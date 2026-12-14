@@ -24,7 +24,7 @@ require_owner() {
                 owner=gate
             fi ;;
         README.md|LICENSE|NOTICE) owner=release ;;
-        tiers.toml|crates/engine-*|facade/worker/*|STATUS.md) owner=builder ;;
+        tiers.toml|crates/engine-*|facade/worker/*|sheets/worker/*|STATUS.md) owner=builder ;;
         scripts/*|oracle/*|crates/diff-harness/*|tests/*|.github/*|docs/*|spec/*) owner=gate ;;
         *) owner=unassigned ;;
     esac

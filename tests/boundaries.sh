@@ -98,6 +98,20 @@ git commit -qm 'feat(m6): add host'
 bash scripts/check-boundaries.sh
 git commit --amend -qm 'test(m6): own host'
 reject 'builder-owned path facade/worker/index.ts'
+git switch -q -C m10 main
+mkdir -p sheets/worker
+echo sessions > sheets/worker/index.ts
+git add sheets/worker
+git commit -qm 'feat(m10): add hosted sessions'
+bash scripts/check-boundaries.sh
+git commit --amend -qm 'test(m10): own hosted sessions'
+reject 'builder-owned path sheets/worker/index.ts'
+git commit --amend -qm 'feat(m10): add hosted sessions'
+mkdir -p sheets/other
+echo stray > sheets/other/file
+git add sheets/other
+git commit -qm 'feat(m10): stray sessions file'
+reject 'unassigned-owned path sheets/other/file'
 git switch -qc m7 main
 mkdir -p spec
 echo workbook > spec/Workbook.tla

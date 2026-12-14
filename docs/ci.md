@@ -29,3 +29,49 @@ not hosted target caches. At `98f9bc6`, all five optimized `.wasm` files and
 their Brotli outputs differed between x86_64 and ARM64 with the same pinned
 tools. For `tier3_xlsx`, Cargo's Wasm already differed before `wasm-opt`.
 Use x86_64 for canonical artifacts, not ARM64 CI artifact hashes.
+
+## Deterministic gate and seed exploration (Noggin 2026-12-14)
+
+The blocking gate is deterministic: the same commit gives the same result on
+every run. Every randomized gate step draws its randomness from one seed
+variable, and `scripts/seeds.sh` commits a value for each: `M2_SEED` (M2 and,
+through it, M3), `M4_SEED`, `M5_SEED`, `M6_SEED`, `M9_SEED` (the fuzz random
+phase, the WASM leg's sample and random formulas, the round-one generators),
+`M9B_SEED`, `M10_SEED` and `PROPTEST_RNG_SEED` (M1's generated workbooks and
+every `proptest!` test). `M8_SEED` was already fixed in
+`tests/m8/roundtrip.rs`. Every verify script sources `scripts/seeds.sh`, and
+a variable already set in the environment wins, so a failing seed replays with
+`M9_SEED=<seed> scripts/verify.sh --m9-only`. The blocking workflow
+(`verify.yml`) sets none of them, and the per-call time bounds re-run a case
+alone before calling it a hang (docs/contracts/m9.md §1), so neither the seed
+nor the runner's load changes a verdict. Coverage per run is unchanged: the
+same steps run the same number of cases, from the committed seeds.
+
+Fresh seeds run in **Seed exploration** (`.github/workflows/explore.yml`),
+which is not part of the milestone gate and never blocks a merge. It runs the
+same randomized jobs (parity in both profiles, semantic, tiers, facade,
+hardening, whole-column, sessions) nightly at 08:17 UTC and on manual
+dispatch, with every seed variable set to `random`. `scripts/seeds.sh` draws
+each one and prints it as `exploration seed NAME=VALUE`. The `deep_m5`,
+`deep_m6` and `deep_m9` inputs run the long campaigns. Like the gate's manual
+run, the schedule and **Run workflow** work once the workflow is on the
+default branch.
+
+An exploration failure is a finding, triaged under CREW.md's rules: replay it
+with the printed seed, keep it only if a real user or agent will plausibly hit
+it (an absurd argument is a known gap, docs/contracts/m9.md §1), take the
+Excel divergence route if it is one, and lock a kept finding as a fixed
+regression case (a register entry, a fixed book or a case list), so it blocks
+from then on through the deterministic gate. A seed is never added to the
+gate because it fails, and the committed seed set is never changed to make
+the gate pass.
+
+`tests/ci_seeds.py` runs with every scope of `scripts/verify.sh`. It checks
+that the committed set covers every seed variable a gate step reads, that the
+blocking workflow sets none of them and never passes `github.run_id`, that
+exploration sets them all to `random`, that every verify script sources the
+set and draws no seed of its own, and that sourcing it twice gives the same
+seeds. Its controls (a blocking seed from `github.run_id`, a verify script
+drawing its own seed, an exploration workflow or a seed set missing a
+variable) must each fail.
+

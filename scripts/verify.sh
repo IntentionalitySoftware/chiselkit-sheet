@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/seeds.sh
 export LC_ALL=C
 profiles=(debug release)
 scope=all
 case ${1:-} in
-    --m9b-only|--m9b-oracle-only|--m9-only|--m9-oracle-only|--m9-fuzz|--m8-only|--m7-only|--m7-oracle-only|--m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3) scope=${1#--}; shift ;;
+    --m10-only|--m10-oracle-only|--m9b-only|--m9b-oracle-only|--m9-only|--m9-oracle-only|--m9-fuzz|--m8-only|--m7-only|--m7-oracle-only|--m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3) scope=${1#--}; shift ;;
 esac
 if (( $# )); then
     if [[ $# != 2 || $1 != --profile || ! $2 =~ ^(debug|release)$ ]]; then
-        echo 'Usage: scripts/verify.sh [--m9b-only|--m9b-oracle-only|--m9-only|--m9-oracle-only|--m9-fuzz|--m8-only|--m7-only|--m7-oracle-only|--m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3] [--profile debug|release]' >&2
+        echo 'Usage: scripts/verify.sh [--m10-only|--m10-oracle-only|--m9b-only|--m9b-oracle-only|--m9-only|--m9-oracle-only|--m9-fuzz|--m8-only|--m7-only|--m7-oracle-only|--m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3] [--profile debug|release]' >&2
         exit 2
     fi
     profiles=("$2")
@@ -34,6 +35,7 @@ echo "Oracle OK ($(wc -l < "$actual") files)"
 echo '==> Checking commit boundaries'
 bash tests/boundaries.sh
 scripts/check-boundaries.sh
+python3 -B tests/ci_seeds.py
 
 export CARGO_TARGET_DIR="$PWD/target"
 run_m7() {
@@ -43,6 +45,8 @@ run_m7() {
     echo "M7 exit codes: model=$m7_model controls=$controls candidate=$candidate"
     ((m7_model == 0 && controls == 0 && candidate == 0))
 }
+if [[ $scope == m10-only ]]; then exec scripts/verify-m10.sh; fi
+if [[ $scope == m10-oracle-only ]]; then exec scripts/verify-m10.sh --oracle-only; fi
 if [[ $scope == m9b-only ]]; then exec scripts/verify-m9b.sh; fi
 if [[ $scope == m9b-oracle-only ]]; then exec scripts/verify-m9b.sh --oracle-only; fi
 if [[ $scope == m9-only ]]; then exec scripts/verify-m9.sh; fi
@@ -64,7 +68,6 @@ if [[ $scope == m5-only ]]; then exec scripts/verify-m5.sh; fi
 if [[ $scope == m5-oracle-only ]]; then exec scripts/verify-m5.sh --oracle-only; fi
 run_m4() {
     echo '==> Checking M4 labels, semantic addressability, oracle parity and token budgets'
-    export M4_SEED="${M4_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
     cargo test --release -p engine-core --lib || return 1
     python3 -B -m unittest discover -s tests/m4 || return 1
     local campaign=0 spills=0 detection=0 patches=0 layouts=0 names=0 novel=0
@@ -122,7 +125,6 @@ if [[ ${profiles[0]} == debug ]]; then
     cargo test --manifest-path crates/diff-harness/engine-check/Cargo.toml
 fi
 
-export M2_SEED="${M2_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
 echo "M2 seed: $M2_SEED"
 failed=0
 results=()
@@ -181,7 +183,7 @@ for profile in "${profiles[@]}"; do
     if (( context || metadata || isolation )); then failed=1; fi
 done
 if [[ $scope == through-m3 ]]; then exit "$failed"; fi
-m4=0; m5=0; m6=0; m7=0; m8=0; m9=0; m9b=0
+m4=0; m5=0; m6=0; m7=0; m8=0; m9=0; m9b=0; m10=0
 run_m4 || m4=$?
 scripts/verify-m5.sh || m5=$?
 scripts/verify-m6.sh || m6=$?
@@ -189,5 +191,6 @@ run_m7 || m7=$?
 scripts/verify-m8.sh || m8=$?
 scripts/verify-m9.sh || m9=$?
 scripts/verify-m9b.sh || m9b=$?
-echo "Semantic gates: M3=$failed M4=$m4 M5=$m5 M6=$m6 M7=$m7 M8=$m8 M9=$m9 M9b=$m9b"
-((failed == 0 && m4 == 0 && m5 == 0 && m6 == 0 && m7 == 0 && m8 == 0 && m9 == 0 && m9b == 0))
+scripts/verify-m10.sh || m10=$?
+echo "Semantic gates: M3=$failed M4=$m4 M5=$m5 M6=$m6 M7=$m7 M8=$m8 M9=$m9 M9b=$m9b M10=$m10"
+((failed == 0 && m4 == 0 && m5 == 0 && m6 == 0 && m7 == 0 && m8 == 0 && m9 == 0 && m9b == 0 && m10 == 0))

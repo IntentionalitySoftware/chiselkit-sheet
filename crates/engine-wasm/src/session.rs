@@ -147,7 +147,8 @@ impl Sessions {
         }
         match op {
             "open" | "create" | "restore" => return self.start(op, request, xlsx),
-            "inspect" | "resolve" | "read" | "apply" | "export" | "close" => (),
+            "inspect" | "resolve" | "read" | "apply" | "export" | "close" | "digest"
+            | "checkpoint" | "cells" | "replay" => (),
             _ => return Err(INVALID),
         }
         let handle = text(request, "handle")?;
@@ -183,6 +184,21 @@ impl Sessions {
                     "right":right, "canonical":target.canonical()})
             }
             "read" => session.read(request)?,
+            "digest" => json!(value_digest(book)),
+            "checkpoint" => {
+                let (clock, seed) = host(request)?;
+                json!(book.checkpoint(clock, seed))
+            }
+            "cells" => json!(book.populated_cells()),
+            "replay" => {
+                let delta = &request["delta"];
+                replay_header(delta, session.book.tx() + 1)?;
+                if text(delta, "base_id")? != session.base_id {
+                    return Err("BaseMismatch");
+                }
+                session.apply(delta)?;
+                Value::Null
+            }
             "apply" => {
                 let diff = session.apply(request)?;
                 return applied(&diff, &session.base_id, request);
@@ -204,6 +220,7 @@ impl Sessions {
     fn start(&mut self, op: &str, request: &Value, xlsx: &[u8]) -> Result<Vec<u8>> {
         let (kind, source) = match op {
             "create" => ("empty", request),
+            "open" if request["format"].as_str() == Some("csv") => ("csv", request),
             "open" => ("xlsx", request),
             _ => {
                 let base = &request["base"];
@@ -211,7 +228,7 @@ impl Sessions {
                 (text(base, "kind")?, base)
             }
         };
-        if kind != "xlsx" && !xlsx.is_empty() {
+        if kind == "empty" && !xlsx.is_empty() {
             return Err(INVALID);
         }
         let (clock, seed) = host(source)?;
@@ -236,6 +253,12 @@ impl Sessions {
                     .map_err(|e| engine_error(&e, "InvalidXlsx"))?;
                 (book, calc)
             }
+            "csv" => {
+                let cells = parse_csv(xlsx)?;
+                let book = Workbook::from_inputs(cells, clock, seed)
+                    .map_err(|e| engine_error(&e, "InvalidCsv"))?;
+                (book, CalcProperties::default())
+            }
             _ => return Err(INVALID),
         };
         let mut session = Session {
@@ -244,13 +267,22 @@ impl Sessions {
             calc,
         };
         if op == "restore" {
+            let mut at = 0;
+            if let Some(checkpoint) = request.get("checkpoint").filter(|c| !c.is_null()) {
+                let checkpoint = checkpoint.as_str().ok_or(INVALID)?;
+                at = session
+                    .book
+                    .resume(checkpoint)
+                    .map_err(|_| "BaseMismatch")?
+                    .0;
+            }
             for (i, delta) in request["deltas"]
                 .as_array()
                 .ok_or(INVALID)?
                 .iter()
                 .enumerate()
             {
-                replay_header(delta, i as u64 + 1)?;
+                replay_header(delta, at + i as u64 + 1)?;
                 if text(delta, "base_id")? != session.base_id {
                     return Err("BaseMismatch");
                 }
@@ -337,5 +369,161 @@ impl Session {
             result["formulas"] = json!(expressions);
         }
         Ok(result)
+    }
+}
+
+/// The SHA-256 value digest of the committed cells: one compact
+/// `[sheet_id,row,col,raw_or_null,typed_value]` line per nonblank or
+/// authored cell, sorted by address.
+fn value_digest(book: &Workbook) -> String {
+    let catalog = book.sheet_catalog();
+    let mut hash = Sha256::new();
+    for (s, r, c) in book.populated_cells() {
+        let index = catalog.iter().position(|x| x.0 == s).unwrap_or_default() as u32;
+        let value = book
+            .cell_value(index, r, c)
+            .unwrap_or(engine_core::CellValue::Blank);
+        let raw = book
+            .cell_input(s, r, c)
+            .ok()
+            .flatten()
+            .filter(|v| !v.is_empty());
+        let line = serde_json::to_string(&(s, r, c, raw, value)).unwrap_or_default();
+        hash.update(line.as_bytes());
+        hash.update(b"\n");
+    }
+    format!("{:x}", hash.finalize())
+}
+
+const MAX_CSV_RECORDS: usize = 1_048_576;
+const MAX_CSV_FIELDS: usize = 16_384;
+
+/// RFC 4180 with a comma separator: `(row, column, text)` of every nonempty
+/// field, one-based. Records end with CRLF, LF or a lone CR outside quotes.
+fn parse_csv(bytes: &[u8]) -> Result<Vec<(i32, i32, String)>> {
+    const BAD: &str = "InvalidCsv";
+    let text = std::str::from_utf8(bytes).map_err(|_| BAD)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let b = text.as_bytes();
+    let mut cells = Vec::new();
+    let (mut i, mut record, mut field) = (0usize, 0usize, 0usize);
+    if b.is_empty() {
+        return Ok(cells);
+    }
+    loop {
+        let value = if b.get(i) == Some(&b'"') {
+            let mut out = String::new();
+            i += 1;
+            loop {
+                let start = i;
+                while i < b.len() && b[i] != b'"' {
+                    i += 1;
+                }
+                if i >= b.len() {
+                    return Err(BAD);
+                }
+                out.push_str(&text[start..i]);
+                if b.get(i + 1) == Some(&b'"') {
+                    out.push('"');
+                    i += 2;
+                } else {
+                    i += 1;
+                    break;
+                }
+            }
+            if !matches!(b.get(i), None | Some(b',' | b'\n' | b'\r')) {
+                return Err(BAD);
+            }
+            out
+        } else {
+            let start = i;
+            while i < b.len() && !matches!(b[i], b',' | b'\n' | b'\r') {
+                if b[i] == b'"' {
+                    return Err(BAD);
+                }
+                i += 1;
+            }
+            text[start..i].to_owned()
+        };
+        if field >= MAX_CSV_FIELDS || record >= MAX_CSV_RECORDS {
+            return Err(BAD);
+        }
+        if value.encode_utf16().count() > MAX_CELL_TEXT {
+            return Err("CellTooLong");
+        }
+        if !value.is_empty() {
+            cells.push((record as i32 + 1, field as i32 + 1, value));
+        }
+        match b.get(i) {
+            None => break,
+            Some(b',') => {
+                i += 1;
+                field += 1;
+            }
+            _ => {
+                i += if b[i] == b'\r' && b.get(i + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+                record += 1;
+                field = 0;
+                if i >= b.len() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(cells)
+}
+
+#[cfg(test)]
+mod csv_tests {
+    use super::parse_csv;
+
+    fn cells(text: &str) -> Vec<(i32, i32, String)> {
+        parse_csv(text.as_bytes()).unwrap()
+    }
+
+    fn cell(row: i32, col: i32, text: &str) -> (i32, i32, String) {
+        (row, col, text.to_owned())
+    }
+
+    #[test]
+    fn record_terminators() {
+        let want = vec![
+            cell(1, 1, "a"),
+            cell(1, 2, "b"),
+            cell(2, 1, "c"),
+            cell(3, 1, "d"),
+        ];
+        assert_eq!(cells("a,b\nc\nd"), want);
+        assert_eq!(cells("a,b\r\nc\r\nd\r\n"), want);
+        assert_eq!(cells("a,b\rc\rd\r"), want);
+        assert_eq!(cells("a,\"b\"\rc\r\nd\n"), want);
+        assert_eq!(cells("a\r\rb"), vec![cell(1, 1, "a"), cell(3, 1, "b")]);
+    }
+
+    #[test]
+    fn quoted_fields_keep_separators_and_quotes() {
+        assert_eq!(
+            cells("\u{feff}\"x,\ry\r\n\"\"z\"\"\",=A1*2\n"),
+            vec![cell(1, 1, "x,\ry\r\n\"z\""), cell(1, 2, "=A1*2")]
+        );
+        assert_eq!(cells(""), vec![]);
+        assert_eq!(cells("\u{feff}"), vec![]);
+        assert_eq!(cells(",,\n,x"), vec![cell(2, 2, "x")]);
+    }
+
+    #[test]
+    fn refusals() {
+        for bad in ["\"open", "a\"b", "\"a\"b", "\"a\" ,b"] {
+            assert_eq!(parse_csv(bad.as_bytes()), Err("InvalidCsv"), "{bad:?}");
+        }
+        assert_eq!(parse_csv(b"\xff"), Err("InvalidCsv"));
+        assert_eq!(parse_csv(",".repeat(16_384).as_bytes()), Err("InvalidCsv"));
+        assert!(parse_csv(",".repeat(16_383).as_bytes()).is_ok());
+        assert_eq!(parse_csv("x".repeat(32_768).as_bytes()), Err("CellTooLong"));
+        assert!(parse_csv("x".repeat(32_767).as_bytes()).is_ok());
     }
 }

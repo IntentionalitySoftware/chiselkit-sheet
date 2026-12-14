@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export M5_SEED="${M5_SEED:-$(python3 -c 'import secrets; print(secrets.randbits(62))')}"
+source scripts/seeds.sh
 echo "==> M5 seed $M5_SEED (deep=${M5_DEEP:-0}, multi-host=${M5_MULTI_HOST:-0})"
 cycles=(python3 -B tests/m5/cycles/run.py)
 wasm=(python3 -B tests/m5/wasm/gate.py --seed "$M5_SEED")

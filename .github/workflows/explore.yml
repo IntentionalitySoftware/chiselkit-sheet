@@ -1,0 +1,127 @@
+name: Seed exploration
+# Non-blocking (docs/ci.md, Noggin 2026-12-14): the blocking gate (verify.yml) runs the committed
+# seed set in scripts/seeds.sh, so a commit always gives the same result. This workflow runs the
+# same randomized gate steps with fresh seeds, printed as "exploration seed NAME=VALUE" for
+# replay. Its findings are triaged under the realism rule (CREW.md); they never block a merge.
+on:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+    inputs:
+      deep_m5:
+        description: Run 50,000 generated refinement cases plus the deep cycle corpus
+        type: boolean
+        default: false
+      deep_m6:
+        description: Exercise additional seeded facade edits
+        type: boolean
+        default: false
+      deep_m9:
+        description: Run the long M9 fuzz campaign (--m9-fuzz)
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  M2_SEED: random
+  M4_SEED: random
+  M5_SEED: random
+  M6_SEED: random
+  M9_SEED: random
+  M9B_SEED: random
+  M10_SEED: random
+  PROPTEST_RNG_SEED: random
+
+jobs:
+  parity:
+    runs-on: &local_runner [self-hosted, linux, ARM64, chiselkit-heavy]
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [debug, release]
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: scripts/verify.sh --through-m3 --profile "${{ matrix.profile }}"
+        env:
+          PROPTEST_CASES: '512'
+  semantic:
+    runs-on: *local_runner
+    timeout-minutes: 40
+    steps:
+      - *checkout
+      - uses: dtolnay/rust-toolchain@stable
+      - run: scripts/verify.sh --m4-only
+        env:
+          M4_DEEP: '1'
+          M4_COVERAGE_CASES: '200000'
+  tiers:
+    runs-on: *local_runner
+    timeout-minutes: 90
+    steps:
+      - *checkout
+      - &rust_wasm
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.0
+          targets: wasm32-unknown-unknown
+      - &node_toolchain
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - &wasm_tools
+        run: scripts/install-m5-wasm-tools.sh "$RUNNER_TEMP/m5-tools" && echo "$RUNNER_TEMP/m5-tools/bin" >> "$GITHUB_PATH"
+      - run: scripts/verify.sh --m5-only
+        env:
+          M5_MULTI_HOST: '1'
+          M5_DEEP: ${{ inputs.deep_m5 && '1' || '0' }}
+  facade:
+    runs-on: *local_runner
+    timeout-minutes: 40
+    steps:
+      - *checkout
+      - *rust_wasm
+      - *node_toolchain
+      - run: scripts/verify.sh --m6-only
+        env:
+          M6_DEEP: ${{ inputs.deep_m6 && '1' || '0' }}
+  hardening:
+    runs-on: *local_runner
+    timeout-minutes: 90
+    steps:
+      - *checkout
+      - *rust_wasm
+      - *node_toolchain
+      - *wasm_tools
+      - run: scripts/verify.sh ${{ inputs.deep_m9 && '--m9-fuzz' || '--m9-only' }}
+  whole-column:
+    runs-on: *local_runner
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *rust_wasm
+      - *node_toolchain
+      - *wasm_tools
+      - run: scripts/verify.sh --m9b-only
+  sessions:
+    runs-on: *local_runner
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *rust_wasm
+      - *node_toolchain
+      - *wasm_tools
+      - run: scripts/verify.sh --m10-only

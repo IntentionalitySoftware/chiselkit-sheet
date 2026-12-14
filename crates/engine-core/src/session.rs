@@ -203,6 +203,69 @@ impl Workbook {
         Ok(book)
     }
 
+    /// A blank workbook (Sheet1, ID 1) whose cells hold `cells` as M2 user
+    /// input, `(row, column, input)`, evaluated as load transaction 0.
+    pub fn from_inputs(
+        cells: Vec<(i32, i32, String)>,
+        clock_ms: i64,
+        seed: u64,
+    ) -> Result<Self, String> {
+        let mut book = Self::new()?;
+        let ops: Vec<Edit> = cells
+            .into_iter()
+            .map(|(row, col, input)| Edit::Set {
+                sheet_id: 1,
+                row,
+                col,
+                input,
+            })
+            .collect();
+        book.validate(&ops, seed)?;
+        {
+            let _host = crate::HostScope::install(clock_ms, seed);
+            for op in &ops {
+                if let Edit::Set {
+                    row, col, input, ..
+                } = op
+                {
+                    book.model.set_user_input(0, *row, *col, input.clone())?;
+                    book.record_input((0, *row, *col), input);
+                }
+            }
+            if crate::M5 {
+                let host = book.host(clock_ms, seed, 0);
+                crate::recalc::recalculate(&mut book.model, &host);
+            } else {
+                book.model.evaluate();
+            }
+        }
+        Ok(book)
+    }
+
+    /// The committed transaction count: 0 after the load.
+    pub fn tx(&self) -> u64 {
+        self.tx_id
+    }
+
+    /// Every authored or nonblank cell, `(sheet_id, row, column)`, sorted.
+    pub fn populated_cells(&self) -> Vec<(u32, i32, i32)> {
+        let catalog = self.sheet_catalog();
+        let mut cells = self.cell_addresses();
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+            .into_iter()
+            .filter(|&(s, r, c)| {
+                let index = catalog.iter().position(|x| x.0 == s).unwrap_or_default() as u32;
+                self.cell_input(s, r, c)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|v| !v.is_empty())
+                    || !matches!(self.cell_value(index, r, c), Ok(crate::CellValue::Blank))
+            })
+            .collect()
+    }
+
     pub fn model(&self) -> &Model<'static> {
         &self.model
     }
