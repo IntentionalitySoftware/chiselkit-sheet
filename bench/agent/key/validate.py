@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Item 7: every session and arm, a correct reference solution must pass the scorer and each deliberately wrong one must fail
-exactly the step it breaks. Drives the real step clock; writes validation.md and validation.json next to the key.
+exactly the step it breaks. Drives the real step clock; writes validation.md and validation.json next to the key (validation-<sessions>.md when sessions are named).
 Run with the bench venv python:  python validate.py [session ...]
 """
 import json
@@ -43,13 +43,14 @@ def main():
     for p in sorted((B.RUNS / "validation").glob("*")):
         shutil.rmtree(dest / p.name, ignore_errors=True)
         shutil.move(str(p), str(dest / p.name))
-    (B.KEY / "validation.json").write_text(json.dumps(rows, indent=2))
+    tag = "" if len(sys.argv) == 1 else "-" + "".join(sys.argv[1:])
+    (B.KEY / ("validation%s.json" % tag)).write_text(json.dumps(rows, indent=2))
     lines = ["| Session | Arm | Solution | Step results (pass = True) | Failed checks | As expected |", "|---|---|---|---|---|---|"]
     for r in rows:
         steps = " ".join("%d:%s" % (k, "pass" if v else "FAIL") for k, v in r["steps"].items())
         lines.append("| %s | %s | %s | %s | %s | %s |" % (r["session"], r["arm"], r["solution"], steps, ", ".join(r["failed_checks"]) or "-",
                                                           "yes" if r["as_expected"] else "NO"))
-    (B.KEY / "validation.md").write_text("\n".join(lines) + "\n")
+    (B.KEY / ("validation%s.md" % tag)).write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     return 0 if ok_all else 1
 

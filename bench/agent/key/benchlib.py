@@ -11,7 +11,7 @@ BENCH = Path(os.environ.get("CHISELKIT_BENCH", Path.home() / "chiselkit-bench"))
 SOFFICE = BENCH / "tools/LibreOffice.app/Contents/MacOS/soffice"
 VENV_PY = BENCH / "venv/bin/python"
 KIT = BENCH / "kit"
-KEY = BENCH / "key"
+KEY = Path(__file__).resolve().parent
 RUNS = BENCH / "runs"
 
 ERRORS = {"#REF!", "#VALUE!", "#DIV/0!", "#NAME?", "#N/A", "#NUM!", "#NULL!", "#SPILL!", "#CALC!", "#CIRC!", "#ERROR!"}
