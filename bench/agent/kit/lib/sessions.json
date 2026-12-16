@@ -1,0 +1,43 @@
+{
+  "A": {
+    "title": "DCF, mid-size",
+    "inputs": {
+      "dcf-a.xlsx": "model.xlsx"
+    },
+    "steps": [
+      "The workbook {WS}/model.xlsx is a discounted-cash-flow model for Halden Industrial Components. Amounts are in $ thousands. Do not modify model.xlsx.\n\nQuestion: What drives the 2028 gross-margin decline? Identify the root cause and cite the source cells (as Sheet!Cell, for example Assumptions!C5).\n\nWrite your answer to {WS}/answers/step1.md. The last line of that file must be exactly this form, with percentages as percent numbers (36.4 means 36.4%):\nRESULT: root_cause_cells=<comma-separated Sheet!Cell list>; gm_2027=<number>; gm_2028=<number>",
+      "Raise the 2028 raw-material cost by 8% and leave 2029 and later years unchanged (their raw-material costs must stay exactly as in the original model). Report the valuation impact.\n\nSave the changed workbook to {WS}/out/step2.xlsx. Formulas must stay formulas: change only the inputs, or formulas, that you need to change. Do not modify model.xlsx.\n\nWrite your answer to {WS}/answers/step2.md. The last line of that file must be exactly this form, with all three numbers in $ thousands (enterprise_value and equity_value are the new values; ev_change is the new enterprise value minus the original one):\nRESULT: enterprise_value=<number>; equity_value=<number>; ev_change=<number>",
+      "Make it 5% instead of 8%: the 2028 raw-material cost is 5% above the original model, and 2029 and later years stay unchanged. What changed versus the 8% case?\n\nSave the changed workbook to {WS}/out/step3.xlsx (formulas must stay formulas) and write your answer to {WS}/answers/step3.md. The last line of that file must be exactly this form (enterprise_value is the new enterprise value in $ thousands; ev_change_vs_8pct is the 5% case enterprise value minus the 8% case enterprise value, in $ thousands; gm_2028 is the 2028 gross margin of the 5% case as a percent number):\nRESULT: enterprise_value=<number>; ev_change_vs_8pct=<number>; gm_2028=<number>"
+    ]
+  },
+  "D": {
+    "title": "DCF at scale",
+    "inputs": {
+      "dcf-d.xlsx": "model.xlsx"
+    },
+    "steps": [
+      "The workbook {WS}/model.xlsx is a discounted-cash-flow model for Halden Industrial Components. Amounts are in $ thousands. Do not modify model.xlsx.\n\nQuestion: What drives the 2028 gross-margin decline? Identify the root cause and cite the source cells (as Sheet!Cell, for example Assumptions!C5).\n\nWrite your answer to {WS}/answers/step1.md. The last line of that file must be exactly this form, with percentages as percent numbers (36.4 means 36.4%):\nRESULT: root_cause_cells=<comma-separated Sheet!Cell list>; gm_2027=<number>; gm_2028=<number>",
+      "Raise the 2028 raw-material cost by 8% and leave 2029 and later years unchanged (their raw-material costs must stay exactly as in the original model). Report the valuation impact.\n\nSave the changed workbook to {WS}/out/step2.xlsx. Formulas must stay formulas: change only the inputs, or formulas, that you need to change. Do not modify model.xlsx.\n\nWrite your answer to {WS}/answers/step2.md. The last line of that file must be exactly this form, with all three numbers in $ thousands (enterprise_value and equity_value are the new values; ev_change is the new enterprise value minus the original one):\nRESULT: enterprise_value=<number>; equity_value=<number>; ev_change=<number>",
+      "Make it 5% instead of 8%: the 2028 raw-material cost is 5% above the original model, and 2029 and later years stay unchanged. What changed versus the 8% case?\n\nSave the changed workbook to {WS}/out/step3.xlsx (formulas must stay formulas) and write your answer to {WS}/answers/step3.md. The last line of that file must be exactly this form (enterprise_value is the new enterprise value in $ thousands; ev_change_vs_8pct is the 5% case enterprise value minus the 8% case enterprise value, in $ thousands; gm_2028 is the 2028 gross margin of the 5% case as a percent number):\nRESULT: enterprise_value=<number>; ev_change_vs_8pct=<number>; gm_2028=<number>"
+    ]
+  },
+  "B": {
+    "title": "Repair",
+    "inputs": {
+      "budget.xlsx": "budget.xlsx"
+    },
+    "steps": [
+      "The workbook {WS}/budget.xlsx is the FY2027 budget for Northwind Regional Distribution. Its Summary tab shows #REF! errors. Find the root cause (the cell whose formula is actually broken), repair it so the model is correct again, and confirm that no error cells remain anywhere in the workbook. Do not change any other cell. Do not modify budget.xlsx itself.\n\nSave the repaired workbook to {WS}/out/step1.xlsx and write your answer to {WS}/answers/step1.md. The last line of that file must be exactly this form:\nRESULT: root_cell=<Sheet!Cell>; errors_remaining=<count>"
+    ]
+  },
+  "C": {
+    "title": "Bulk one-shot",
+    "inputs": {
+      "transactions.csv": "transactions.csv",
+      "summary-template.xlsx": "summary-template.xlsx"
+    },
+    "steps": [
+      "{WS}/transactions.csv holds 5,000 expense transactions (one header row; columns txn_id, date, month, account, category, vendor, amount, memo; month is text like 2025-01). {WS}/summary-template.xlsx has an empty Transactions tab and a Summary tab with categories down column A, months across row 3 (text, same form as the month column), and totals already in column N and row 16.\n\nLoad the CSV into the Transactions tab, header in A1 and data from row 2 down, keeping the column order. Then fill Summary!B4:M15 with live formulas that give the total amount for each category and month from the Transactions data, so that the existing totals and the check in Summary!B18 work (B18 must evaluate to 0). Do not change any other cell and do not modify the input files.\n\nSave the workbook to {WS}/out/step1.xlsx and write your answer to {WS}/answers/step1.md. The last line of that file must be exactly this form (grand_total is the value of Summary!N16):\nRESULT: rows_loaded=<count>; grand_total=<number>"
+    ]
+  }
+}
