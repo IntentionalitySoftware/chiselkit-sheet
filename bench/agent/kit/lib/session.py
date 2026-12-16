@@ -49,11 +49,26 @@ def save(run, state):
     tmp.replace(Path(run) / "run.json")
 
 
+def sessions_all():
+    """Sessions A-D (plain json) and the later ones, kept in one packed file so a step's text is not casually readable ahead of time."""
+    import base64
+    import zlib
+    out = json.loads((KIT / "lib/sessions.json").read_text())
+    packed = KIT / "lib/sessions2.dat"
+    if packed.exists():
+        out.update(json.loads(zlib.decompress(base64.b64decode(packed.read_text()))))
+    return out
+
+
+def step_item(spec, n):
+    item = spec["steps"][n - 1]
+    return item if isinstance(item, dict) else {"text": item}
+
+
 def step_text(state, n):
-    sessions = json.loads((KIT / "lib/sessions.json").read_text())
-    spec = sessions[state["session"]]
+    spec = sessions_all()[state["session"]]
     total = len(spec["steps"])
-    body = spec["steps"][n - 1].replace("{WS}", state["workspace"])
+    body = step_item(spec, n)["text"].replace("{WS}", state["workspace"])
     last = n == total
     tail = ("When your files are saved, run this to submit the step and see the next one:\n    %s/session next" % state["run"]
             if not last else
@@ -78,10 +93,10 @@ def tools_block(state):
 
 
 def cmd_start(args):
-    sessions = json.loads((KIT / "lib/sessions.json").read_text())
+    sessions = sessions_all()
     if args.session not in sessions:
         sys.exit("unknown session %r (use one of %s)" % (args.session, "/".join(sessions)))
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S") + "-%d" % os.getpid()
     name = args.label or "%s-%s-%s" % (args.session, args.arm, stamp)
     run = RUNS / name
     if run.exists():
@@ -118,7 +133,7 @@ def snapshot(state, n):
     dest.mkdir(parents=True, exist_ok=True)
     got = {}
     ans = ws / "answers" / ("step%d.md" % n)
-    out = ws / "out" / ("step%d.xlsx" % n)
+    out = ws / "out" / step_item(sessions_all()[state["session"]], n).get("out", "step%d.xlsx" % n)
     for label, p in (("answer", ans), ("workbook", out)):
         if p.exists():
             shutil.copy(p, dest / p.name)
@@ -141,7 +156,7 @@ def cmd_next(args):
     rec["submitted"] = t
     rec["wall_s"] = round(t["epoch"] - rec["revealed"]["epoch"], 3)
     rec["files"] = snapshot(state, n)
-    total = len(json.loads((KIT / "lib/sessions.json").read_text())[state["session"]]["steps"])
+    total = len(sessions_all()[state["session"]]["steps"])
     msgs = []
     if rec["files"]["answer"] is None:
         msgs.append("note: no answer file found at %s/answers/step%d.md" % (state["workspace"], n))

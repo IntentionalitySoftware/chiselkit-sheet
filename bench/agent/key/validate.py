@@ -23,22 +23,26 @@ def main():
         plan += [(name, variants, True) for name, variants in refs.ALTERNATIVES.get(session, [])]
         for step, names in refs.VARIANTS[session].items():
             plan += [(v, {step: v}, False) for v in names]
+        knock = refs.KNOCK_ON
         for arm in ("file", "sheet"):
             for name, variants, passing in plan:
                 label = "validation/%s-%s-%s" % (session, arm, name)
                 shutil.rmtree(B.RUNS / label, ignore_errors=True)
                 t0 = time.time()
                 run = refs.run_session(session, arm, label, variants)
+                run_s = time.time() - t0
                 res = scorer.score_run(run)
                 broken = set(variants)
+                for st, v in variants.items():
+                    broken |= knock.get((session, st, v), set())
                 results = {r["step"]: r["pass"] for r in res["steps"]}
                 expected = {s: (passing or s not in broken) for s in range(1, refs.STEPS[session] + 1)}
                 good = results == expected
                 ok_all &= good
                 failing = [k for r in res["steps"] if not r["pass"] for k, v in r["checks"].items() if not v["pass"]]
                 rows.append({"session": session, "arm": arm, "solution": name, "steps": results, "expected": expected, "as_expected": good,
-                             "failed_checks": sorted(set(failing)), "seconds": round(time.time() - t0, 1)})
-                print("%s %-5s %-12s steps=%s %s %s" % (session, arm, name, results, "OK" if good else "UNEXPECTED", sorted(set(failing))), flush=True)
+                             "failed_checks": sorted(set(failing)), "seconds": round(time.time() - t0, 1), "run_seconds": round(run_s, 1)})
+                print("%s %-5s %-12s run %.0fs steps=%s %s %s" % (session, arm, name, run_s, results, "OK" if good else "UNEXPECTED", sorted(set(failing))), flush=True)
     dest = B.KEY / "validation-runs"
     dest.mkdir(exist_ok=True)
     for p in sorted((B.RUNS / "validation").glob("*")):

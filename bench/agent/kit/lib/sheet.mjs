@@ -17,22 +17,27 @@ const HELP = `sheet: drive the ChiselKit Sheet engine from the shell. The workbo
   sheet import FILE.xlsx            load a workbook (replaces any loaded one); also FILE.csv as a one-sheet book
   sheet info                        tabs, defined names, cell and formula counts, current tx
   sheet describe [BUDGET]           compact catalogue of the model (tabs, names, labelled inputs/outputs, tables, formula templates); BUDGET is a byte limit, default 4000
-  sheet read REF [--formulas] [--display] [--json]
-                                    values of a range, e.g. "Model!B2:H20" or a defined name; --formulas adds the formula text
+  sheet read REF [--formulas] [--display] [--at TX] [--json]
+                                    values of a range, e.g. "Model!B2:H20" or a defined name; --formulas adds the formula text;
+                                    --at TX reads the workbook as it was after transaction TX (0 = as imported)
   sheet apply REF=INPUT ... [--diff N] [--json]
                                     one atomic transaction of edits; INPUT is a number, text, or a formula starting with =
                                     e.g.  sheet apply 'Assumptions!H5=112.5' 'Model!C9==B9*2'
   sheet apply --file edits.json     edits as JSON [{"ref":"A1","input":"5"}, ...] (also structural entries, see sheet raw)
   sheet trace REF [--max N|--all]   what a single cell depends on, transitively (nearest first; default first 120 cells), with values and formulas
-  sheet changes TX                  everything that changed after transaction TX, up to now
-  sheet last-edited REF             which transaction last set each cell in a range
+  sheet changes TX [--inputs] [--all]
+                                    everything that changed after transaction TX, up to now, one block per transaction;
+                                    --inputs lists only typed-in cells (no formulas), --all removes the 40-cells-per-transaction cap
+  sheet last-edited REF [--since TX]
+                                    which transaction last set each cell in a range; --since TX lists only cells set after TX (0 = after import)
   sheet verify                      integrity flags (possible hardcoded overrides, orphans, cycles)
   sheet import-csv FILE.csv REF     write a CSV into the loaded book with its top-left cell at REF, e.g. Transactions!A1
   sheet revert TX                   restore the workbook as it was at transaction TX (history kept)
-  sheet export OUT.xlsx             write the current workbook as .xlsx (formulas and calculated values)
+  sheet export OUT.xlsx [--at TX]   write the current workbook (or its state after transaction TX) as .xlsx, formulas and calculated values
   sheet raw METHOD '{json}'         call any engine method with a JSON input (see the contract in kit/engine/contract.json)
   sheet stop                        stop the background engine (the loaded workbook is kept on disk)
 
+Limits of the engine: 100,000 populated cells, 25,000 formula cells and 50 tabs per workbook; 500 edits per apply; 10,000 cells per read.
 Refs are A1 style with an optional tab prefix (Sheet!A1, 'My Tab'!B2:C9) or a defined name. Row and column numbers are 1-based.
 Add --json to any command for the engine's raw answer. Numbers are printed at full precision.
 `;
@@ -186,12 +191,13 @@ async function main() {
       const formulas = flag("--formulas"), display = flag("--display");
       const input = { ref }; if (formulas) input.formulas = true; if (display) input.display = true;
       const lim = option("--limit"); if (lim) input.limit = Number(lim);
+      const at = option("--at"); if (at !== undefined) input.at = String(at);
       const o = await rpc("read", input);
       const v = o.value;
       if (asJson) { out(JSON.stringify(v)); return; }
       const res = await rpc("resolve", { ref });
       const r = res.value;
-      out(r.canonical + "  (tx " + v.tx + ")");
+      out(r.canonical + "  (tx " + v.tx + (input.at !== undefined ? "; values as they were after tx " + input.at : "") + ")");
       const header = ["", ...Array.from({ length: v.cols }, (_, j) => colName(r.left + j))];
       const rows = [header.join("\t")];
       for (let i = 0; i < v.rows; i++) {
@@ -258,21 +264,33 @@ async function main() {
       return;
     }
     case "changes": {
-      const tx = argv.shift(); if (!tx) die("usage: sheet changes TX");
+      const inputsOnly = flag("--inputs"), uncapped = flag("--all");
+      const tx = argv.shift(); if (!tx) die("usage: sheet changes TX [--inputs] [--all]");
       const o = await rpc("changesSince", { tx: String(tx) });
       if (asJson) { out(JSON.stringify(o.value)); return; }
       out("now at tx " + o.value.tx + "; " + o.value.changes.length + " transaction(s) since tx " + tx);
       for (const c of o.value.changes) {
-        out("tx " + c.tx + (c.cells === null ? " (too many cells to list)" : ": " + c.cells.length + " cell(s)") + (c.truncated ? " [truncated]" : ""));
-        for (const s of (c.cells ?? []).slice(0, 40)) out("  " + (await addr(s.sheet_id, s.row, s.col)) + " = " + cellText(s.value) + (s.formula ? "  [" + (s.formula.startsWith("=") ? s.formula : "=" + s.formula) + "]" : ""));
-        if ((c.cells ?? []).length > 40) out("  ... " + (c.cells.length - 40) + " more (use --json)");
+        const cells = c.cells === null ? null : inputsOnly ? c.cells.filter((x) => !x.formula) : c.cells;
+        out("tx " + c.tx + (cells === null ? " (too many cells to list)" : ": " + cells.length + (inputsOnly ? " typed-in" : "") + " cell(s)") + (c.truncated ? " [truncated]" : ""));
+        const cap = uncapped ? Infinity : 40;
+        for (const s of (cells ?? []).slice(0, cap)) out("  " + (await addr(s.sheet_id, s.row, s.col)) + " = " + cellText(s.value) + (s.formula ? "  [" + (s.formula.startsWith("=") ? s.formula : "=" + s.formula) + "]" : ""));
+        if ((cells ?? []).length > cap) out("  ... " + (cells.length - cap) + " more (use --all, or --json)");
       }
       return;
     }
     case "last-edited": {
-      const ref = argv.shift(); if (!ref) die("usage: sheet last-edited REF");
+      const since = option("--since");
+      const ref = argv.shift(); if (!ref) die("usage: sheet last-edited REF [--since TX]");
       const o = await rpc("lastEdited", { ref });
-      out(JSON.stringify(o.value));
+      if (asJson || since === undefined) { out(JSON.stringify(o.value)); return; }
+      const res = await rpc("resolve", { ref });
+      const r = res.value;
+      const nm = await names();
+      const sheet = quoteSheet(nm.get(r.sheet_id));
+      const hits = [];
+      o.value.cells.forEach((row, i) => row.forEach((p, j) => { if (p && BigInt(p.tx) > BigInt(since)) hits.push(sheet + "!" + colName(r.left + j) + (r.top + i) + ": tx " + p.tx); }));
+      out(hits.length + " cell(s) set after tx " + since + " in " + r.canonical);
+      for (const h of hits) out(h);
       return;
     }
     case "verify": { const o = await rpc("verifyIntegrity", {}); out(JSON.stringify(o.value)); return; }
@@ -290,8 +308,9 @@ async function main() {
       return;
     }
     case "export": {
-      const file = argv.shift(); if (!file) die("usage: sheet export OUT.xlsx");
-      const o = await rpc("export", {});
+      const at = option("--at");
+      const file = argv.shift(); if (!file) die("usage: sheet export OUT.xlsx [--at TX]");
+      const o = await rpc("export", at !== undefined ? { at: String(at) } : {});
       mkdirSync(dirname(resolve(file)), { recursive: true });
       writeFileSync(file, Buffer.from(o.value.bytes.$bytes, "base64"));
       out("exported tx " + o.value.tx + " to " + file); return;

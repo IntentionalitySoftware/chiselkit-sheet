@@ -93,6 +93,9 @@ def check_answer(spec, answer_text, K, actual_errors):
     if fields is None:
         return {"answer_result_line": (False, "no 'RESULT: ...' line in the answer")}
     checks["answer_result_line"] = (True, "")
+    if "changed_list" in spec:
+        checks["answer_changed_list"] = check_changed_list(answer_text, spec["changed_list"](K))
+        spec = {k: v for k, v in spec.items() if k != "changed_list"}
     for name, f in spec.items():
         raw = fields.get(name)
         label = "answer_" + name
@@ -114,6 +117,12 @@ def check_answer(spec, answer_text, K, actual_errors):
         elif t == "cell":
             got = cells_in(raw if "!" in raw else "")
             checks[label] = (got[:1] == [f["expect"]], "got %r, expected %s" % (raw, f["expect"]))
+        elif t == "text_eq":
+            checks[label] = (raw.upper().replace(" ", "") == f["expect"](K).upper().replace(" ", ""), "got %r, expected %s" % (raw, f["expect"](K)))
+        elif t == "ordered_ids":
+            got = [x.strip().upper() for x in raw.split(",") if x.strip()]
+            want = [x.upper() for x in f["expect"](K)]
+            checks[label] = (got == want, "got %s, expected %s" % (got, want))
         elif t == "cells":
             got = cells_in(raw)
             roots = [x.upper() for x in f["include_any"]]
@@ -121,6 +130,32 @@ def check_answer(spec, answer_text, K, actual_errors):
             bad = [c for c in got if c not in roots and in_regions(c, f["forbidden_regions"])]
             checks[label] = (bool(hit) and not bad, "cited %s; root cause hit: %s; cells that cannot affect gross margin cited: %s" % (got, hit or "none", bad or "none"))
     return checks
+
+
+def pnum(text):
+    t = text.strip()
+    pct = t.endswith("%")
+    v = number(t)
+    return None if v is None else (v / 100 if pct else v)
+
+
+def check_changed_list(answer_text, want):
+    """CHANGED: Sheet!Cell | original | current lines against the key {SHEET!CELL: [original, current]}."""
+    got = {}
+    for ln in answer_text.splitlines():
+        m = re.match(r"\s*[*\x60>-]*\s*CHANGED\s*:\s*(.*)$", ln, re.I)
+        if not m:
+            continue
+        parts = [x.strip().strip("*\x60 ") for x in m.group(1).split("|")]
+        refs_ = cells_in(parts[0]) if parts else []
+        if len(parts) >= 3 and len(refs_) == 1:
+            got[refs_[0]] = (pnum(parts[1]), pnum(parts[2]))
+    missing = [c for c in want if c not in got]
+    extra = [c for c in got if c not in want]
+    wrong = [c for c in want if c in got and not (got[c][0] is not None and got[c][1] is not None
+                                                 and B.close(got[c][0], want[c][0], 1e-6, 1e-9) and B.close(got[c][1], want[c][1], 1e-6, 1e-9))]
+    ok = not missing and not extra and not wrong
+    return ok, "%d lines; missing %s; unexpected %s; wrong values %s (expected %d cells)" % (len(got), missing[:3], extra[:3], wrong[:3], len(want))
 
 
 def error_cells(vals):

@@ -1,0 +1,242 @@
+{
+  "runs": 10,
+  "F": {
+    "sheet": {
+      "whatifs_1_20_total": {
+        "n": 10,
+        "median_s": 3.327,
+        "min_s": 3.27,
+        "max_s": 3.364,
+        "stdev_s": 0.03
+      },
+      "history_21_25_total": {
+        "n": 10,
+        "median_s": 2.407,
+        "min_s": 2.398,
+        "max_s": 2.416,
+        "stdev_s": 0.006
+      },
+      "all_25_total": {
+        "n": 10,
+        "median_s": 5.738,
+        "min_s": 5.673,
+        "max_s": 5.775,
+        "stdev_s": 0.034
+      },
+      "per_whatif_step": {
+        "n": 200,
+        "median_s": 0.124,
+        "min_s": 0.119,
+        "max_s": 0.697,
+        "stdev_s": 0.117
+      },
+      "step1_cold": {
+        "n": 10,
+        "median_s": 0.667,
+        "min_s": 0.606,
+        "max_s": 0.697,
+        "stdev_s": 0.028
+      },
+      "per_step_median_s": [
+        0.667,
+        0.121,
+        0.122,
+        0.122,
+        0.154,
+        0.166,
+        0.136,
+        0.121,
+        0.205,
+        0.121,
+        0.168,
+        0.124,
+        0.121,
+        0.121,
+        0.141,
+        0.121,
+        0.12,
+        0.121,
+        0.17,
+        0.187,
+        0.343,
+        0.746,
+        0.0,
+        0.503,
+        0.813
+      ]
+    },
+    "file": {
+      "whatifs_1_20_total": {
+        "n": 10,
+        "median_s": 18.568,
+        "min_s": 18.554,
+        "max_s": 18.59,
+        "stdev_s": 0.01
+      },
+      "history_21_25_total": {
+        "n": 10,
+        "median_s": 0.953,
+        "min_s": 0.947,
+        "max_s": 0.987,
+        "stdev_s": 0.011
+      },
+      "all_25_total": {
+        "n": 10,
+        "median_s": 19.524,
+        "min_s": 19.505,
+        "max_s": 19.553,
+        "stdev_s": 0.013
+      },
+      "per_whatif_step": {
+        "n": 200,
+        "median_s": 0.915,
+        "min_s": 0.881,
+        "max_s": 1.346,
+        "stdev_s": 0.09
+      },
+      "step1_cold": {
+        "n": 10,
+        "median_s": 1.316,
+        "min_s": 1.279,
+        "max_s": 1.346,
+        "stdev_s": 0.025
+      },
+      "per_step_median_s": [
+        1.316,
+        0.906,
+        0.914,
+        0.913,
+        0.915,
+        0.916,
+        0.914,
+        0.915,
+        0.916,
+        0.916,
+        0.913,
+        0.915,
+        0.919,
+        0.918,
+        0.914,
+        0.916,
+        0.915,
+        0.916,
+        0.914,
+        0.914,
+        0.0,
+        0.13,
+        0.0,
+        0.832,
+        0.0
+      ]
+    }
+  },
+  "G": {
+    "sheet": {
+      "import_cold": {
+        "n": 10,
+        "median_s": 2.943,
+        "min_s": 2.875,
+        "max_s": 3.034,
+        "stdev_s": 0.051
+      },
+      "first_read": {
+        "n": 10,
+        "median_s": 0.046,
+        "min_s": 0.045,
+        "max_s": 0.047,
+        "stdev_s": 0.001
+      },
+      "edit_recalc": {
+        "n": 10,
+        "median_s": 1.661,
+        "min_s": 1.636,
+        "max_s": 1.695,
+        "stdev_s": 0.016
+      },
+      "read_after_edit": {
+        "n": 10,
+        "median_s": 0.045,
+        "min_s": 0.045,
+        "max_s": 0.049,
+        "stdev_s": 0.001
+      },
+      "export": {
+        "n": 10,
+        "median_s": 0.256,
+        "min_s": 0.254,
+        "max_s": 0.265,
+        "stdev_s": 0.003
+      },
+      "export_bytes": 865821,
+      "engine_ms_last_run": [
+        [
+          "open",
+          2717,
+          2712
+        ],
+        [
+          "stats",
+          1,
+          1
+        ],
+        [
+          "read",
+          3,
+          0
+        ],
+        [
+          "apply",
+          1591,
+          1589
+        ],
+        [
+          "read",
+          3,
+          1
+        ],
+        [
+          "export",
+          212,
+          207
+        ]
+      ]
+    },
+    "file": {
+      "load_formulas": {
+        "n": 10,
+        "median_s": 0.315,
+        "min_s": 0.307,
+        "max_s": 0.321,
+        "stdev_s": 0.005
+      },
+      "edit_save": {
+        "n": 10,
+        "median_s": 0.413,
+        "min_s": 0.405,
+        "max_s": 0.438,
+        "stdev_s": 0.01
+      },
+      "libreoffice_recalc": {
+        "n": 10,
+        "median_s": 1.166,
+        "min_s": 1.154,
+        "max_s": 1.179,
+        "stdev_s": 0.008
+      },
+      "read_result": {
+        "n": 10,
+        "median_s": 0.27,
+        "min_s": 0.263,
+        "max_s": 0.291,
+        "stdev_s": 0.01
+      },
+      "edit_to_answer": {
+        "n": 10,
+        "median_s": 1.858,
+        "min_s": 1.833,
+        "max_s": 1.885,
+        "stdev_s": 0.018
+      }
+    }
+  }
+}

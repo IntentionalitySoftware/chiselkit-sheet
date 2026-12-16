@@ -40,5 +40,28 @@
     "sheet_cached_worst_rel": 4.431991281862222e-16,
     "libreoffice_recalc_of_sheet_export_vs_key_bad": 0,
     "libreoffice_worst_rel": 0.0
+  },
+  "G step 2": {
+    "key_cells": 94360,
+    "sheet_cached_vs_key_bad": 0,
+    "sheet_cached_worst_rel": 3.9902022343346026e-15,
+    "libreoffice_recalc_of_sheet_export_vs_key_bad": 0,
+    "libreoffice_worst_rel": 0.0
+  },
+  "G step 3": {
+    "key_cells": 94360,
+    "sheet_cached_vs_key_bad": 0,
+    "sheet_cached_worst_rel": 3.9902022343346026e-15,
+    "libreoffice_recalc_of_sheet_export_vs_key_bad": 0,
+    "libreoffice_worst_rel": 0.0
+  },
+  "F": {
+    "valuation_numbers_over_25_steps_bad": 0,
+    "valuation_worst_rel": 9.324318240627828e-15,
+    "restored_key_cells": 17774,
+    "sheet_cached_vs_key_bad": 0,
+    "sheet_cached_worst_rel": 9.606336910755561e-15,
+    "libreoffice_recalc_of_sheet_export_vs_key_bad": 0,
+    "libreoffice_worst_rel": 0.0
   }
 }
