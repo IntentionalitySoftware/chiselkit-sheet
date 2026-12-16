@@ -1,27 +1,27 @@
 {
   "A step 2": {
-    "key_cells": 2092,
+    "key_cells": 2082,
     "sheet_cached_vs_key_bad": 0,
     "sheet_cached_worst_rel": 1.0193061966448453e-14,
     "libreoffice_recalc_of_sheet_export_vs_key_bad": 0,
     "libreoffice_worst_rel": 5.3382260459543875e-15
   },
   "A step 3": {
-    "key_cells": 2092,
+    "key_cells": 2082,
     "sheet_cached_vs_key_bad": 0,
     "sheet_cached_worst_rel": 7.201618306715187e-15,
     "libreoffice_recalc_of_sheet_export_vs_key_bad": 0,
     "libreoffice_worst_rel": 0.0
   },
   "D step 2": {
-    "key_cells": 17772,
+    "key_cells": 17762,
     "sheet_cached_vs_key_bad": 0,
     "sheet_cached_worst_rel": 2.3165065213091865e-14,
     "libreoffice_recalc_of_sheet_export_vs_key_bad": 0,
     "libreoffice_worst_rel": 9.677143540019549e-15
   },
   "D step 3": {
-    "key_cells": 17772,
+    "key_cells": 17762,
     "sheet_cached_vs_key_bad": 0,
     "sheet_cached_worst_rel": 2.3165065213091865e-14,
     "libreoffice_recalc_of_sheet_export_vs_key_bad": 0,

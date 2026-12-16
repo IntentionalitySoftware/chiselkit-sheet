@@ -5,8 +5,10 @@
   scorer.py --run ~/chiselkit-bench/runs/<label>          # every submitted step of a run, with the clock's wall times
 
 A step passes when every check passes:
-  workbook   recalculated values match the key (relative 1e-6, absolute 1e-9); formulas are still formulas; every cell the step
-             does not allow to change is unchanged; no error cells; steps that load data also match the source file
+  workbook   recalculated values match the key (relative 1e-6, absolute 1e-9); formulas are still formulas; no error cells.
+             Strict steps (B, C: "do not change any other cell") also require every other cell unchanged; outcome steps (A and D,
+             steps 2 and 3) accept any route to the stated result, comparing every value except the route-dependent mechanism cells
+             and checking that no original formula was replaced by a typed-in number; steps that load data also match the source file
   answer     the final RESULT: line holds the right numbers and cells
 The workbook is recalculated here, independently of the arm: cached values are dropped and LibreOffice calculates them.
 """
@@ -116,13 +118,33 @@ def check_answer(spec, answer_text, K, actual_errors):
             got = cells_in(raw)
             roots = [x.upper() for x in f["include_any"]]
             hit = [c for c in got if c in roots]
-            bad = [c for c in got if c not in roots and not in_regions(c, f["allowed_regions"])]
-            checks[label] = (bool(hit) and not bad, "cited %s; root cause hit: %s; unrelated cells cited: %s" % (got, hit or "none", bad or "none"))
+            bad = [c for c in got if c not in roots and in_regions(c, f["forbidden_regions"])]
+            checks[label] = (bool(hit) and not bad, "cited %s; root cause hit: %s; cells that cannot affect gross margin cited: %s" % (got, hit or "none", bad or "none"))
     return checks
 
 
 def error_cells(vals):
     return [(s, c) for s, cells in vals.items() for c, v in cells.items() if B.is_error(v)]
+
+
+REF_TOKEN = re.compile(r"(\$?[A-Z]{1,3}\$?\d+)|(?<![A-Z0-9_.])[A-Z_][A-Z0-9_.]*(?![A-Z0-9_.(])")
+
+
+def refers_to_something(f):
+    """True when a formula points at a cell, range or defined name, i.e. is not just a typed-in number or text."""
+    body = re.sub(r'"[^"]*"', "", B.norm_formula(f))
+    return any(m.group(0) not in ("TRUE", "FALSE") for m in REF_TOKEN.finditer(body))
+
+
+def exempt_cells(specs):
+    out = set()
+    for r in specs:
+        s, rng = r.split("!")
+        a, b = rng.split(":")
+        r1, c1 = B.split_coord(a)
+        r2, c2 = B.split_coord(b)
+        out |= {(s, B.coord(r, c)) for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)}
+    return out
 
 
 def check_workbook(session, wspec, xlsx, K):
@@ -133,6 +155,8 @@ def check_workbook(session, wspec, xlsx, K):
     miss = [s for s in orig if s not in out]
     checks["sheets_present"] = (not miss, "missing tabs: %s" % miss if miss else "")
 
+    outcome = wspec.get("mode") == "outcome"
+    exempt = exempt_cells(wspec.get("exempt", []))
     allowed, regions = {}, []
     for e in wspec.get("edits", []):
         s, c = e["cell"].split("!")
@@ -153,7 +177,7 @@ def check_workbook(session, wspec, xlsx, K):
 
     bad, extra = [], []
     for s, cells in orig.items():
-        if s not in out:
+        if s not in out or outcome:
             continue
         for c, v in cells.items():
             if (s, c) in allowed or region_of(s, c):
@@ -170,9 +194,19 @@ def check_workbook(session, wspec, xlsx, K):
         for c in out[s]:
             if c not in cells and (s, c) not in allowed and not region_of(s, c):
                 extra.append("%s!%s" % (s, c))
-    checks["untouched_cells"] = (not bad and not extra,
-                                 "%d changed (e.g. %s); %d new cells outside the allowed ones (e.g. %s)" % (len(bad), bad[:3], len(extra), extra[:3])
-                                 if bad or extra else "")
+    if outcome:
+        lost = []
+        for s, cells in orig.items():
+            for c, v in cells.items():
+                if B.is_formula(v):
+                    w = out.get(s, {}).get(c)
+                    if not (B.is_formula(w) and refers_to_something(w)):
+                        lost.append("%s!%s: was %s, now %r" % (s, c, v, w))
+        checks["formulas_preserved"] = (not lost, "%d original formulas replaced by a constant or a typed-in number, e.g. %s" % (len(lost), lost[:3]) if lost else "")
+    else:
+        checks["untouched_cells"] = (not bad and not extra,
+                                     "%d changed (e.g. %s); %d new cells outside the allowed ones (e.g. %s)" % (len(bad), bad[:3], len(extra), extra[:3])
+                                     if bad or extra else "")
 
     problems = []
 
@@ -193,7 +227,8 @@ def check_workbook(session, wspec, xlsx, K):
         for r in range(r1, r2 + 1):
             for c in range(c1, c2 + 1):
                 typecheck("%s!%s" % (rs, B.coord(r, c)), out.get(rs, {}).get(B.coord(r, c)), kind, must)
-    checks["edits_valid"] = (not problems, "; ".join(problems[:4]) + (" (+%d more)" % (len(problems) - 4) if len(problems) > 4 else ""))
+    if not outcome:
+        checks["edits_valid"] = (not problems, "; ".join(problems[:4]) + (" (+%d more)" % (len(problems) - 4) if len(problems) > 4 else ""))
 
     with tempfile.TemporaryDirectory(prefix="score-") as tmp:
         vals = B.load_values(B.recalc(xlsx, tmp))
@@ -202,6 +237,8 @@ def check_workbook(session, wspec, xlsx, K):
     mism, n = [], 0
     for s, cells in K[wspec["key"]].items():
         for c, v in cells.items():
+            if (s, c) in exempt:
+                continue
             n += 1
             got = B.canon_value(vals.get(s, {}).get(c))
             if not B.close(got, v, REL, ABS):

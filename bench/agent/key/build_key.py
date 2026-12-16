@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path[:0] = [str(Path(__file__).resolve().parent)]
 import benchlib as B  # noqa: E402
 import refs  # noqa: E402
+import scorer  # noqa: E402
 from specs import SPECS  # noqa: E402
 
 TOL = 1e-9
@@ -88,10 +89,12 @@ def main():
         for step_no, step_spec in spec["steps"].items():
             w = step_spec.get("workbook")
             if w:
-                for e in w["edits"]:
+                for e in w.get("edits", []):
                     if e["type"] == "any":
                         sh, c = e["cell"].split("!")
                         keys[w["key"]].get(sh, {}).pop(c, None)
+                for sh, c in scorer.exempt_cells(w.get("exempt", [])):
+                    keys[w["key"]].get(sh, {}).pop(c, None)
         for name, grid in keys.items():
             (B.KEY / "keys" / ("%s-%s.json" % (session, name))).write_text(json.dumps(grid))
 

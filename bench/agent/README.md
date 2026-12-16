@@ -77,7 +77,7 @@ your workspace and the tools the output names.
 | D | `dcf-d.xlsx` (270 products) | 13,182 | same three steps as A |
 | E | A and D, no agent | | `replay/replay.py` |
 
-Sheet and LibreOffice agree to 1e-14 relative on every key cell; the scorer's tolerance is 1e-6 relative.
+Sheet and LibreOffice agree to 1e-14 relative on every key cell; the scorer's tolerance is 1e-6 relative. Scoring is strict where the prompt says "do not change any other cell" (B, C) and outcome-based where it states results only (A and D, steps 2 and 3: any edit route passes if the values downstream match, no formula became a typed-in number and no errors remain; the route-dependent index and inflation cells `Assumptions!E5:J6` are exempt). The key may live anywhere (the scorer finds its own directory): `python <keydir>/scorer.py --run ...`.
 
 ## What the Sheet arm runs on
 

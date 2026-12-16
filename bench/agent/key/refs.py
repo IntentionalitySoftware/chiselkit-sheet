@@ -154,6 +154,23 @@ def bump(eng, arm, col, pct, cascade=False):
         eng.apply(edits)
 
 
+def uplift(eng, arm, pct):
+    """A different route to the same outcome: one new input Assumptions!E18 and every 2028 raw-material cost row scaled by (1+E18)."""
+    n = 0
+    if arm == "file":
+        n = eng.wb["Products"].max_row - 4
+    else:
+        n = sum(1 for row in eng.grid("Products!A5:A400") if row[0][0] != "blank")
+    edits = {"Assumptions!A18": "2028 raw-material uplift", "Assumptions!E18": pct}
+    for r in range(5, 5 + n):
+        edits["RMCost!E%d" % r] = "=Units!E%d*Products!$F%d*Assumptions!E$5/100/1000*(1+Assumptions!$E$18)" % (r, r)
+    if arm == "file":
+        for ref, v in edits.items():
+            eng.set(ref, v)
+    else:
+        eng.apply(edits)
+
+
 def dcf_step(eng, arm, step, ws, variant, errors_ranges=None):
     ws = Path(ws)
     model = ws / "model.xlsx"
@@ -169,17 +186,25 @@ def dcf_step(eng, arm, step, ws, variant, errors_ranges=None):
     col = "F" if variant == "wrong_year" else "E"
     cascade = variant == "cascade"
     ev8 = None
-    if step == 3:
-        bump(eng, arm, "E", 0.08)
-        ev8 = eng.value("Summary!B3")
-        eng.open(model) if arm == "file" else None
-        pct = (1.08 * 1.05 - 1) if variant == "stacked" else 0.05
+    if variant == "uplift":
+        uplift(eng, arm, 0.08)
+        if step == 3:
+            ev8 = eng.value("Summary!B3")
+            eng.set("Assumptions!E18", 0.05)
     else:
-        pct = 0.08
-    bump(eng, arm, col, pct, cascade)
+        if step == 3:
+            bump(eng, arm, "E", 0.08)
+            ev8 = eng.value("Summary!B3")
+            eng.open(model) if arm == "file" else None
+            pct = (1.08 * 1.05 - 1) if variant == "stacked" else 0.05
+        else:
+            pct = 0.08
+        bump(eng, arm, col, pct, cascade)
     ev, eq, gm28 = eng.value("Summary!B3"), eng.value("Summary!B4"), eng.value("Summary!B8")
     if variant == "hardcode":
         eng.set("Model!E5", eng.value("Model!E5"))
+    elif variant == "literal_formula":
+        eng.set("Model!E5", "=%r" % eng.value("Model!E5"))
     out = ws / "out" / ("step%d.xlsx" % step)
     eng.save(out)
     if step == 2:
@@ -261,8 +286,10 @@ def bulk_step(eng, arm, step, ws, variant, errors_ranges):
 SOLVERS = {"A": dcf_step, "D": dcf_step, "B": repair_step, "C": bulk_step}
 STEPS = {"A": 3, "D": 3, "B": 1, "C": 1}
 ERROR_RANGES = ["Summary!A1:B11", "Costs!A1:O13", "PnL!A1:O14", "Staffing!A1:O20", "Sales!A1:O19", "Inputs!A1:C14"]
+# Passing alternatives: other routes to the stated outcome, which the scorer must accept.
+ALTERNATIVES = {"A": [("uplift", {2: "uplift", 3: "uplift"})], "D": [("uplift", {2: "uplift", 3: "uplift"})]}
 VARIANTS = {
-    "A": {1: ["wrong_cause"], 2: ["wrong_year", "hardcode", "cascade"], 3: ["stacked"]},
+    "A": {1: ["wrong_cause"], 2: ["wrong_year", "hardcode", "literal_formula", "cascade"], 3: ["stacked"]},
     "B": {1: ["hardcode", "wrong_ref"]},
     "C": {1: ["hardcoded", "partial"]},
 }

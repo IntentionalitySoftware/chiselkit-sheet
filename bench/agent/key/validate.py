@@ -19,11 +19,12 @@ def main():
     sessions = sys.argv[1:] or ["A", "B", "C", "D"]
     rows, ok_all = [], True
     for session in sessions:
-        plan = [("correct", {})]
+        plan = [("correct", {}, True)]
+        plan += [(name, variants, True) for name, variants in refs.ALTERNATIVES.get(session, [])]
         for step, names in refs.VARIANTS[session].items():
-            plan += [(v, {step: v}) for v in names]
+            plan += [(v, {step: v}, False) for v in names]
         for arm in ("file", "sheet"):
-            for name, variants in plan:
+            for name, variants, passing in plan:
                 label = "validation/%s-%s-%s" % (session, arm, name)
                 shutil.rmtree(B.RUNS / label, ignore_errors=True)
                 t0 = time.time()
@@ -31,7 +32,7 @@ def main():
                 res = scorer.score_run(run)
                 broken = set(variants)
                 results = {r["step"]: r["pass"] for r in res["steps"]}
-                expected = {s: (s not in broken) for s in range(1, refs.STEPS[session] + 1)}
+                expected = {s: (passing or s not in broken) for s in range(1, refs.STEPS[session] + 1)}
                 good = results == expected
                 ok_all &= good
                 failing = [k for r in res["steps"] if not r["pass"] for k, v in r["checks"].items() if not v["pass"]]

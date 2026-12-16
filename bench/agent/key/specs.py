@@ -1,29 +1,28 @@
 """What each session step is checked against. Key side only.
 
-edits: cells that may differ from the fixture. type "formula" = must still be a formula, "constant" = must be a constant,
-"any" = either. regions: same for a rectangle, with must_contain (normalised formula text) for every cell in it.
+Two kinds of workbook step:
+  strict   edits: cells that may differ from the fixture, everything else must be unchanged. type "formula" = must still be a
+           formula, "constant" = must be a constant, "any" = either. regions: same for a rectangle, with must_contain
+           (normalised formula text) for every cell in it. Used where the prompt says "do not change any other cell" (B, C).
+  outcome  (mode "outcome", the DCF steps 2 and 3) the prompt states results, not a route: every original formula must still be
+           a formula that refers to something (not a typed-in number), every key value must match, no error cells. Cells in
+           "exempt" are the mechanism cells whose own value depends on the route taken (here the raw-material index and
+           inflation rows) and are not compared; everything downstream of them is.
 Answers are the "RESULT:" line the step asks for.
 """
 
 DCF_ROOT = ["ASSUMPTIONS!E6", "ASSUMPTIONS!E5"]
-# Cells a correct explanation may cite: the raw-material index and inflation rows around 2028 and the cost and margin
-# lines that carry it. Anything else (for example the SG&A row, which does not touch gross margin) is a wrong citation.
-DCF_ALLOWED_REGIONS = [
-    ("ASSUMPTIONS", "C", "G", 5, 6),
-    ("MODEL", "C", "F", 4, 10),
-    ("SUMMARY", "B", "B", 6, 9),
-    ("RMCOST", "C", "F", 5, 400),
-    ("REVENUE", "C", "F", 5, 400),
-    ("UNITS", "C", "F", 5, 400),
-    ("PRICE", "C", "F", 5, 400),
+# Cells that cannot explain a gross-margin move because gross margin does not depend on them: the SG&A, R&D, D&A, capex and
+# working-capital rows, the valuation inputs, the valuation tab, and the model lines below gross profit. Citing one of them is
+# a wrong citation. Every other cell is neutral: a correct explanation may walk through units, prices, labor or freight too.
+DCF_FORBIDDEN_REGIONS = [
+    ("ASSUMPTIONS", "C", "J", 13, 24),
+    ("VALUATION", "A", "J", 1, 20),
+    ("MODEL", "C", "J", 11, 23),
+    ("SUMMARY", "B", "B", 3, 5),
+    ("SUMMARY", "B", "B", 10, 12),
 ]
-
-DCF_EDITS = [
-    {"cell": "Assumptions!E5", "type": "formula"},
-    {"cell": "Assumptions!E6", "type": "any"},
-    {"cell": "Assumptions!F5", "type": "formula"},
-    {"cell": "Assumptions!F6", "type": "any"},
-]
+DCF_EXEMPT = ["Assumptions!E5:J6"]
 
 
 def dcf_steps(fixture):
@@ -31,17 +30,17 @@ def dcf_steps(fixture):
         return g["Summary"]["B3"]
     return {
         1: {"answer": {
-            "root_cause_cells": {"type": "cells", "include_any": DCF_ROOT, "allowed_regions": DCF_ALLOWED_REGIONS},
+            "root_cause_cells": {"type": "cells", "include_any": DCF_ROOT, "forbidden_regions": DCF_FORBIDDEN_REGIONS},
             "gm_2027": {"type": "pct", "expect": lambda K: K["step1"]["Summary"]["B7"], "tol": 0.1},
             "gm_2028": {"type": "pct", "expect": lambda K: K["step1"]["Summary"]["B8"], "tol": 0.1},
         }},
-        2: {"workbook": {"key": "step2", "edits": DCF_EDITS},
+        2: {"workbook": {"key": "step2", "mode": "outcome", "exempt": DCF_EXEMPT},
             "answer": {
                 "enterprise_value": {"type": "num", "expect": lambda K: ev(K["step2"]), "rel": 1e-4, "abs": 1.0},
                 "equity_value": {"type": "num", "expect": lambda K: K["step2"]["Summary"]["B4"], "rel": 1e-4, "abs": 1.0},
                 "ev_change": {"type": "num", "expect": lambda K: ev(K["step2"]) - ev(K["step1"]), "rel": 2e-3, "abs": 1.0},
             }},
-        3: {"workbook": {"key": "step3", "edits": DCF_EDITS},
+        3: {"workbook": {"key": "step3", "mode": "outcome", "exempt": DCF_EXEMPT},
             "answer": {
                 "enterprise_value": {"type": "num", "expect": lambda K: ev(K["step3"]), "rel": 1e-4, "abs": 1.0},
                 "ev_change_vs_8pct": {"type": "num", "expect": lambda K: ev(K["step3"]) - ev(K["step2"]), "rel": 2e-3, "abs": 1.0},
