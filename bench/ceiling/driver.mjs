@@ -5,7 +5,7 @@
 //        [--cold 3] [--isolate 1] [--extra-edits 0] --out FILE
 //   node bench/ceiling/driver.mjs percall --target local|cf --out FILE
 import { spawn, execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -379,7 +379,70 @@ async function fable() {
   }
 }
 
-const main = { ladder, reads, applies, changes, dcf, digests, cliffs, fable }[cmd];
+// ---- Bryce's follow-ups (CHIS-176 §7): is UNIQUE(B:B) sticky across cold opens; do D2 formulas trap on .xlsx import
+async function bryce() {
+  const which = opt("which", "sticky,xlsx").split(",");
+  const step = async (wb, label, method, input, extra = {}) => {
+    const r = await call(wb, method, input);
+    log({ step: "bryce", label, ...extra, ms: r.ms, ok: r.ok, code: r.code, message: r.message, details: r.details, tx: r.tx, jsonBytes: r.jsonBytes, counts: r.counts, ...(await mem(wb)) });
+    return r;
+  };
+  const coldKinds = (opt("cold", "evict,evict,evictEngine,evictEngine,deploy")).split(",");
+  const cold = async (wb, kind) => {
+    const before = await mem(wb);
+    let deployMs;
+    if (kind === "deploy" && TARGET === "cf") { deployMs = redeploy(); await sleep(30000); }
+    else if (kind === "deploy") await restartLocal(true);
+    else await diag(wb, kind);
+    return { cold: kind, isolateBefore: before.isolate, deployMs };
+  };
+  const reader = async (wb, label, rid, ref) => {
+    const r = await step(wb, label + " read", "read", { ref, limit: 50, spills: true });
+    await step(wb, label + " head", "head", {});
+    await step(wb, label + " read again", "read", { ref, limit: 50 });
+    await step(wb, label + " edit", "apply", { requestId: rid, edits: [{ ref: "A" + (20 + rid), input: String(rid) }], diffLimit: 100 });
+    return r;
+  };
+  const data = "id,region,amount\n1,East,10\n2,West,20\n3,East,30\n4,North,40\n5,East,50\n";
+  if (which.includes("sticky")) {
+    for (const recovery of ["none", "clear", "revertTo"]) {
+      const wb = newWb();
+      await diag(wb, "evictEngine");
+      await step(wb, recovery + ": open 5-row CSV", "open", { format: "csv", bytes: { $bytes: data } });
+      await step(wb, recovery + ": E1 =UNIQUE(B:B)", "apply", { requestId: 1, edits: [{ ref: "E1", input: "=UNIQUE(B:B)" }], diffLimit: 100 });
+      let rid = 2;
+      const kinds = recovery === "none" ? coldKinds : ["evict"];
+      for (const [k, kind] of kinds.entries()) { const c = await cold(wb, kind); await reader(wb, recovery + ": cold " + (k + 1) + " (" + kind + ")", rid++, "E1:E6"); log({ step: "bryce-cold", recovery, k: k + 1, ...c }); }
+      if (recovery === "none") continue;
+      if (recovery === "clear") await step(wb, "clear E1", "apply", { requestId: 50, edits: [{ ref: "E1", input: "" }], diffLimit: 100 });
+      else await step(wb, "revertTo tx 0", "revertTo", { requestId: 50, tx: "0", diffLimit: 100 });
+      rid = 51;
+      for (const [k, kind] of ["evict", "evictEngine", "deploy"].entries()) { const c = await cold(wb, kind); await reader(wb, recovery + ": after recovery cold " + (k + 1) + " (" + kind + ")", rid++, "E1:E6"); log({ step: "bryce-cold", recovery: recovery + "-after", k: k + 1, ...c }); }
+    }
+  }
+  if (which.includes("xlsx")) {
+    const dir = opt("files");
+    const only = opt("only") ? opt("only").split("|") : null;
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".xlsx")).sort()) {
+      if (only && !only.some((o) => file.startsWith(o + "."))) continue;
+      const bytes = readFileSync(join(dir, file));
+      const anchor = file.startsWith("acol.") ? "C1:C6" : "E1:G6";
+      for (const n of [1, 2]) {
+        const wb = newWb();
+        await diag(wb, "evictEngine");
+        const o = (await post({ op: "seq", wb, calls: [{ method: "open", input: { format: "xlsx", bytes: { $b64: bytes.toString("base64") } } }] }));
+        const r = Array.isArray(o) ? o[0] : o;
+        log({ step: "bryce-xlsx", file, n, fileBytes: bytes.length, ms: r.ms ?? r.httpMs, ok: r.ok, code: r.code, message: r.message, details: r.details, ...(await mem(wb)) });
+        if (!r.ok) continue;
+        await reader(wb, file + " #" + n + " live", 1, anchor);
+        await cold(wb, "evict");
+        await reader(wb, file + " #" + n + " cold", 2, anchor);
+      }
+    }
+  }
+}
+
+const main = { ladder, reads, applies, changes, dcf, digests, cliffs, fable, bryce }[cmd];
 if (!main) { console.error("unknown command"); process.exit(2); }
 if (cmd !== "ladder") { if (TARGET === "local") await startLocal(); else cfInit(); }
 await main();

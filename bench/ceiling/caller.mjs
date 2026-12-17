@@ -14,7 +14,7 @@ function summarize(method, outcome) {
   const v = outcome.value ?? {};
   const s = { ok: true };
   if (v.tx !== undefined) s.tx = v.tx;
-  if (method === "read") { s.rows = v.rows; s.cols = v.cols; }
+  if (method === "read") { s.rows = v.rows; s.cols = v.cols; if (globalThis.CEILING_VALUES) { s.values = v.values; s.spills = v.spills; } }
   if (method === "apply" || method === "importCsv" || method === "revertTo") {
     s.counts = v.counts; s.truncated = v.truncated ?? false;
     s.changeCells = v.changes?.cells === null ? null : v.changes?.cells?.length;
@@ -53,6 +53,7 @@ export default {
         return Response.json({ ...r, genMs, csvBytes: bytes.length, facts });
       }
       case "seq": {
+        globalThis.CEILING_VALUES = cmd.values === true; // synthetic workbooks only
         // {wb, calls: [{method, input}]}: run in order, stop at the first failure unless keepGoing
         const out = [];
         for (const c of cmd.calls) {
