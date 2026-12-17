@@ -5,7 +5,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock};
 
+use engine_base::expressions::parser::stringify::{to_english_string, to_rc_format};
+use engine_base::expressions::parser::{new_parser_english, Node};
+use engine_base::expressions::types::CellReferenceRC;
 use engine_base::expressions::utils::number_to_column;
+use engine_base::language::get_language;
 use engine_base::types::{ArrayKind, Cell};
 use engine_base::{DefinedNameEntry, Model};
 use serde_json::{json, Value};
@@ -13,7 +17,7 @@ use serde_json::{json, Value};
 use crate::session::Extent;
 use crate::{
     capability, recalc, CellValue, Edit, Key, MutationDiff, Workbook, LANGUAGE, LAST_COLUMN,
-    LAST_ROW, M5,
+    LAST_ROW, LOCALE, M5, TIMEZONE,
 };
 
 pub const MAX_FORMAT_CELLS: i64 = 10_000;
@@ -278,8 +282,8 @@ impl Workbook {
         out
     }
 
-    /// Effective cell inputs, by sheet ID: the recorded input, else an
-    /// imported literal's content.
+    /// Effective cell inputs, by sheet ID: the recorded input, else a
+    /// round-trippable user-input string synthesized from the stored cell.
     pub fn input_map(&self) -> BTreeMap<(u32, i32, i32), String> {
         let mut out = BTreeMap::new();
         for (&(s, r, c), input) in &self.inputs {
@@ -287,32 +291,171 @@ impl Workbook {
                 out.insert((self.ids[s as usize], r, c), input.to_string());
             }
         }
+        let mut probe: Option<Model<'static>> = None;
+        let mut string_quotes: BTreeMap<i32, bool> = BTreeMap::new();
         for (index, ws) in self.model.workbook.worksheets.iter().enumerate() {
             for (row, col, cell) in ws.sheet_data.cells() {
                 let key = (ws.sheet_id, row, col);
                 if out.contains_key(&key) {
                     continue;
                 }
-                let literal = matches!(
-                    &*cell,
-                    Cell::BooleanCell { .. }
-                        | Cell::NumberCell { .. }
-                        | Cell::ErrorCell { .. }
-                        | Cell::SharedString { .. }
-                ) || (cell.get_formula().is_some());
-                if literal {
-                    if let Ok(content) =
-                        self.model
-                            .get_localized_cell_content(index as u32, row, col)
-                    {
-                        if !content.is_empty() {
-                            out.insert(key, content);
-                        }
-                    }
+                if let Some(content) = self.synthesized_cell_input(
+                    index as u32,
+                    row,
+                    col,
+                    &cell,
+                    &mut probe,
+                    &mut string_quotes,
+                ) {
+                    out.insert(key, content);
                 }
             }
         }
         out
+    }
+
+    fn probe_model(&self) -> Option<Model<'static>> {
+        let mut probe = Model::new_empty("probe", LOCALE, TIMEZONE, LANGUAGE).ok()?;
+        probe.workbook.settings = self.model.workbook.settings.clone();
+        Some(probe)
+    }
+
+    fn string_needs_quote(&self, text: &str, probe: &mut Option<Model<'static>>) -> bool {
+        if text.is_empty() || text.starts_with('\'') || capability::formula_text(text).is_some() {
+            return true;
+        }
+        if probe.is_none() {
+            *probe = self.probe_model();
+        }
+        let Some(probe) = probe.as_mut() else {
+            return true;
+        };
+        probe.workbook.worksheets[0].sheet_data = Default::default();
+        probe.workbook.worksheets[0].links.clear();
+        if probe.set_user_input(0, 1, 1, text.to_owned()).is_err() {
+            return true;
+        }
+        match probe.workbook.worksheets[0].cell(1, 1).as_deref() {
+            Some(Cell::SharedString { si, .. }) => {
+                probe
+                    .workbook
+                    .shared_strings
+                    .get(*si as usize)
+                    .map(String::as_str)
+                    != Some(text)
+            }
+            _ => true,
+        }
+    }
+
+    /// Synthesizes a round-trippable `set_user_input` string directly from a
+    /// typed `Cell` variant when no authored input is recorded in `self.inputs`.
+    fn synthesized_cell_input(
+        &self,
+        sheet: u32,
+        row: i32,
+        col: i32,
+        cell: &Cell,
+        probe: &mut Option<Model<'static>>,
+        string_quotes: &mut BTreeMap<i32, bool>,
+    ) -> Option<String> {
+        match cell {
+            Cell::EmptyCell { .. } | Cell::SpillCell { .. } => None,
+            Cell::CellFormula { .. } | Cell::ArrayFormula { .. } => self
+                .model
+                .get_cell_formula(sheet, row, col)
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty()),
+            Cell::NumberCell { v, .. } => Some(v.to_string()),
+            Cell::BooleanCell { v, .. } => Some(if *v { "TRUE" } else { "FALSE" }.to_string()),
+            Cell::ErrorCell { ei, .. } => Some(
+                get_language(LANGUAGE)
+                    .map(|lang| ei.to_localized_error_string(lang))
+                    .unwrap_or_else(|_| ei.to_string()),
+            ),
+            Cell::SharedString { si, .. } => {
+                let text = self
+                    .model
+                    .workbook
+                    .shared_strings
+                    .get(*si as usize)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let has_quote_prefix = self
+                    .model
+                    .get_style_for_cell(sheet, row, col)
+                    .is_ok_and(|style| style.quote_prefix);
+                let needs_quote = has_quote_prefix
+                    || *string_quotes
+                        .entry(*si)
+                        .or_insert_with(|| self.string_needs_quote(text, probe));
+                Some(if needs_quote {
+                    format!("'{text}")
+                } else {
+                    text.to_string()
+                })
+            }
+        }
+    }
+
+    /// Rewrites sheet-qualified deleted references (`'Old'!#REF!`) when a tab
+    /// is renamed or deleted (`new_name == "#REF"` collapses to bare `#REF!`).
+    fn rename_gone_sheet(&mut self, old_name: &str, new_name: &str) {
+        let old_upper = old_name.to_uppercase();
+        for (sheet, parsed) in self.model.parsed_formulas.iter_mut().enumerate() {
+            for (fi, (node, _)) in parsed.iter_mut().enumerate() {
+                let mut cloned = (**node).clone();
+                if rename_gone_in_node(&mut cloned, &old_upper, new_name) {
+                    *node = std::sync::Arc::new(cloned);
+                    self.model.workbook.worksheets[sheet].shared_formulas[fi] = to_rc_format(node);
+                }
+            }
+        }
+        if !self
+            .model
+            .workbook
+            .defined_names
+            .iter()
+            .any(|dn| dn.formula.contains("#REF!"))
+        {
+            return;
+        }
+        let mut parser = new_parser_english(
+            self.model.workbook.get_worksheet_names(),
+            self.model.workbook.get_defined_names_with_scope(),
+            self.model.workbook.tables.clone(),
+        );
+        let sheet = self
+            .model
+            .workbook
+            .worksheets
+            .first()
+            .map(|ws| ws.name.clone())
+            .unwrap_or_else(|| "Sheet1".to_string());
+        let ctx = CellReferenceRC {
+            sheet,
+            row: 1,
+            column: 1,
+        };
+        for dn in &mut self.model.workbook.defined_names {
+            if !dn.formula.contains("#REF!") {
+                continue;
+            }
+            let had_eq = dn.formula.starts_with('=');
+            let body = dn.formula.strip_prefix('=').unwrap_or(&dn.formula);
+            let mut node = parser.parse(body, &ctx);
+            if !matches!(node, Node::ParseErrorKind { .. })
+                && rename_gone_in_node(&mut node, &old_upper, new_name)
+            {
+                let updated = to_english_string(&node, &ctx);
+                dn.formula = if had_eq {
+                    format!("={updated}")
+                } else {
+                    updated
+                };
+            }
+        }
     }
 
     /// Non-General formats of stored cells, by sheet ID.
@@ -773,10 +916,12 @@ impl Workbook {
                         return Err(structure("sheetExists"));
                     }
                 }
+                let old_name = self.model.workbook.worksheets[index as usize].name.clone();
                 let texts = self.formula_texts();
                 self.model
                     .rename_sheet_by_index(index, name)
                     .map_err(|_| structure("invalidSheetName"))?;
+                self.rename_gone_sheet(&old_name, name);
                 self.refresh_inputs(texts, &[]);
             }
             Some("deleteSheet") => {
@@ -785,6 +930,7 @@ impl Workbook {
                     return Err(structure("lastSheet"));
                 }
                 let id = self.ids[index as usize];
+                let old_name = self.model.workbook.worksheets[index as usize].name.clone();
                 let texts = self.formula_texts();
                 self.model
                     .workbook
@@ -796,6 +942,7 @@ impl Workbook {
                     self.model
                         .rename_sheet_by_index(index, DELETED_SHEET)
                         .map_err(|_| structure("invalidSheetName"))?;
+                    self.rename_gone_sheet(&old_name, DELETED_SHEET);
                 }
                 self.model
                     .delete_sheet(index)
@@ -1166,20 +1313,9 @@ impl Workbook {
         }
         let ws = &self.model.workbook.worksheets[sheet as usize];
         let cell = ws.cell(r, c)?;
-        let literal = matches!(
-            &*cell,
-            Cell::BooleanCell { .. }
-                | Cell::NumberCell { .. }
-                | Cell::ErrorCell { .. }
-                | Cell::SharedString { .. }
-        ) || cell.get_formula().is_some();
-        if !literal {
-            return None;
-        }
-        self.model
-            .get_localized_cell_content(sheet, r, c)
-            .ok()
-            .filter(|s| !s.is_empty())
+        let mut probe = None;
+        let mut string_quotes = BTreeMap::new();
+        self.synthesized_cell_input(sheet, r, c, &cell, &mut probe, &mut string_quotes)
     }
 
     /// The non-General format of one cell, by sheet ID.
@@ -1349,5 +1485,272 @@ impl Workbook {
         self.index(id)
             .map(|i| self.cell_state(i, r, c))
             .unwrap_or_else(CellState::empty)
+    }
+}
+
+fn rename_gone_in_node(node: &mut Node, old_upper: &str, new_name: &str) -> bool {
+    match node {
+        Node::WrongReferenceKind {
+            sheet_name: Some(sheet),
+            row: 0,
+            column: 0,
+            absolute_row: true,
+            absolute_column: true,
+        } if sheet.to_uppercase() == old_upper => {
+            *sheet = new_name.to_owned();
+            true
+        }
+        Node::OpRangeKind { left, right }
+        | Node::OpIntersectKind { left, right }
+        | Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right }
+        | Node::CompareKind { left, right, .. } => {
+            let a = rename_gone_in_node(left, old_upper, new_name);
+            let b = rename_gone_in_node(right, old_upper, new_name);
+            a || b
+        }
+        Node::OpUnionKind(areas) => {
+            let mut changed = false;
+            for area in areas {
+                changed |= rename_gone_in_node(area, old_upper, new_name);
+            }
+            changed
+        }
+        Node::FunctionKind { args, .. } | Node::NamedFunctionKind { args, .. } => {
+            let mut changed = false;
+            for arg in args {
+                changed |= rename_gone_in_node(arg, old_upper, new_name);
+            }
+            changed
+        }
+        Node::UnaryKind { right, .. } => rename_gone_in_node(right, old_upper, new_name),
+        Node::ImplicitIntersection { child, .. } | Node::SpillRangeOperator { child } => {
+            rename_gone_in_node(child, old_upper, new_name)
+        }
+        Node::LambdaDefKind { body, .. } => rename_gone_in_node(body, old_upper, new_name),
+        Node::LambdaCallKind { lambda, args } => {
+            let mut changed = rename_gone_in_node(lambda, old_upper, new_name);
+            for arg in args {
+                changed |= rename_gone_in_node(arg, old_upper, new_name);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Definition;
+    use engine_base::expressions::token::Error;
+
+    fn imported_literals_workbook() -> Workbook {
+        let mut base = Model::new_empty("Book1", LOCALE, TIMEZONE, LANGUAGE).unwrap();
+        let plain_style = 0;
+        base.set_user_input(0, 20, 1, "'x".to_string()).unwrap();
+        let quoted_style = base.get_cell_style_index(0, 20, 1).unwrap();
+        let mut iso_date_style = base.get_style_for_cell(0, 1, 1).unwrap();
+        iso_date_style.num_fmt = "yyyy-mm-dd".to_string();
+        base.set_cell_style(0, 20, 2, &iso_date_style).unwrap();
+        let iso_date_idx = base.get_cell_style_index(0, 20, 2).unwrap();
+
+        let mut dmy_date_style = base.get_style_for_cell(0, 1, 1).unwrap();
+        dmy_date_style.num_fmt = "dd/mm/yyyy".to_string();
+        base.set_cell_style(0, 20, 3, &dmy_date_style).unwrap();
+        let dmy_date_idx = base.get_cell_style_index(0, 20, 3).unwrap();
+
+        base.workbook.worksheets[0].sheet_data = Default::default();
+        let mut push_str = |row: i32, text: &str, style: i32| {
+            let si = base.workbook.shared_strings.len() as i32;
+            base.workbook.shared_strings.push(text.to_string());
+            base.workbook.worksheets[0]
+                .sheet_data
+                .set_cell(row, 1, Cell::SharedString { si, s: style });
+        };
+        push_str(1, "00123", plain_style);
+        push_str(2, "TRUE", plain_style);
+        push_str(3, "#N/A", plain_style);
+        push_str(4, "=not_a_formula", plain_style);
+        push_str(5, "=1+", plain_style);
+        push_str(6, "+foo", plain_style);
+        push_str(7, "2026-03-05", plain_style);
+        push_str(8, "hello", plain_style);
+        push_str(9, "hello", quoted_style);
+        push_str(10, "", plain_style);
+        push_str(11, "'leading", plain_style);
+
+        base.workbook.worksheets[0]
+            .sheet_data
+            .set_cell(12, 1, Cell::NumberCell { v: 46082.75, s: iso_date_idx });
+        base.workbook.worksheets[0]
+            .sheet_data
+            .set_cell(13, 1, Cell::NumberCell { v: 46082.75, s: dmy_date_idx });
+        base.workbook.worksheets[0]
+            .sheet_data
+            .set_cell(14, 1, Cell::BooleanCell { v: false, s: plain_style });
+        base.workbook.worksheets[0]
+            .sheet_data
+            .set_cell(15, 1, Cell::ErrorCell { ei: Error::NA, s: plain_style });
+
+        Workbook::from_import(base.workbook, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn imported_literals_and_date_numbers_round_trip_across_undo_and_revert() {
+        let imported = imported_literals_workbook();
+        let initial_grid = imported.grid();
+
+        assert_eq!(imported.effective_input((1, 1, 1)).as_deref(), Some("'00123"));
+        assert_eq!(imported.effective_input((1, 2, 1)).as_deref(), Some("'TRUE"));
+        assert_eq!(imported.effective_input((1, 3, 1)).as_deref(), Some("'#N/A"));
+        assert_eq!(imported.effective_input((1, 4, 1)).as_deref(), Some("'=not_a_formula"));
+        assert_eq!(imported.effective_input((1, 5, 1)).as_deref(), Some("'=1+"));
+        assert_eq!(imported.effective_input((1, 6, 1)).as_deref(), Some("'+foo"));
+        assert_eq!(imported.effective_input((1, 7, 1)).as_deref(), Some("'2026-03-05"));
+        assert_eq!(imported.effective_input((1, 8, 1)).as_deref(), Some("hello"));
+        assert_eq!(imported.effective_input((1, 9, 1)).as_deref(), Some("'hello"));
+        assert_eq!(imported.effective_input((1, 10, 1)).as_deref(), Some("'"));
+        assert_eq!(imported.effective_input((1, 11, 1)).as_deref(), Some("''leading"));
+        assert_eq!(imported.effective_input((1, 12, 1)).as_deref(), Some("46082.75"));
+        assert_eq!(imported.effective_input((1, 13, 1)).as_deref(), Some("46082.75"));
+        assert_eq!(imported.effective_input((1, 14, 1)).as_deref(), Some("FALSE"));
+        assert_eq!(imported.effective_input((1, 15, 1)).as_deref(), Some("#N/A"));
+
+        // Overwrite every cell (plus a structural delete), then compute both
+        // cell-level undo (`transition_cells`) and full version restore (`transition`).
+        let overwrite: Vec<Value> = (1..=15)
+            .map(|r| json!({"ref": format!("A{r}"), "input": "overwritten"}))
+            .collect();
+        let (edited, _, _, touched) = imported.stage_entries(&overwrite, 0, 0, true).unwrap();
+        let cell_undo = edited
+            .transition_cells(&imported, &touched, Some(500))
+            .unwrap()
+            .unwrap();
+        let (undone_cells, ..) = edited.stage_entries(&cell_undo, 0, 0, true).unwrap();
+        assert_eq!(undone_cells.grid(), initial_grid);
+        assert!(
+            !undone_cells.model.get_style_for_cell(0, 8, 1).unwrap().quote_prefix,
+            "ordinary imported strings without quote_prefix must keep quote_prefix = false"
+        );
+        assert!(
+            undone_cells.model.get_style_for_cell(0, 9, 1).unwrap().quote_prefix,
+            "imported strings with quote_prefix = true must keep quote_prefix = true"
+        );
+        assert_eq!(undone_cells.cell_value(0, 12, 1).unwrap(), CellValue::Number(46082.75));
+        assert_eq!(undone_cells.cell_value(0, 13, 1).unwrap(), CellValue::Number(46082.75));
+
+        let structural_edits = vec![
+            json!({"op": "deleteRows", "ref": "1:5"}),
+            json!({"ref": "A7", "input": "99%"}),
+            json!({"ref": "A8", "input": "0"}),
+        ];
+        let (mutated, _, structurals, _) =
+            imported.stage_entries(&structural_edits, 0, 0, true).unwrap();
+        let previous = mutated
+            .transition(&imported, &structurals, Some(500))
+            .unwrap()
+            .unwrap();
+        let (undone_struct, ..) = mutated.stage_entries(&previous, 0, 0, true).unwrap();
+        assert_eq!(undone_struct.grid(), initial_grid);
+
+        let revert_entries = mutated.transition(&imported, &[], None).unwrap().unwrap();
+        let (reverted, ..) = mutated.stage_entries(&revert_entries, 0, 0, true).unwrap();
+        assert_eq!(reverted.grid(), initial_grid);
+        assert!(!reverted.model.get_style_for_cell(0, 8, 1).unwrap().quote_prefix);
+        assert!(reverted.model.get_style_for_cell(0, 9, 1).unwrap().quote_prefix);
+    }
+
+    #[test]
+    fn sheet_scoped_defined_name_ref_serialization_across_rename_and_delete_columns() {
+        let book = Workbook::new().unwrap();
+        // Order 1 (M11 seed 1348765823695512457): addSheet "Q Sales 1", define sheet-scoped
+        // names on F18 / F18:F23, renameSheet to "Plan 2", then deleteColumns 'Plan 2'!F:G.
+        let setup = vec![
+            json!({"op": "addSheet", "name": "Q Sales 1", "index": 0}),
+            json!({"op": "defineName", "name": "nm_block1", "scope": "Q Sales 1", "definition": "='Q Sales 1'!$F$18:$F$23"}),
+            json!({"op": "defineName", "name": "nm_base4", "scope": "Q Sales 1", "definition": "='Q Sales 1'!$F$18"}),
+            json!({"op": "defineName", "name": "nm_cap2", "scope": null, "definition": "='Q Sales 1'!$B$12:$C$13"}),
+            json!({"ref": "'Sheet1'!A1", "input": "='Q Sales 1'!nm_base4"}),
+        ];
+        let (after_setup, ..) = book.stage_entries(&setup, 0, 0, true).unwrap();
+        let ops = vec![
+            json!({"op": "renameSheet", "sheet": "Q Sales 1", "name": "Plan 2"}),
+            json!({"op": "deleteColumns", "ref": "'Plan 2'!F:G"}),
+        ];
+        let (after_ops, _, structurals, _) = after_setup.stage_entries(&ops, 0, 0, true).unwrap();
+        let defs: BTreeMap<(String, Option<u32>), String> = after_ops
+            .session_names()
+            .map(|n| {
+                let Definition::Formula(f) = n.definition else {
+                    panic!("expected formula definition");
+                };
+                ((n.name.to_string(), n.scope), f.to_string())
+            })
+            .collect();
+        assert_eq!(defs.get(&("nm_base4".into(), Some(2))).map(String::as_str), Some("'Plan 2'!#REF!"));
+        assert_eq!(defs.get(&("nm_block1".into(), Some(2))).map(String::as_str), Some("'Plan 2'!#REF!"));
+        assert_eq!(defs.get(&("nm_cap2".into(), None)).map(String::as_str), Some("'Plan 2'!$B$12:$C$13"));
+        assert_eq!(after_ops.cell_value(1, 1, 1).unwrap(), CellValue::Error("#REF!".into()));
+
+        // Undo restores the pre-rename/delete definitions and values.
+        let previous = after_ops
+            .transition(&after_setup, &structurals, Some(500))
+            .unwrap()
+            .unwrap();
+        let (restored, ..) = after_ops.stage_entries(&previous, 0, 0, true).unwrap();
+        assert_eq!(restored.sheet_catalog(), after_setup.sheet_catalog());
+        assert_eq!(restored.grid(), after_setup.grid());
+
+        // Order 2: deleteColumns 'Q Sales 1'!F:G first (producing 'Q Sales 1'!#REF!),
+        // then renameSheet "Q Sales 1" -> "Plan 2", then deleteSheet "Plan 2".
+        let setup_wb = vec![
+            json!({"op": "addSheet", "name": "Q Sales 1", "index": 0}),
+            json!({"op": "defineName", "name": "nm_local", "scope": "Q Sales 1", "definition": "='Q Sales 1'!$F$18"}),
+            json!({"op": "defineName", "name": "nm_global", "scope": null, "definition": "='Q Sales 1'!$F$18"}),
+            json!({"ref": "'Sheet1'!A1", "input": "='Q Sales 1'!F18"}),
+        ];
+        let (b1, ..) = book.stage_entries(&setup_wb, 0, 0, true).unwrap();
+        let (b2, ..) = b1
+            .stage_entries(
+                &[
+                    json!({"op": "deleteColumns", "ref": "'Q Sales 1'!F:G"}),
+                    json!({"op": "renameSheet", "sheet": "Q Sales 1", "name": "Plan 2"}),
+                ],
+                0,
+                0,
+                true,
+            )
+            .unwrap();
+        let defs2: BTreeMap<(String, Option<u32>), String> = b2
+            .session_names()
+            .map(|n| {
+                let Definition::Formula(f) = n.definition else {
+                    panic!("expected formula definition");
+                };
+                ((n.name.to_string(), n.scope), f.to_string())
+            })
+            .collect();
+        assert_eq!(defs2.get(&("nm_local".into(), Some(2))).map(String::as_str), Some("'Plan 2'!#REF!"));
+        assert_eq!(defs2.get(&("nm_global".into(), None)).map(String::as_str), Some("'Plan 2'!#REF!"));
+        assert_eq!(b2.model.get_cell_formula(1, 1, 1).unwrap().as_deref(), Some("='Plan 2'!#REF!"));
+
+        let (b3, ..) = b2
+            .stage_entries(&[json!({"op": "deleteSheet", "sheet": "Plan 2"})], 0, 0, true)
+            .unwrap();
+        let defs3: BTreeMap<(String, Option<u32>), String> = b3
+            .session_names()
+            .map(|n| {
+                let Definition::Formula(f) = n.definition else {
+                    panic!("expected formula definition");
+                };
+                ((n.name.to_string(), n.scope), f.to_string())
+            })
+            .collect();
+        assert!(!defs3.contains_key(&("nm_local".into(), Some(2))));
+        assert_eq!(defs3.get(&("nm_global".into(), None)).map(String::as_str), Some("#REF!"));
+        assert_eq!(b3.model.get_cell_formula(0, 1, 1).unwrap().as_deref(), Some("=#REF!"));
     }
 }
