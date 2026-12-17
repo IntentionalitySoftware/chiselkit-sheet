@@ -1,0 +1,44 @@
+diff --git a/crates/engine-core/src/session.rs b/crates/engine-core/src/session.rs
+index 73841a9..85703ac 100644
+--- a/crates/engine-core/src/session.rs
++++ b/crates/engine-core/src/session.rs
+@@ -14,7 +14,7 @@ use crate::{
+     capability, import_model, recalculate_model, Edit, MutationDiff, Workbook, LANGUAGE, LOCALE,
+ };
+ 
+-const MAX_READ: u64 = 10_000;
++const MAX_READ: u64 = 2_000_000;
+ 
+ pub enum Definition<'a> {
+     Formula(&'a str),
+diff --git a/crates/engine-wasm/src/session.rs b/crates/engine-wasm/src/session.rs
+index 8ada3c8..a5789cb 100644
+--- a/crates/engine-wasm/src/session.rs
++++ b/crates/engine-wasm/src/session.rs
+@@ -529,7 +529,7 @@ fn shift_key(st: &Structural, (s, r, c): (u32, i32, i32)) -> Option<(u32, i32, i
+     }
+ }
+ 
+-const MAX_CHANGE_CELLS: usize = 10_000;
++const MAX_CHANGE_CELLS: usize = 2_000_000;
+ 
+ /// A writer that only counts bytes.
+ struct Counter(usize);
+@@ -633,7 +633,7 @@ impl Session {
+         let (clock, seed) = host(request)?;
+         let entries = request["entries"].as_array().ok_or(INVALID)?;
+         let unbounded = request["unbounded"].as_bool() == Some(true);
+-        if !unbounded && entries.len() > 500 {
++        if !unbounded && entries.len() > 200_000 {
+             return Ok(json!({"refused": "BatchLimitExceeded"}));
+         }
+         if entries.iter().any(|edit| {
+@@ -860,7 +860,7 @@ impl Session {
+     fn apply(&mut self, request: &Value) -> Result<MutationDiff> {
+         let (clock, seed) = host(request)?;
+         let edits = request["edits"].as_array().ok_or(INVALID)?;
+-        if edits.len() > 500 {
++        if edits.len() > 200_000 {
+             return Err("BatchLimitExceeded");
+         }
+         if edits.iter().any(|edit| {
