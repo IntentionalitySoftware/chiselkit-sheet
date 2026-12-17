@@ -9,7 +9,7 @@ from pathlib import Path
 
 from formats import general_problem
 from harness import EMPTY, Failures, Grid, check_change, normalize_ref_errors, replay, same_up_to_ulps
-from mirror import Generator, Mirror, compare, display_comparable, entry
+from mirror import Generator, Mirror, compare, display_comparable, entry, normalized_candidate
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "m10"))
 import contract as m10_contract  # noqa: E402
@@ -74,6 +74,21 @@ def cut_controls(failures):
                     [normalize_ref_errors(t, ["Data"]) for t in
                      ("=Data!#REF!", "=#REF!A5", "=SUM(#REF!A1:A9)", "='My Tab'!#REF!+1", "=Data!A5", "='Data'!B2:C3", "=Other!A1")],
                     ["=#REF!", "=#REF!", "=SUM(#REF!)", "=#REF!+1", "=#REF!", "=#REF!", "=Other!A1"])
+    quoted_ref_grid = Grid(
+        [[2, "Plan 2"], [1, "Sheet1"]],
+        [{"name": "nm_base4", "scope": 2, "definition": "'Plan 2'!#REF!"},
+         {"name": "nm_rate1", "scope": None, "definition": "'Plan 2'!$A$2:$A$5"},
+         {"name": "nm_gone_tab", "scope": None, "definition": "'Old Tab'!$B$3"}],
+        {},
+    )
+    failures.expect("control: quoted tab #REF! in name definitions normalizes before unquoting",
+                    normalized_candidate(quoted_ref_grid, ["Old Tab"]).names,
+                    [{"name": "nm_base4", "scope": 2, "definition": "#REF!"},
+                     {"name": "nm_gone_tab", "scope": None, "definition": "#REF!"},
+                     {"name": "nm_rate1", "scope": None, "definition": "Plan 2!$A$2:$A$5"}])
+    unquoted_bad = Grid([[2, "Plan 2"]], [{"name": "nm_bad", "scope": 2, "definition": "Plan 2!#REF!"}], {})
+    failures.check("control: invalid unquoted tab name with space is not collapsed",
+                   normalized_candidate(unquoted_bad, []).names[0]["definition"] != "#REF!")
     mirror = Mirror()
     try:
         for op in ({"kind": "defineName", "name": "Rate", "scope": None, "definition": "=Sheet1!$B$2"},
