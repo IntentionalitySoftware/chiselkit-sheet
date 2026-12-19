@@ -28,7 +28,7 @@ BLOCKING = ROOT / ".github/workflows/verify.yml"
 EXPLORE = ROOT / ".github/workflows/explore.yml"
 VERIFY = ["scripts/verify.sh", "scripts/verify-m5.sh", "scripts/verify-m6.sh", "scripts/verify-m9.sh",
           "scripts/verify-m9b.sh", "scripts/verify-m10.sh", "scripts/verify-m11.sh",
-          "scripts/verify-m12.sh"]
+          "scripts/verify-m12.sh", "scripts/verify-m13.sh"]
 FIXED_ELSEWHERE = {"M3_SEED", "M8_SEED"}
 READ = re.compile(r'(?:environ\.get\(|getenv\(|env::var\(|environ\[)"([A-Z0-9_]*SEED)"|process\.env\.([A-Z0-9_]*SEED)')
 DRAW = re.compile(r"secrets\.randbits|SystemRandom|secrets\.randbelow")
