@@ -2,9 +2,10 @@
 // reason, on every run. A gate that has never failed proves nothing; these run before the gate itself
 // and the step fails if any fault goes unnoticed or is noticed for another reason.
 //   node|bun tests/m13/controls.mjs --host wasm:<engine.wasm>|native:<m13-native>
+import { createHash } from "node:crypto";
 import { host } from "./engine.mjs";
 import { history } from "./families.mjs";
-import { checkExpected, COMMITTED_SEED, coverageCheck, EXPECT, runHistory } from "./gate.mjs";
+import { checkExpected, COMMITTED_SEED, coverageCheck, digestStatus, EXPECT, ratchetCheck, runHistory, valuesCheck, winnerCheck } from "./gate.mjs";
 
 const args = process.argv.slice(2);
 const H = host(args[args.indexOf("--host") + 1]);
@@ -24,6 +25,21 @@ function intercept(engine, { reply, request } = {}) {
 }
 const json = (bytes) => JSON.parse(dec.decode(bytes));
 const bytes = (value) => utf8.encode(JSON.stringify(value));
+
+/**
+ * Contract §2.5: a stand-in for the B1 v2 digest until the Builder's exists. Version 1 is today's
+ * digest; version 2, and the default, is SHA-256 of "v2|" and it: a different string that changes
+ * exactly when v1 does.
+ */
+function simulatedV2(engine) {
+  return intercept(engine, { reply: (req, b) => {
+    if (req.op !== "digest" || req.version === 1) return b;
+    const r = json(b);
+    if (typeof r.ok !== "string") return b;
+    return bytes({ ok: createHash("sha256").update("v2|" + r.ok).digest("hex") });
+  } });
+}
+const V2 = { label: H.label + " (simulated v2 digest)", open: async () => simulatedV2(await H.open()) };
 
 const CASES = [
   {
@@ -92,7 +108,53 @@ const CASES = [
   },
 ];
 
+/** Each a fault in the B1 digest the mixed v1/v2 leg (contract §2.5) must catch, on the simulated v2 host. */
+const MIXED = [
+  {
+    name: "v1 lost after the upgrade: digest version 1 answers the v2 string",
+    family: "ledger", expect: (f) => f.leg === "digest-mixed" && f.what === "v1 digest",
+    faults: { wrap: (e) => intercept(e, { request: (req) => (req.op === "digest" && req.version === 1 ? { ...req, version: 2 } : req) }) },
+  },
+  {
+    name: "a stale v2 block: both sessions' v2 digest misses the third write's change",
+    family: "ledger", expect: (f) => f.leg === "digest-mixed" && f.what.includes("disagree"),
+    faults: (() => {
+      const stale = (e) => { let writes = 0, last = null, kept = null; return intercept(e, { reply: (req, b) => {
+        if (req.op === "apply2" || req.op === "import") { writes++; return b; }
+        if (req.op !== "digest" || req.version === 1) return b;
+        const now = json(b).ok;
+        if (writes !== 3) { last = now; kept = null; return b; }
+        kept ??= last;
+        return bytes({ ok: kept });
+      } }); };
+      return { wrap: stale, wrapRef: stale };
+    })(),
+  },
+  {
+    name: "an old snapshot verified with v2: a checkpoint restore answers version 1 with the v2 string",
+    family: "ledger", expect: (f) => f.leg === "digest-mixed" && f.what.startsWith("snapshot from a v1 row"),
+    faults: { wrapFresh: (e) => { let fromCheckpoint = false; return intercept(e, { request: (req) => {
+      if (req.op === "restore") fromCheckpoint = !!req.checkpoint;
+      return fromCheckpoint && req.op === "digest" && req.version === 1 ? { ...req, version: 2 } : req;
+    } }); } },
+  },
+];
+
 const failures = [];
+// the simulated v2 host passes the mixed leg (no false alarm), and runs it
+{
+  const rec = await runHistory(V2, history(SEED, "ledger", 0), { mixed: true });
+  const ok = !rec.failures.length && rec.legs["digest-mixed"] > 0;
+  console.log("M13 control " + (ok ? "caught " : "MISSED ") + "a correct v2 digest passes the mixed v1/v2 leg -> " + JSON.stringify({ legs: rec.legs, failures: rec.failures }).slice(0, 200));
+  if (!ok) failures.push("mixed clean");
+}
+for (const c of MIXED) {
+  const rec = await runHistory(V2, history(SEED, c.family, 0), { faults: c.faults, mixed: true });
+  const first = rec.failures[0];
+  const caught = first && c.expect(first);
+  console.log("M13 control " + (caught ? "caught " : "MISSED ") + c.name + (first ? " -> " + JSON.stringify(first).slice(0, 200) : " (no failure)"));
+  if (!caught) failures.push(c.name);
+}
 for (const c of CASES) {
   const h = history(SEED, c.family, 0);
   const rec = await runHistory(H, h, { faults: c.faults });
@@ -117,20 +179,72 @@ for (const c of CASES) {
   if (!ok2) failures.push("required but absent");
 }
 
-// expected failure: D1 fixed (no tolerated difference) is an XPASS, and a different reason is a failure
+// digest staging (contract §2.5): v2 required but absent, and v2 present while still marked absent
 {
-  const entry = EXPECT.expected.d1;
+  const f = [], g = [], q = [];
+  digestStatus({ v2: false }, { ...EXPECT, digest: { ...EXPECT.digest, v2: "required" } }, f);
+  digestStatus({ v2: true }, { ...EXPECT, digest: { ...EXPECT.digest, v2: "absent" } }, g);
+  digestStatus({ v2: false }, { ...EXPECT, digest: { ...EXPECT.digest, v2: "absent" } }, q);
+  const ok = f.length === 1 && g.length === 1 && g[0].includes("required") && !q.length;
+  console.log("M13 control " + (ok ? "caught " : "MISSED ") + "v2 digest required but absent, and present while marked absent -> " + JSON.stringify([...f, ...g]).slice(0, 200));
+  if (!ok) failures.push("digest staging");
+}
+
+// ratchets (contract §7): a sum above its committed value fails; a missing family fails once required, not while pending
+{
+  const fam = { ledger: { sums: { evaluated: 10, cellsRead: 5 } } };
+  const f = [], g = [], q = [];
+  ratchetCheck(fam, { families: { ledger: { evaluated: 9, cellsRead: 5 } } }, EXPECT, f);
+  ratchetCheck(fam, { families: {} }, { ...EXPECT, ratchets: "required" }, g);
+  const pending = ratchetCheck(fam, { families: {} }, { ...EXPECT, ratchets: "pending" }, q);
+  const ok = f.length === 1 && f[0].includes("evaluated 10 > committed 9") && g.length === 1 && !q.length && pending.length === 1;
+  console.log("M13 control " + (ok ? "caught " : "MISSED ") + "a work sum over its ratchet, and a family with no committed sums once required -> " + JSON.stringify([...f, ...g]).slice(0, 200));
+  if (!ok) failures.push("ratchets");
+}
+
+// D1 and the literal values (contract §3.3, §4), on hand-built states: since DAV-25 PR 2 the engine
+// gives D1 in sheet order, so the entered-order state exists only as main's engine left it.
+{
+  const NUM1 = ["number", "3ff0000000000000"], SPILL = ["error", "#SPILL!"];
+  /** A snapshot whose first tab holds \`cells\` ({ref: [value, spill, display]}). */
+  const state = (cells) => {
+    const at = Object.entries(cells).map(([ref, v]) => [ref.charCodeAt(0) - 64, +ref.slice(1), v]);
+    const width = Math.max(...at.map((a) => a[0]));
+    const rows = [...new Set(at.map((a) => a[1]))].sort((a, b) => a - b).map((r) => {
+      const line = [r, [], [], [], [], []];
+      for (let c = 1; c <= width; c++) {
+        const [value, spill, display] = at.find((a) => a[0] === c && a[1] === r)?.[2] ?? [["blank"], null, ""];
+        line[1].push(value); line[2].push(null); line[3].push(display); line[4].push("General"); line[5].push(spill);
+      }
+      return line;
+    });
+    return { grid: { 1: { left: 1, rows } } };
+  };
+  const sheetOrder = state({ C1: [NUM1, { rows: 3, cols: 1 }, "1"], A3: [SPILL, null, "#SPILL!"] });
+  const enteredOrder = state({ C1: [SPILL, null, "#SPILL!"], A3: [NUM1, { rows: 1, cols: 3 }, "1"] });
+  const entry = { status: "expected-failure", mustFail: true, reason: "d1-anchor-order", flips: "control" };
+  const check = (name, ok, detail = "") => {
+    console.log("M13 control " + (ok ? "caught " : "MISSED ") + name + (detail ? " -> " + JSON.stringify(detail).slice(0, 200) : ""));
+    if (!ok) failures.push(name);
+  };
   const xpass = { failures: [], tolerated: [] };
   checkExpected({ id: "d1" }, entry, xpass);
-  const ok = xpass.failures.length === 1 && xpass.failures[0].what.startsWith("XPASS");
-  console.log("M13 control " + (ok ? "caught " : "MISSED ") + "D1 passes while marked expected-failure (XPASS)");
-  if (!ok) failures.push("xpass");
-  const rec = await runHistory(H, history(SEED, "literal", 0), {});
-  const other = { failures: [], tolerated: rec.tolerated, toleratedState: { ...rec.toleratedState, tx: 2 } };
+  check("an expected failure that passes (XPASS)", xpass.failures.length === 1 && xpass.failures[0].what.startsWith("XPASS"));
+  const other = { failures: [], tolerated: [{}], toleratedState: { live: sheetOrder, replay: sheetOrder, tx: 3 } };
   checkExpected({ id: "d1" }, entry, other);
-  const ok2 = other.failures.length === 1 && other.failures[0].what.includes("another reason");
-  console.log("M13 control " + (ok2 ? "caught " : "MISSED ") + "D1 fails for a reason other than the stated one");
-  if (!ok2) failures.push("other reason");
+  const stated = { failures: [], tolerated: [{}], toleratedState: { live: enteredOrder, replay: sheetOrder, tx: 3 } };
+  checkExpected({ id: "d1" }, entry, stated);
+  check("an expected failure for a reason other than the stated one", other.failures.length === 1 && other.failures[0].what.includes("another reason") && !stated.failures.length);
+  const lost = winnerCheck({ id: "d1" }, enteredOrder), won = winnerCheck({ id: "d1" }, sheetOrder);
+  check("D1 in entered order breaks decision A (sheet order wins)", EXPECT.decided?.d1?.winner === "sheet-order" && lost !== null && won === null, lost);
+  const book = (b2, c1, c2, c3) => state({ B2: [["blank"], null, b2], C1: [["blank"], null, c1], C2: [["blank"], null, c2], C3: [["blank"], null, c3] });
+  const id = { id: "leftover-circ" };
+  const held = valuesCheck(id, book("#CIRC!", "#CIRC!", "", ""));
+  const fixed = valuesCheck(id, book("7", "1", "2", "3"));
+  const changed = valuesCheck(id, book("5", "1", "2", "3"));
+  const fresh = valuesCheck({ id: "leftover-circ-fresh" }, book("#CIRC!", "#CIRC!", "", ""));
+  check("a known deviation that is fixed, or changes, and a blocking value that is wrong",
+    held === null && fixed?.startsWith("FIXED") && changed?.includes("changed") && fresh?.includes("expected"), [fixed, changed, fresh]);
 }
 
 console.log("M13 controls: " + failures.length + " missed");

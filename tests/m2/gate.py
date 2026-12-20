@@ -5,8 +5,10 @@ import itertools
 import json
 import os
 import random
+import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -37,6 +39,16 @@ TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
 EMPTY = {"sheets": [[1, "Sheet1"]], "cells": []}
 BLANK = ["blank"]
 PROFILE = "debug"
+REGISTER = ROOT / "tests/m13/deviations.toml"
+# M13 §4.1: history name -> {batch: class} where pristine's live order departs from canonical order
+DEPARTURES = {}
+CLASSES = {c["id"] for c in tomllib.loads(REGISTER.read_text())["class"]}
+
+
+def graded(record):
+    """The state the candidate must give: pristine's live state, or for a departure in a registered
+    class (tests/m13/deviations.toml) the canonical-order state that decision A decided."""
+    return record["canonical"] if record.get("departure") in CLASSES else record["state"]
 
 
 def wire(x):
@@ -146,7 +158,9 @@ def oracle_phase(case, directory):
             equal(next(replays), result, f"oracle replay {i}")
             if case["name"] == "wire-vector" and tx == 2:
                 wire_selftest(previous, state, batch, set(map(tuple, result["formulas"])))
-        cells = indexed(state)
+        if departure := result.get("departure"):
+            DEPARTURES.setdefault(case["name"], {})[i] = departure
+        cells = indexed(graded(result))
         if probes := case.get("formula_probes"):
             stored = set(map(tuple, result["formulas"]))
             for target, probe in probes.items():
@@ -169,6 +183,43 @@ def oracle_phase(case, directory):
         expected = [r for i, r in enumerate(records(out))
                     if i >= cut or not batches[i].get("reject")]
         equal(list(records(replay)), expected, "oracle resume from journal prefix")
+
+
+def committed_seed():
+    return int(re.search(r"^committed_seed M2_SEED (\d+) ", (ROOT / "scripts/seeds.sh").read_text(), re.M).group(1))
+
+
+def audit_departures(departures, register, committed):
+    """M13 §4.1: check where pristine's live order departs from the canonical oracle against the register.
+    Returns (problems, report lines)."""
+    classes = {c["id"]: set(c.get("m2", [])) for c in register["class"]}
+    problems, lines = [], []
+    for name, batches in sorted(departures.items()):
+        found = set(batches.values())
+        lines.append(f"{name}: batches {sorted(batches)} {sorted(found)}"
+                     + ("" if found <= classes.keys() else " (unclassified batches are graded against pristine's live order)"))
+        for cls in sorted(found & classes.keys()):
+            if committed and name not in classes[cls]:
+                problems.append(f"{name}: departs ({cls}) but tests/m13/deviations.toml does not list it")
+    if committed:
+        for cls, names in sorted(classes.items()):
+            for name in sorted(names):
+                if cls not in set(departures.get(name, {}).values()):
+                    problems.append(f"{name}: listed under {cls} in tests/m13/deviations.toml but no longer departs (stale)")
+    return problems, lines
+
+
+def audit_controls(register):
+    """The audit fails an unclassified departure, an unlisted one and a stale entry, and passes the register."""
+    reg = {"class": [{"id": "collision-winner", "m2": ["a"]}, {"id": "draw-position", "m2": []}]}
+    return (audit_departures({"a": {3: "collision-winner"}}, reg, True)[0] == []
+            and len(audit_departures({"a": {3: "collision-winner"}, "b": {1: "draw-position"}}, reg, True)[0]) == 1
+            and audit_departures({"a": {3: "collision-winner"}, "c": {2: "unclassified"}}, reg, True)[0] == []
+            and audit_departures({"a": {3: "collision-winner"}, "b": {1: "draw-position"}}, reg, False)[0] == []
+            and graded({"state": 1, "canonical": 2, "departure": "collision-winner"}) == 2
+            and graded({"state": 1, "canonical": 2, "departure": "unclassified"}) == 1
+            and len(audit_departures({}, reg, True)[0]) == 1
+            and {c["id"] for c in register["class"]} == {"collision-winner", "draw-position"})
 
 
 def check_diff(raw, before, after, batch, tx, formulas):
@@ -243,7 +294,7 @@ def candidate_phase(case, directory):
     live = directory / "live"
     run("candidate", probes, map(request, batches), live)
     for i, (oracle, actual) in enumerate(zip(records(directory / "oracle"), records(live), strict=True)):
-        state = oracle["state"]
+        state = graded(oracle)
         if actual["state"] != state:
             have, want = indexed(actual["state"]), indexed(state)
             for p in sorted(have.keys() | want.keys()):
@@ -278,7 +329,7 @@ def candidate_phase(case, directory):
     previous = EMPTY
     tx = 0
     for batch, oracle, actual in zip(batches, records(directory / "oracle"), records(live), strict=True):
-        state = oracle["state"]
+        state = graded(oracle)
         if not batch.get("reject"):
             tx += 1
             check_diff(actual["diff"], previous, state, batch, tx, set(map(tuple, oracle["formulas"])))
@@ -374,6 +425,16 @@ def main():
                 oracle_phase(case, directory)
             except Exception as err:
                 raise RuntimeError(f"oracle: {case['name']} (M2_SEED={seed})") from err
+        register = tomllib.loads(REGISTER.read_text())
+        if not audit_controls(register):
+            raise AssertionError("M13 departure audit: its controls did not fail as expected")
+        problems, lines = audit_departures(DEPARTURES, register, seed == committed_seed() and not args.history)
+        for line in lines:
+            print(f"M2 {PROFILE} departure from pristine's live order (M13 §4.1): {line}", flush=True)
+        if problems:
+            raise AssertionError("M13 departure audit (tests/m13/deviations.toml): " + "; ".join(problems))
+        print(f"M2 {PROFILE} departures: {sum(1 for b in DEPARTURES.values() if set(b.values()) & CLASSES)} histories "
+              f"graded against canonical order in a registered class, every one listed", flush=True)
         ambient = None if args.history else host_isolation.reference(PROFILE)
         print(f"M2 {PROFILE} oracle OK: {len(suite)} workbook histories; full snapshots, witnesses and SQLite replay", flush=True)
         if args.oracle_only:

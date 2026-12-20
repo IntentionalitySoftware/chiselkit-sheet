@@ -87,6 +87,9 @@ def scenarios():
                [("B1", "#SPILL!"), ("C1", 1), ("A2", "#CIRC!"), ("C2", None)]),
         _batch([_set("B1", "=SEQUENCE(1,2,C2)")],
                [("B1", "#SPILL!"), ("A2", "#CIRC!"), ("C2", None)]),
+        # Decision A (docs/contracts/m13.md §4.1, collision-winner): C1 and A2 both want C2, which
+        # neither held; C1 is first in sheet order, so it spills C1:C2 and A2 reads C2 = 2 and is 0,
+        # as on a fresh sheet. Pristine's live order gave A2 #CIRC!.
         _batch([_set("F4", "1")],
-               [("B1", "#SPILL!"), ("A2", "#CIRC!"), ("C2", 2)]),
+               [("B1", "#SPILL!"), ("A2", 0), ("C2", 2)]),
     )

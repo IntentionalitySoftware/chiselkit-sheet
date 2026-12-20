@@ -1,12 +1,32 @@
 --- a/crates/engine-base/src/evaluation.rs
 +++ b/crates/engine-base/src/evaluation.rs
-@@ -589,3 +589,4 @@
+@@ -35,4 +35,7 @@
+ //!
+-//! The order of the anchors survives across evaluations, so a sheet that
+-//! needed restarts once evaluates in a single pass afterwards.
++//! Every evaluation starts from the natural order of the anchors, whatever
++//! order an earlier evaluation arrived at, so the result is a function of the
++//! sheet alone and not of the order in which its formulas were entered. When
++//! two arrays claim a cell that neither held, the one first in natural order
++//! gets it. A sheet that needs restarts needs them on every evaluation.
+ //!
+@@ -375,6 +378,5 @@
+ pub(crate) struct Evaluation {
+-    /// The dynamic anchors, in the order in which they are evaluated. Kept
+-    /// across evaluations: the order the restarts arrived at stays, so the
+-    /// next evaluation needs no restart. New anchors are appended in natural
+-    /// `(sheet, row, column)` order.
++    /// The dynamic anchors, in the order in which they are evaluated. Reset
++    /// to natural `(sheet, row, column)` order at the start of every
++    /// evaluation, then reordered by its restarts.
+     pub(crate) anchor_order: Vec<CellReferenceIndex>,
+@@ -589,3 +591,4 @@
      fn sheets_with_formulas(&self) -> impl Iterator<Item = (u32, &Worksheet)> {
 -        self.workbook
 +        let sheets = self
 +            .workbook
              .worksheets
-@@ -594,3 +595,11 @@
+@@ -594,3 +597,11 @@
              .filter(|(_, worksheet)| !worksheet.shared_formulas.is_empty())
 -            .map(|(sheet, worksheet)| (sheet as u32, worksheet))
 +            .map(|(sheet, worksheet)| (sheet as u32, worksheet));
@@ -19,7 +39,27 @@
 +        };
 +        sheets
      }
-@@ -856,2 +865,8 @@
+@@ -692,11 +703,11 @@
+ 
+-    /// Brings `anchor_order` in line with the dynamic anchors that exist now,
+-    /// given in natural order: anchors that are gone are dropped, new ones are
+-    /// appended in natural order, the rest keep their relative order.
++    /// Starts `anchor_order` from the dynamic anchors that exist now, given in
++    /// natural order, which is the order a freshly loaded model has.
+     fn sync_anchor_order(&mut self, current: Vec<CellReferenceIndex>) {
+-        let current_set: HashSet<CellReferenceIndex> = current.iter().copied().collect();
+-        let order = &mut self.evaluation.anchor_order;
+-        order.retain(|anchor| current_set.contains(anchor));
+-        let known: HashSet<CellReferenceIndex> = order.iter().copied().collect();
+-        order.extend(current.into_iter().filter(|a| !known.contains(a)));
++        self.evaluation.anchor_order = current;
++    }
++
++    /// The dynamic anchors in the order the last evaluation ran them.
++    pub fn anchor_order(&self) -> &[CellReferenceIndex] {
++        &self.evaluation.anchor_order
+     }
+@@ -856,2 +867,8 @@
          match self.evaluation.cells.get(&key) {
 +            // M5-EVAL-1 (b): a cell already on a cycle reads as #CIRC!; only
 +            // re-entering a formula not yet on one closes a new loop.
@@ -28,17 +68,17 @@
 +                return circular_reference(cell_reference);
 +            }
              Some(CellState::Evaluating) => {
-@@ -874,3 +889,3 @@
+@@ -874,3 +891,3 @@
          }
 -        let result = self.run_top(cell_reference, cell);
 +        let result = self.run_top(cell_reference, cell, false);
          if self.evaluation.depth > 0 || !self.evaluation.unwinding {
-@@ -920,3 +935,3 @@
+@@ -920,3 +937,3 @@
                      Some(cell) => {
 -                        self.run_top(top, cell);
 +                        self.run_top(top, cell, true);
                      }
-@@ -938,4 +953,12 @@
+@@ -938,4 +955,12 @@
      /// A read that closes a loop through it is then still a cycle.
 -    fn run_top(&mut self, cell_reference: CellReferenceIndex, cell: FormulaCell) -> CalcResult {
 +    fn run_top(
@@ -52,7 +92,7 @@
 +        #[cfg(feature = "tier0_calc")]
 +        crate::host_entropy::begin_run(cell_reference);
          // A formula can attach a link to its cell as it runs (HYPERLINK). A
-@@ -947,3 +970,8 @@
+@@ -947,3 +972,8 @@
          self.evaluation.depth += 1;
 -        let result = if self.evaluation.circular.contains(&key) {
 +        // M5-EVAL-1 (c): a replayed cell found on a cycle still runs its

@@ -8,10 +8,11 @@
 //   cold-strict (restore with every delta), lazy (the M12 one-evaluation replay), snapshot+tail
 //   (strict and lazy, from a checkpoint taken earlier), forced-snapshot (a checkpoint of now, strict
 //   and lazy). With the Builder's work counters (contract §6) it also checks fallback coverage, the
-//   work-count ratchets and that no partial pass commits a #CIRC!.
+//   work-count ratchets and that no partial pass commits a #CIRC!. With a v2 digest (contract §5 B1)
+//   it also replays a history whose rows mix v1 and v2 digests (contract §2.5).
 //
 //   node|bun tests/m13/gate.mjs --host wasm:<engine.wasm>|native:<m13-native> [--only a,b] [--scale n]
-//        [--seed n] [--out report.json] [--lock check|write|skip] [--quiet]
+//        [--seed n] [--out report.json] [--lock check|write|skip] [--quiet] [--digest-probe]
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -137,7 +138,7 @@ function statusOf(h) {
 }
 
 /** Runs one history; resolves to its record. `faults` lets the controls (controls.mjs) wrap the candidate. */
-export async function runHistory(H, h, { faults = null, counters = false, log = () => {} } = {}) {
+export async function runHistory(H, h, { faults = null, counters = false, mixed = false, log = () => {} } = {}) {
   const started = performance.now();
   const spec = FAMILIES[h.family];
   const small = h.family !== "fixture-dcf" && h.family !== "fixtures";
@@ -148,7 +149,8 @@ export async function runHistory(H, h, { faults = null, counters = false, log = 
   const record = { id: h.id, family: h.family, txs: h.txs.length, committed: 0, refused: 0, failures: [], tolerated: [], legs: {},
     work: { counted: 0, incremental: 0, fallbacks: {}, sums: {} }, fingerprint: null };
   const hash = createHash("sha256");
-  const ref = await H.open();
+  const ref0 = await H.open();
+  const ref = faults?.wrapRef ? faults.wrapRef(ref0) : ref0;
   const cand0 = await H.open();
   const cand = faults?.wrap ? faults.wrap(cand0) : cand0;
   const fresh = [];
@@ -166,6 +168,9 @@ export async function runHistory(H, h, { faults = null, counters = false, log = 
     const rh = (await replay.call({ op: "restore", base, deltas: [] })).handle;
     const snaps = [];
     const blocked = statusOf(h);
+    // contract §2.5: rows before the switch record v1 digests, as a Worker upgraded at the middle would
+    const switchAt = middle + 1;
+    mixed = mixed && !blocked;
     for (let k = 0; k < h.txs.length; k++) {
       const tx = h.txs[k];
       const a = request(tx, handle, REFERENCE), b = request(tx, handle, CANDIDATE);
@@ -199,7 +204,13 @@ export async function runHistory(H, h, { faults = null, counters = false, log = 
           }
         } else fail({ leg: "work", tx: k, what: "work counters answered " + clip(w) });
       }
-      journal.push({ delta: ok.delta, file: a.file, k, clock: tx.clock_ms, seed: tx.seed });
+      const row = { delta: ok.delta, file: a.file, k, clock: tx.clock_ms, seed: tx.seed };
+      if (mixed) {
+        const f = await mixedRow(ref, cand, handle, db, k, switchAt, journal.at(-1), row);
+        leg("digest-mixed");
+        if (f) { fail(f); return record; }
+      }
+      journal.push(row);
       const rr = await replay.attempt({ op: "replay", handle: rh, delta: ok.delta }, a.file);
       const dr = rr.ok === null ? await replay.call({ op: "digest", handle: rh }) : null;
       leg("stream");
@@ -218,13 +229,24 @@ export async function runHistory(H, h, { faults = null, counters = false, log = 
       const refLive = await snapshot(ref, handle);
       const dl = snapshotDiff(refLive, live);
       if (dl) { fail({ leg: "live", tx: k, what: "read grid", ...dl }); return record; }
+      const lost = k === h.txs.length - 1 && !blocked ? winnerCheck(h, live) : null;
+      if (lost) { fail({ leg: "winner", tx: k, what: lost }); return record; }
+      const wrong = k === h.txs.length - 1 && !blocked ? valuesCheck(h, live) : null;
+      if (wrong) { fail({ leg: "values", tx: k, what: wrong }); return record; }
+      if (k === h.txs.length - 1 && EXPECT.values?.[h.id]?.status === "known-deviation") record.known = EXPECT.values[h.id].defect;
       const strict = literal || k === h.txs.length - 1 || (k >= middle && k < middle + stride);
+      if (mixed && strict) {
+        const f = await mixedRebuilds(open, base, journal, snaps, k);
+        leg("digest-mixed");
+        if (f) { fail(f); return record; }
+      }
       for (const rebuild of await rebuilds(open, base, journal, snaps, cand, handle, tx, strict)) {
         leg(rebuild.leg);
         const d = snapshotDiff(live, rebuild.snap);
         if (!d) continue;
         const f = { leg: rebuild.leg, tx: k, ...d };
         if (blocked) { record.tolerated.push(f); continue; }
+        if (freshAllowed(h, rebuild, d)) { record.lazyFallbacks = (record.lazyFallbacks ?? 0) + 1; continue; }
         if (rebuild.leg.includes("lazy") && d.what === "digest" && (EXPECT.lazyAllowed[h.id] || EXPECT.lazyAllowed[h.family] || circOnly(live, rebuild.snap))) {
           // A lazy rebuild whose digest differs is discarded by the Worker, which then replays
           // strictly (m12 §10): slower, never wrong. Allowed only where expect.json names the case;
@@ -241,11 +263,22 @@ export async function runHistory(H, h, { faults = null, counters = false, log = 
   } catch (error) {
     fail({ leg: "harness", what: String(error?.stack ?? error).slice(0, 600) });
   } finally {
-    for (const e of [ref, cand0, ...fresh]) e.close();
+    for (const e of [ref0, cand0, ...fresh]) e.close();
     record.fingerprint = hash.digest("hex");
     record.ms = Math.round(performance.now() - started);
   }
   return record;
+}
+
+/**
+ * Contract §3.3: for a known deviation whose live value is wrong (expect.json \`values\`, with
+ * \`fresh\`), a non-strict rebuild that evaluates the current sheet from scratch may differ in its
+ * digest, but only if it shows exactly the correct cells. The Worker then replays strictly.
+ */
+function freshAllowed(h, rebuild, d) {
+  const entry = EXPECT.values?.[h.id];
+  if (entry?.status !== "known-deviation" || !entry.fresh || d.what !== "digest" || rebuild.leg === "cold-strict") return false;
+  return valuesCheck(h, rebuild.snap, { [h.id]: { status: "blocking", cells: entry.correct } }) === null;
 }
 
 /**
@@ -259,20 +292,65 @@ function circOnly(live, other) {
     JSON.stringify([live.inspect, live.facts]) === JSON.stringify([other.inspect, other.facts]);
 }
 
+/** A strict rebuild from `start` (nothing, or a checkpoint) plus the journal rows from `from`. */
+const strictRebuild = (open, base, journal) => async (start, from) => {
+  const e = await open();
+  let h;
+  if (!journal.some((j) => j.file)) h = (await e.call({ op: "restore", base, deltas: journal.slice(from).map((j) => j.delta), ...start })).handle;
+  else {
+    h = (await e.call({ op: "restore", base, deltas: [], ...start })).handle;
+    for (const j of journal.slice(from)) await e.call({ op: "replay", handle: h, delta: j.delta }, j.file);
+  }
+  return { e, h };
+};
+
+const digestOf = (e, handle, version) => e.call({ op: "digest", handle, version });
+
+/**
+ * Contract §2.5, per committed row: the candidate's v1 digest equals the reference's, its default
+ * digest is its v2 digest, and v1 and v2 agree on whether the row changed anything (so the upgrade
+ * is the only change of digest without a change of value). Records the row's version and digest.
+ */
+async function mixedRow(ref, cand, handle, digest, k, switchAt, prev, row) {
+  const [v1, v2, r1] = [await digestOf(cand, handle, 1), await digestOf(cand, handle, 2), await digestOf(ref, handle, 1)];
+  Object.assign(row, { v1, v2, version: k < switchAt ? 1 : 2 });
+  row.recorded = row.version === 1 ? v1 : v2;
+  if (v1 !== r1) return { leg: "digest-mixed", tx: k, what: "v1 digest", reference: r1, candidate: v1 };
+  if (v2 !== digest) return { leg: "digest-mixed", tx: k, what: "the default digest is not the v2 digest", reference: v2, candidate: digest };
+  if (v1 === v2) return { leg: "digest-mixed", tx: k, what: "v1 and v2 digests are the same string", candidate: v1 };
+  if (prev && (prev.v1 !== v1) !== (prev.v2 !== v2)) {
+    return { leg: "digest-mixed", tx: k, what: "v1 and v2 disagree on whether the row changed a value", reference: (prev.v1 !== v1 ? "v1 changed" : "v1 unchanged"), candidate: (prev.v2 !== v2 ? "v2 changed" : "v2 unchanged") };
+  }
+  return null;
+}
+
+/**
+ * Contract §2.5, at cold points: a cold open verifies the head row with the version that row
+ * recorded and still computes v1; a snapshot written before the switch verifies with v1, and its
+ * tail of v2 rows ends at the head's recorded digest.
+ */
+async function mixedRebuilds(open, base, journal, snaps, k) {
+  const strictFrom = strictRebuild(open, base, journal);
+  const last = journal.at(-1);
+  let r = await strictFrom({}, 0);
+  const [head, v1] = [await digestOf(r.e, r.h, last.version), await digestOf(r.e, r.h, 1)];
+  if (head !== last.recorded) return { leg: "digest-mixed", tx: k, what: "cold open: the head row's recorded v" + last.version + " digest", reference: last.recorded, candidate: head };
+  if (v1 !== last.v1) return { leg: "digest-mixed", tx: k, what: "cold open: v1 digest", reference: last.v1, candidate: v1 };
+  const snap = snaps.filter((s) => s.at < journal.length && journal[s.at - 1].version === 1).at(-1);
+  if (!snap) return null;
+  const at = journal[snap.at - 1];
+  r = await strictFrom({ checkpoint: snap.checkpoint }, journal.length);
+  const restored = await digestOf(r.e, r.h, 1);
+  if (restored !== at.recorded) return { leg: "digest-mixed", tx: k, what: "snapshot from a v1 row (tx " + at.k + "): v1 digest", reference: at.recorded, candidate: restored };
+  r = await strictFrom({ checkpoint: snap.checkpoint }, snap.at);
+  const tail = await digestOf(r.e, r.h, last.version);
+  if (tail !== last.recorded) return { leg: "digest-mixed", tx: k, what: "v1 snapshot plus tail: the head row's recorded v" + last.version + " digest", reference: last.recorded, candidate: tail };
+  return null;
+}
+
 async function rebuilds(open, base, journal, snaps, cand, handle, tx, strict) {
   const out = [];
-  const deltas = journal.map((j) => j.delta);
-  const hasFile = journal.some((j) => j.file);
-  const strictFrom = async (start, from) => {
-    const e = await open();
-    let h;
-    if (!hasFile) h = (await e.call({ op: "restore", base, deltas: deltas.slice(from), ...start })).handle;
-    else {
-      h = (await e.call({ op: "restore", base, deltas: [], ...start })).handle;
-      for (const j of journal.slice(from)) await e.call({ op: "replay", handle: h, delta: j.delta }, j.file);
-    }
-    return { e, h };
-  };
+  const strictFrom = strictRebuild(open, base, journal);
   const lazyFrom = async (start, from) => {
     const e = await open();
     const h = (await e.call({ op: "restore", base, deltas: [], ...start, lazy: true })).handle;
@@ -327,6 +405,45 @@ const reasons = {
   },
 };
 
+/**
+ * Decision A (David Turner, 2026-12-20): in a collision the spill first in sheet order (sheet
+ * position, row, column) wins. Once D1 blocks, its live session must show it after the last write:
+ * C1 (row 1) spills 3×1 and A3 is #SPILL!. Null when it does or when no winner is recorded.
+ */
+export function winnerCheck(h, live) {
+  const entry = EXPECT.decided?.[h.id];
+  if (h.id !== "d1" || entry?.winner !== "sheet-order") return null;
+  const [c1, a3] = [cellOf(live, 1, 1, 3), cellOf(live, 1, 3, 1)];
+  return spills(c1, 3, 1) && isSpillError(a3.value) ? null : "decision A (sheet order wins): live C1 " + clip(c1) + " A3 " + clip(a3) + ", expected C1 spilling 3×1 and A3 #SPILL!";
+}
+
+/** The display text of `ref` (A1 on the first tab) in a snapshot. */
+export function textOf(snap, ref) {
+  const [, col, row] = /^([A-Z]+)(\d+)$/.exec(ref);
+  const c = [...col].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+  const g = snap.grid[1];
+  const line = g?.rows.find((x) => x[0] === +row);
+  return line?.[3]?.[c - g.left] ?? "";
+}
+
+/**
+ * Contract §3.3: the live values a literal history must end with (expect.json `values`). A
+ * blocking entry must match. A known deviation must keep its recorded wrong values: the correct
+ * ones mean it is fixed and the entry must flip, anything else is a new change. Null when it holds.
+ */
+export function valuesCheck(h, live, values = EXPECT.values) {
+  const entry = values?.[h.id];
+  if (!entry) return null;
+  const got = Object.fromEntries(Object.keys(entry.cells).map((ref) => [ref, textOf(live, ref)]));
+  const same = (want) => Object.entries(want).every(([ref, v]) => got[ref] === v);
+  if (same(entry.cells)) return null;
+  if (entry.status === "known-deviation") {
+    if (entry.correct && same(entry.correct)) return "FIXED: " + h.id + " now gives the correct " + clip(entry.correct) + "; set its status to blocking with those cells in tests/m13/expect.json (" + entry.fix + ")";
+    return "known deviation " + h.id + " changed: got " + clip(got) + ", recorded " + clip(entry.cells) + ", correct " + clip(entry.correct);
+  }
+  return h.id + " values: got " + clip(got) + ", expected " + clip(entry.cells);
+}
+
 /** Whether the engine answers the contract §6 work counters (Builder interface W1). */
 export async function probeCounters(H) {
   const e = await H.open();
@@ -336,6 +453,44 @@ export async function probeCounters(H) {
     const w = await e.attempt({ op: "work", handle: h });
     return w.ok ? w.ok : null;
   } finally { e.close(); }
+}
+
+/** Whether the engine has a v2 digest (contract §5 B1): `digest` with `version` 1 and 2 answer different strings. */
+export async function probeDigest(H) {
+  const e = await H.open();
+  try {
+    const h = (await e.call({ op: "create", clock_ms: "0", seed: "1" })).handle;
+    await e.call({ op: "apply2", handle: h, entries: [{ ref: "Sheet1!A1", input: "1" }], unbounded: false, clock_ms: "1", seed: "1" });
+    const [v1, v2] = [await e.attempt({ op: "digest", handle: h, version: 1 }), await e.attempt({ op: "digest", handle: h, version: 2 })];
+    return { v2: typeof v1.ok === "string" && typeof v2.ok === "string" && v1.ok !== v2.ok };
+  } finally { e.close(); }
+}
+
+/** Contract §2.5 staging: whether the mixed-digest leg runs, and what expect.json `digest.v2` demands. */
+export function digestStatus(probe, expect, failures) {
+  const want = expect.digest?.v2 ?? "absent";
+  if (!probe.v2) {
+    if (want === "required") failures.push("digest: expect.json requires a v2 digest (" + expect.digest.flips + "), but digest version 2 answers the v1 digest");
+    return "SKIPPED: the engine has no v2 digest (contract §5 B1, " + (expect.digest?.flips ?? "DAV-25 PR 7") + ")";
+  }
+  if (want !== "required") failures.push("digest: the engine has a v2 digest, so set digest.v2 to \"required\" in tests/m13/expect.json (" + expect.digest?.flips + ")");
+  return "v2 present: mixed v1/v2 rows checked";
+}
+
+/** Contract §7: per family, a work sum above its committed value fails; a family with none fails once ratchets are required. */
+export function ratchetCheck(byFamily, ratchets, expect, failures) {
+  const lines = [];
+  const required = expect.ratchets === "required";
+  for (const [family, f] of Object.entries(byFamily)) {
+    const committed = ratchets.families?.[family];
+    if (!committed) {
+      if (required) failures.push("ratchet: no committed counts for " + family + "; measured " + JSON.stringify(f.sums) + " (the Gatekeeper commits them in tests/m13/ratchets.json)");
+      else lines.push("PENDING " + family + " " + JSON.stringify(f.sums));
+      continue;
+    }
+    for (const [k, v] of Object.entries(f.sums)) if (committed[k] !== undefined && v > committed[k]) failures.push("ratchet: " + family + " " + k + " " + v + " > committed " + committed[k]);
+  }
+  return lines;
 }
 
 /** Contract §6: the share of committed transactions on the incremental path, per family. */
@@ -391,6 +546,7 @@ async function main() {
     return;
   }
   const H = host(opt("host") ?? "wasm:" + join(ROOT, "sheets/worker/dist/engine.wasm"));
+  if (flag("digest-probe")) { console.log((await probeDigest(H)).v2 ? "v2" : "v1"); return; }
   const failures = [];
   if (lockMode === "check") {
     const locked = new Set(readFileSync(lockFile, "utf8").trim().split("\n"));
@@ -399,14 +555,17 @@ async function main() {
   }
   const probe = await probeCounters(H);
   const counters = !!probe;
+  const digestProbe = await probeDigest(H);
+  const digest = digestStatus(digestProbe, EXPECT, failures);
+  const mixed = digestProbe.v2;
   if (flag("production") && counters) failures.push("the production engine answers the work op: contract §5 W1 compiles only in test builds");
   console.log("M13 " + runtime + " " + H.label + " seed " + seed + " scale " + scale + ": " + hists.length + " histories, " +
     hists.reduce((t, h) => t + h.txs.length, 0) + " transactions; work counters " + (counters ? "present " + clip(probe) : "absent (contract §6 W1: coverage and ratchets SKIPPED)"));
   const records = [];
   for (const h of hists) {
-    const rec = await runHistory(H, h, { counters });
+    const rec = await runHistory(H, h, { counters, mixed });
     records.push(rec);
-    const status = rec.failures.length ? "FAIL" : rec.tolerated.length ? "expected-failure" : "ok";
+    const status = rec.failures.length ? "FAIL" : rec.tolerated.length ? "expected-failure" : rec.known ? "known-deviation" : "ok";
     if (!quiet || rec.failures.length) {
       console.log("M13 " + status.padEnd(16) + h.id.padEnd(30) + " tx " + rec.committed + "/" + rec.txs + " refused " + rec.refused + (rec.lazyFallbacks ? " lazy-fallbacks " + rec.lazyFallbacks : "") +
         (rec.poisoned !== undefined ? " poisoned@" + rec.poisoned : "") + " legs " + JSON.stringify(rec.legs) + " " + rec.ms + " ms" +
@@ -414,6 +573,7 @@ async function main() {
     }
     for (const f of rec.failures) failures.push(h.id + ": " + clip(f));
     for (const t of rec.tolerated.slice(0, 2)) console.log("M13   tolerated " + h.id + ": " + clip(t));
+    if (rec.known && !rec.failures.length) console.log("M13   known deviation held " + h.id + ": " + rec.known);
     if (rec.failures.length && !flag("no-repro")) {
       const dir = join(ROOT, "target/m13/repro");
       mkdirSync(dir, { recursive: true });
@@ -433,18 +593,14 @@ async function main() {
   }
   const coverage = coverageCheck(byFamily, probe, EXPECT, failures);
   const ratchet = [];
-  if (counters && lockMode === "check") {
-    for (const [family, f] of Object.entries(byFamily)) {
-      const committed = RATCHETS.families?.[family];
-      if (!committed) { failures.push("ratchet: no committed counts for " + family + "; measured " + JSON.stringify(f.sums) + " (the Gatekeeper commits them in tests/m13/ratchets.json)"); continue; }
-      for (const [k, v] of Object.entries(f.sums)) if (committed[k] !== undefined && v > committed[k]) failures.push("ratchet: " + family + " " + k + " " + v + " > committed " + committed[k]);
-    }
-  } else ratchet.push(counters ? "SKIPPED: not the committed seed set" : "SKIPPED: no work counters (W1)");
+  if (counters && lockMode === "check") ratchet.push(...ratchetCheck(byFamily, RATCHETS, EXPECT, failures));
+  else ratchet.push(counters ? "SKIPPED: not the committed seed set" : "SKIPPED: no work counters (W1)");
   const totalMs = records.reduce((t, r) => t + r.ms, 0);
   const legs = {};
   for (const r of records) for (const [k, v] of Object.entries(r.legs)) legs[k] = (legs[k] ?? 0) + v;
   console.log("M13 coverage: " + coverage.join("; "));
   if (ratchet.length) console.log("M13 ratchets: " + ratchet.join("; "));
+  console.log("M13 digest: " + digest);
   console.log("M13 checks " + JSON.stringify(legs) + " in " + (totalMs / 1000).toFixed(1) + " s");
   if (opt("out")) {
     mkdirSync(dirname(opt("out")), { recursive: true });
