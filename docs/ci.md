@@ -24,7 +24,9 @@ byte for byte on the same runner, separately for native AArch64 and
 cross-compiled x86_64 Linux. See the [M5 tool setup](contracts/m5.md).
 
 `tiers` uses the pinned ARM64 tools and the same size ceilings, strict size
-ordering and zero-import checks. The runners reuse local Cargo downloads,
+ordering, zero-import and frame checks. It builds at `opt-level=2`, the
+production level since the speed build (David Turner, 2026-12-20), which
+compiles about 2.5 times longer than `z`; the job's 90-minute limit covers it. The runners reuse local Cargo downloads,
 not hosted target caches. At `98f9bc6`, all five optimized `.wasm` files and
 their Brotli outputs differed between x86_64 and ARM64 with the same pinned
 tools. For `tier3_xlsx`, Cargo's Wasm already differed before `wasm-opt`.

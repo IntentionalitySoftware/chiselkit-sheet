@@ -10,7 +10,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "wasm"))
-from build import BUILD, FEATURES, ROOT, TARGET, cmd, oracle
+from build import BUILD, FEATURES, OPT_LEVEL, ROOT, TARGET, cmd, oracle
 from books import books
 
 
@@ -41,7 +41,7 @@ def candidate(profile, opt):
     target = BUILD / "candidate-build"
     env = dict(os.environ, CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_RELEASE_LTO="true",
                CARGO_PROFILE_RELEASE_PANIC="abort", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1",
-               CARGO_PROFILE_RELEASE_OPT_LEVEL="z", CARGO_PROFILE_RELEASE_DEBUG="0",
+               CARGO_PROFILE_RELEASE_OPT_LEVEL=OPT_LEVEL, CARGO_PROFILE_RELEASE_DEBUG="0",
                CARGO_PROFILE_RELEASE_STRIP="none",
                RUSTFLAGS='--cfg getrandom_backend="unsupported" -Csymbol-mangling-version=v0')
     cmd("cargo", "build", "--quiet", *opt, "--target-dir", target, "--target", TARGET,
