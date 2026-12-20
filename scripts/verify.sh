@@ -6,11 +6,11 @@ export LC_ALL=C
 profiles=(debug release)
 scope=all
 case ${1:-} in
-    --m12-only|--m12-oracle-only|--m11-only|--m11-oracle-only|--m10-only|--m10-oracle-only|--m9b-only|--m9b-oracle-only|--m9-only|--m9-oracle-only|--m9-fuzz|--m8-only|--m7-only|--m7-oracle-only|--m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3) scope=${1#--}; shift ;;
+    --m13-only|--m12-only|--m12-oracle-only|--m11-only|--m11-oracle-only|--m10-only|--m10-oracle-only|--m9b-only|--m9b-oracle-only|--m9-only|--m9-oracle-only|--m9-fuzz|--m8-only|--m7-only|--m7-oracle-only|--m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3) scope=${1#--}; shift ;;
 esac
 if (( $# )); then
     if [[ $# != 2 || $1 != --profile || ! $2 =~ ^(debug|release)$ ]]; then
-        echo 'Usage: scripts/verify.sh [--m12-only|--m12-oracle-only|--m11-only|--m11-oracle-only|--m10-only|--m10-oracle-only|--m9b-only|--m9b-oracle-only|--m9-only|--m9-oracle-only|--m9-fuzz|--m8-only|--m7-only|--m7-oracle-only|--m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3] [--profile debug|release]' >&2
+        echo 'Usage: scripts/verify.sh [--m13-only|--m12-only|--m12-oracle-only|--m11-only|--m11-oracle-only|--m10-only|--m10-oracle-only|--m9b-only|--m9b-oracle-only|--m9-only|--m9-oracle-only|--m9-fuzz|--m8-only|--m7-only|--m7-oracle-only|--m6-only|--m6-oracle-only|--m5-only|--m5-oracle-only|--m4-only|--m2-frames-only|--through-m3] [--profile debug|release]' >&2
         exit 2
     fi
     profiles=("$2")
@@ -45,6 +45,7 @@ run_m7() {
     echo "M7 exit codes: model=$m7_model controls=$controls candidate=$candidate"
     ((m7_model == 0 && controls == 0 && candidate == 0))
 }
+if [[ $scope == m13-only ]]; then exec scripts/verify-m13.sh; fi
 if [[ $scope == m12-only ]]; then exec scripts/verify-m12.sh; fi
 if [[ $scope == m12-oracle-only ]]; then exec scripts/verify-m12.sh --oracle-only; fi
 if [[ $scope == m11-only ]]; then exec scripts/verify-m11.sh; fi
@@ -187,7 +188,7 @@ for profile in "${profiles[@]}"; do
     if (( context || metadata || isolation )); then failed=1; fi
 done
 if [[ $scope == through-m3 ]]; then exit "$failed"; fi
-m4=0; m5=0; m6=0; m7=0; m8=0; m9=0; m9b=0; m10=0; m11=0; m12=0
+m4=0; m5=0; m6=0; m7=0; m8=0; m9=0; m9b=0; m10=0; m11=0; m12=0; m13=0
 run_m4 || m4=$?
 scripts/verify-m5.sh || m5=$?
 scripts/verify-m6.sh || m6=$?
@@ -198,5 +199,6 @@ scripts/verify-m9b.sh || m9b=$?
 scripts/verify-m10.sh || m10=$?
 scripts/verify-m11.sh || m11=$?
 scripts/verify-m12.sh || m12=$?
-echo "Semantic gates: M3=$failed M4=$m4 M5=$m5 M6=$m6 M7=$m7 M8=$m8 M9=$m9 M9b=$m9b M10=$m10 M11=$m11 M12=$m12"
-((failed == 0 && m4 == 0 && m5 == 0 && m6 == 0 && m7 == 0 && m8 == 0 && m9 == 0 && m9b == 0 && m10 == 0 && m11 == 0 && m12 == 0))
+scripts/verify-m13.sh || m13=$?
+echo "Semantic gates: M3=$failed M4=$m4 M5=$m5 M6=$m6 M7=$m7 M8=$m8 M9=$m9 M9b=$m9b M10=$m10 M11=$m11 M12=$m12 M13=$m13"
+((failed == 0 && m4 == 0 && m5 == 0 && m6 == 0 && m7 == 0 && m8 == 0 && m9 == 0 && m9b == 0 && m10 == 0 && m11 == 0 && m12 == 0 && m13 == 0))

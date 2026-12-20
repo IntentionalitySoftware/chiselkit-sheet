@@ -1,0 +1,34 @@
+{
+  "incremental": "absent",
+  "expected": {
+    "d1": {
+      "status": "expected-failure",
+      "mustFail": true,
+      "reason": "d1-anchor-order",
+      "winner": "pending",
+      "flips": "DAV-25 PR 2, decision A"
+    },
+    "collisions": {
+      "status": "expected-failure",
+      "mustFail": false,
+      "reason": "d1-anchor-order",
+      "flips": "DAV-25 PR 2, decision A"
+    }
+  },
+  "lazyAllowed": {
+    "held-cells": "design §8: a spill grows into cells a spill later in sheet order already holds; one settle at the end cannot see the hold, the Worker discards the lazy result and replays strictly"
+  },
+  "minIncremental": {
+    "ledger": 0.85,
+    "volatile": 0.8,
+    "dynrefs": 0.75,
+    "generated": 0.75,
+    "report": 0.65,
+    "fixture-dcf": 0.55,
+    "fixtures": 0.5,
+    "wholecol": 0.4,
+    "spills": 0.25,
+    "structural": 0.2,
+    "cycles": 0.03
+  }
+}
