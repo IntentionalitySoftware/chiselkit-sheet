@@ -48,9 +48,11 @@ node tests/m5/wasm/oracle.mjs "$PWD/target/m5/oracle-js/m5_upstream_wasm.js" --j
 `--artifacts DIR` sets an **output** directory, default `target/m5/wasm/`.
 The gate invokes Cargo on the current workspace, package `engine-wasm`, cdylib
 `engine_wasm.wasm`, one build per feature combination with default features
-off. It forces release LTO, `opt-level=z`, one codegen unit, panic abort,
-named symbols, and the `getrandom_backend="unsupported"` cfg. Binaryen then
-runs `-Oz` on the named binary: the `.named.wasm` is for frame measurements;
+off. It forces release LTO, `opt-level=2` (`OPT_LEVEL`, the level the
+production Worker build uses in `sheets/worker/build.mjs`; `test_gate.py`
+fails if the two differ), one codegen unit, panic abort, named symbols, and
+the `getrandom_backend="unsupported"` cfg. Binaryen then runs `-Oz` on the
+named binary, as production does: the `.named.wasm` is for frame measurements;
 stripping its debug section gives the actual `.wasm` used by **all** hosts,
 the `.br` measurement and the other M5 gates. All five must have zero imports.
 The core four may not link the ZIP/XML adapter or export its entry point.
@@ -58,15 +60,37 @@ The core four may not link the ZIP/XML adapter or export its entry point.
 workbooks: the inputs contain deliberately stale cached values, and the
 independent XML reader checks both the live formula and corrected numeric value.
 
-### Frozen ceilings (bytes, Brotli generic, quality 11, lgwin 24)
+### Speed-build ceilings (David Turner, 2026-12-20)
+
+From DAV-25's speed build on, the engine compiles at `opt-level=2` instead of
+`z`: 1.35–2.3 times faster on Cloudflare for about 240 KB more
+(drive `plans/engine-size-and-speed.md`). David set the tier3_xlsx ceiling at
+**1,100,000 B**. The four core ceilings follow the rule this gate has always
+used: **ceiling = the measured size + the tier's frozen margin from the table
+below, rounded up to the next 1,000 B**. Measured on Linux x86_64 at
+`240266f` plus this change (CI's ARM64 builds run about 200 B larger):
+
+| Artifact | opt-level z (main `e3ab2c5`, CI) | opt-level 2, measured | Frozen margin | Sum | Ceiling |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tier0_calc | 209,975 | 256,174 | 35,785 | 291,959 | **292,000** |
+| tier1_table | 254,502 | 314,803 | 39,783 | 354,586 | **355,000** |
+| tier2_finance | 272,094 | 335,194 | 71,697 | 406,891 | **407,000** |
+| tier3_full | 448,138 | 543,627 | 47,023 | 590,650 | **591,000** |
+| tier3_xlsx | 791,552 | 1,033,443 | 68,260 | 1,101,703 | **1,100,000** (David's decision) |
+
+The same rule would give tier3_xlsx 1,102,000 B; David's 1,100,000 B stands.
+Strict monotonicity still holds. The sections below are the history of the
+earlier ceilings, all at `opt-level=z`.
+
+### Frozen ceilings at M5 (bytes, Brotli generic, quality 11, lgwin 24)
 
 | Artifact / Cargo feature | Spike probe | Spike real batch ABI, this gate | Baseline used | Margin | Ceiling |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| tier0_calc | 178,008 | 212,215 | 212,215 | 35,785 | **248,000** |
-| tier1_table | 218,807 | 251,217 | 251,217 | 39,783 | **291,000** |
-| tier2_finance | 222,454 | 255,303 | 255,303 | 71,697 | **327,000** |
-| tier3_full (core) | 410,754 | 438,918 | 449,977 | 47,023 | **497,000** |
-| tier3_xlsx (`tier3_full,xlsx_io`) | 586,745 | 619,740 | 619,740 | 68,260 | ~~688,000~~ **800,000** from M11 |
+| tier0_calc | 178,008 | 212,215 | 212,215 | 35,785 | 248,000 |
+| tier1_table | 218,807 | 251,217 | 251,217 | 39,783 | 291,000 |
+| tier2_finance | 222,454 | 255,303 | 255,303 | 71,697 | 327,000 |
+| tier3_full (core) | 410,754 | 438,918 | 449,977 | 47,023 | 497,000 |
+| tier3_xlsx (`tier3_full,xlsx_io`) | 586,745 | 619,740 | 619,740 | 68,260 | ~~688,000~~ ~~800,000~~ from M11 |
 
 The first column of measurements is the B4 `eval_a1` probe at spike `850c184`.
 The next is the same spike, remeasured through its `engine-wasm` batch JSON ABI
@@ -113,13 +137,51 @@ are in every tier. Measured at the lock (1a11f23) and then at the pin head (afaf
 | tier3_xlsx | 672,622 | 785,823 | +113,201 (all of M11) | 800,000 |
 
 The frame gate reads the stack-pointer decrements in **optimized** machine
-functions, not a source estimate. The three shared recursive frames
-(`evaluate_node_or_union`, `evaluate_node_in_context`, `evaluate_cell`) must
-be present and equal at every tier. `tier_dispatch` below full (or the
-`evaluate_function` implementation if retained) can be smaller but not larger
-than full dispatch. Tier3 must also match an independently rebuilt same-source
-control with its evaluator dispatch insertion removed, including
-`evaluate_function`. The B4 real batch ABI measured shared frames **432, 48,
+functions, not a source estimate. For each tier it records the three shared
+recursive frames (`evaluate_node_or_union`, `evaluate_node_in_context`,
+`evaluate_cell`), the dispatch frame (`tier_dispatch` below full,
+`evaluate_function` in full) and the **dispatch path**: the most shadow stack
+the dispatch and the functions it calls (direct calls, a cycle outside the
+recursive frames cut where it closes) hold before the recursion re-enters a
+recursive frame. A function that never moves the stack pointer holds 0 B; a
+recursive frame must have a prologue, and any other way of setting the stack
+pointer fails the gate. The rules:
+
+1. The three recursive frames are present and equal in every tier.
+2. Tier3_full's frames, dispatch frame and dispatch path equal an
+   independently rebuilt same-source control with its evaluator dispatch
+   insertion removed. At `opt-level=2` `evaluate_function` keeps everything in
+   locals (0 B) in both; a frame in one and not the other fails.
+3. A lower tier's dispatch path is at most full's plus its own dispatch
+   frame. Until the speed build the rule was "a lower tier's dispatch frame at
+   most full's", which no longer holds: at `opt-level=2` full's
+   `evaluate_function` calls its ~460 implementations out of line and holds
+   0 B, while a lower tier's `tier_dispatch` inlines its few implementations
+   and holds 320–336 B. On the whole path tier1 holds 1,344 B against full's
+   1,200 B, so the old rule is false at O2, not just mis-measured.
+4. The recursion guard binds by depth in every tier: engine-base's
+   `DEFAULT_MAX_DEPTH` (64) nested formulas of (recursive frames + dispatch
+   path) must fit in its `DEFAULT_MAX_STACK` (256 KiB), both read from
+   `crates/engine-base/src/evaluation.rs`. This is the protection the old
+   dispatch rule stood for, now checked directly in each tier: a tier whose
+   recursion would reach the byte bound before depth 64 fails.
+
+After the rules pass on the real build, the gate checks that they can fail on
+it: a recursive frame 16 B larger in tier0, a tier0 dispatch path 16 B over its
+allowance, a missing full dispatch, a stack guard 1 B too small for the largest
+tier, and each tier3_full entry 16 B off the ungated control must each be
+rejected. `test_gate.py` repeats them on a synthetic module, with the frameless
+dispatch and a nonstandard stack-pointer write.
+
+Measured, Linux x86_64 (B; per level = recursive frames + dispatch path; the
+guard allows 4,096):
+
+| Build | union / context / cell | tier0 | tier1 | tier2 | tier3_full and xlsx | largest per level |
+| --- | --- | --- | --- | --- | --- | ---: |
+| opt-level z, dispatch frame / path | 432 / 48 / 208 | 256 / 1,184 | 256 / 1,488 | 272 / 1,504 | 448 / 2,016 | 2,704 |
+| opt-level 2, dispatch frame / path | 608 / 48 / 112 | 320 / 928 | 336 / 1,344 | 0 / 1,008 | 0 / 1,200 | 2,112 |
+
+The B4 real batch ABI measured shared frames **432, 48,
 208** B, dispatch **272/528/560/2640** B. These are evidence, not magic
 constants: the assertions compare the builds under test. Seeded SCCs nest
 30–64 calls on a back edge; a write with 65 nested calls must fail atomically
