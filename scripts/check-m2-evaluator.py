@@ -12,8 +12,8 @@ FORK = ROOT / "crates/engine-base/src"
 RANDOM = Path("functions/math_and_trigonometry/random.rs")
 EVALUATION = Path("evaluation.rs")
 M5_EVAL_1 = ROOT / "scripts/m5-eval-1.patch"
-M5_EVAL_1_SHA256 = "444b8b16f1554b7bf7cac64851de2376e2a912e3b347efa6616ad42e46c3d18c"
-PATCHED_EVALUATION_SHA256 = "af5a0b7933efbacc2b34933a4ae133de983df7d88e891dbbb8fdab622ed165ed"
+M5_EVAL_1_SHA256 = "aae263aaa287b16a72dfc1900bf05b8437ded1cb0f7ab0f448534d1dba9d2996"
+PATCHED_EVALUATION_SHA256 = "3cb1d0b9801fe3a844eaa7284d7ffe5ada5f9f2b4c73b5c2cf1d1e6e2b94cb1c"
 LOOKUP = Path("functions/lookup_and_reference/mod.rs")
 STRINGIFY = Path("expressions/parser/stringify.rs")
 M8_PATCHES: dict[Path, tuple[str, str]] = {
@@ -283,6 +283,14 @@ M11_PATCHES: dict[Path, tuple[str, str]] = {
                   "a80a301f6a440e864bf576612845ac3a3170c1a93bd888f8fd17ea472362cdd3"),
 }
 M11_NEW_FILES: dict[Path, str] = {}
+# M13 (DAV-25 PR 2, decision A, docs/contracts/m13.md section 4): canonical anchor order. evaluation.rs is
+# locked by the regenerated M5-EVAL-1 fixture; its tests are pinned here. An M13 pin replaces any earlier
+# pin of its path.
+M13_PATCHES: dict[Path, tuple[str, str]] = {
+    Path("test/dynamic_evaluation/test_ordered_restart.rs"): (
+        "410f586a0266a978210b363140a39c3d467b5e0f530e677097609fc9b748d74c",
+        "d9b6ebdbbf97fe47acfbb877330accd6480291c83516fa9d2e64f84e0cef97a0"),
+}
 TIER_DISPATCH = b"        crate::tiers::tier_dispatch!(self, kind, args, cell);\n"
 DISPATCH_POINT = b"        match kind {\n            Function::And => self.fn_and(args, cell),"
 TZ_SELECTOR = b"""#[cfg(feature = "tz_db")]
@@ -301,9 +309,13 @@ def patch_pin(upstream, candidate):
 
 
 def allowed(path, upstream, candidate, m8_patches=M8_PATCHES, m9_patches=M9_PATCHES,
-            m9b_patches=M9B_PATCHES, m10_patches=None, m11_patches=None):
+            m9b_patches=M9B_PATCHES, m10_patches=None, m11_patches=None, m13_patches=None):
     m10_patches = M10_PATCHES if m10_patches is None else m10_patches
     m11_patches = M11_PATCHES if m11_patches is None else m11_patches
+    if m13_patches is None:
+        m13_patches = M13_PATCHES
+    if path in m13_patches:
+        return upstream != candidate and patch_pin(upstream, candidate) == m13_patches[path]
     if path in m11_patches:
         return upstream != candidate and patch_pin(upstream, candidate) == m11_patches[path]
     if path in m10_patches:
@@ -351,7 +363,7 @@ def sources(root):
 
 
 def patch_controls():
-    for path in (*M8_PATCHES, *M9_PATCHES, *M9B_PATCHES, *M10_PATCHES, *M11_PATCHES, Path("model.rs")):
+    for path in (*M8_PATCHES, *M9_PATCHES, *M9B_PATCHES, *M10_PATCHES, *M11_PATCHES, *M13_PATCHES, Path("model.rs")):
         if allowed(path, (UPSTREAM / path).read_bytes(), (FORK / path).read_bytes() + b"\n"):
             return False
     original = b"fn original() {}\n"
@@ -365,7 +377,8 @@ def patch_controls():
             and m9_controls()
             and m9b_controls()
             and m10_controls()
-            and m11_controls())
+            and m11_controls()
+            and m13_controls())
 
 
 def m9_controls():
@@ -460,6 +473,25 @@ def m11_controls():
             and not new_file_ok(new, m11, M11_NEW_FILES))
 
 
+def m13_controls():
+    """An M13 pin replaces any earlier pin of its path: the earlier bytes no longer pass, the M13
+    bytes pass only with their pin, and an extra edit, the unchanged file, changed upstream bytes or
+    the wrong path fail."""
+    original = b"fn original() {}\n"
+    m11 = b"fn guarded() {}\n"
+    m13 = b"fn guarded() {}\nfn canonical() {}\n"
+    path = Path("test/dynamic_evaluation/test_ordered_restart.rs")
+    m11_pins = {path: patch_pin(original, m11)}
+    m13_pins = {path: patch_pin(original, m13)}
+    return (allowed(path, original, m13, {}, {}, {}, {}, m11_pins, m13_pins)
+            and allowed(path, original, m11, {}, {}, {}, {}, m11_pins, {})
+            and not allowed(path, original, m11, {}, {}, {}, {}, m11_pins, m13_pins)
+            and not allowed(path, original, original, {}, {}, {}, {}, {}, m13_pins)
+            and not allowed(path, original, m13 + b"fn unrelated() {}\n", {}, {}, {}, {}, {}, m13_pins)
+            and not allowed(path, original + b"\n", m13, {}, {}, {}, {}, {}, m13_pins)
+            and not allowed(Path("model.rs"), original, m13, {}, {}, {}, {}, {}, m13_pins))
+
+
 def new_file_ok(path, candidate, pins=None):
     if pins is None:
         pins = {**M9_NEW_FILES, **M9B_NEW_FILES, **M10_NEW_FILES, **M11_NEW_FILES}
@@ -472,7 +504,7 @@ def main():
     added = {p for p in fork - upstream - extra if new_file_ok(p, (FORK / p).read_bytes())}
     bad = sorted((fork - upstream - extra - added) | (upstream - fork) | (M8_PATCHES.keys() - upstream)
                  | (M9_PATCHES.keys() - upstream) | (M9B_PATCHES.keys() - upstream) | (M10_PATCHES.keys() - upstream)
-                 | (M11_PATCHES.keys() - upstream)
+                 | (M11_PATCHES.keys() - upstream) | (M13_PATCHES.keys() - upstream)
                  | ((M9_NEW_FILES.keys() | M9B_NEW_FILES.keys() | M10_NEW_FILES.keys() | M11_NEW_FILES.keys()) - added)
                  | {p for p in upstream & fork
                     if not allowed(p, (UPSTREAM / p).read_bytes(), (FORK / p).read_bytes())})
@@ -491,7 +523,7 @@ def main():
           f"M5-EVAL-1, {len(M8_PATCHES)} exact M8 patches, {len(M9_PATCHES)} M9 patches, "
           f"{len(M9_NEW_FILES)} M9 files, {len(M9B_PATCHES)} M9b patches, {len(M9B_NEW_FILES)} M9b files, "
           f"{len(M10_PATCHES)} M10 patches, {len(M10_NEW_FILES)} M10 files, "
-          f"{len(M11_PATCHES)} M11 patches, {len(M11_NEW_FILES)} M11 files; "
+          f"{len(M11_PATCHES)} M11 patches, {len(M11_NEW_FILES)} M11 files, {len(M13_PATCHES)} M13 patches; "
           "negative controls passed)")
     return 0
 

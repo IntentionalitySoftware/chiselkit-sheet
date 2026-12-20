@@ -1,22 +1,62 @@
 {
   "incremental": "absent",
-  "expected": {
+  "ratchets": "pending",
+  "digest": {
+    "v2": "absent",
+    "decision": "B, David Turner 2026-12-20: a digest kept per block of 64 rows (design §7B option 1)",
+    "flips": "DAV-25 PR 7",
+    "upgradeFrom": "931c5ab80d8e477d6db90a5c08241c3d189aa3bd"
+  },
+  "expected": {},
+  "decided": {
     "d1": {
-      "status": "expected-failure",
-      "mustFail": true,
-      "reason": "d1-anchor-order",
-      "winner": "pending",
-      "flips": "DAV-25 PR 2, decision A"
-    },
-    "collisions": {
-      "status": "expected-failure",
-      "mustFail": false,
-      "reason": "d1-anchor-order",
-      "flips": "DAV-25 PR 2, decision A"
+      "winner": "sheet-order",
+      "decision": "A, David Turner 2026-12-20: the spill first in sheet order wins (design §7A option 1)",
+      "flipped": "DAV-25 PR 2",
+      "was": "expected-failure d1-anchor-order (CHIS-176 §0)"
     }
   },
   "lazyAllowed": {
-    "held-cells": "design §8: a spill grows into cells a spill later in sheet order already holds; one settle at the end cannot see the hold, the Worker discards the lazy result and replays strictly"
+    "held-cells": "design §8: a spill grows into cells a spill later in sheet order already holds; one settle at the end cannot see the hold, the Worker discards the lazy result and replays strictly",
+    "collisions": "DAV-25 PR 2: lazy-leg digests only, the same transactions as on main (the held-cells class: one settle at the end cannot see a hold); every strict leg agrees and the Worker replays strictly"
+  },
+  "values": {
+    "leftover-circ": {
+      "status": "known-deviation",
+      "cells": {
+        "B2": "#CIRC!",
+        "C1": "#CIRC!",
+        "C2": "",
+        "C3": ""
+      },
+      "correct": {
+        "B2": "7",
+        "C1": "1",
+        "C2": "2",
+        "C3": "3"
+      },
+      "defect": "CHIS-201: a restart fact learned from B2's leftover spill cells is kept after they are dropped, so B2 and C1 close a loop; on main live gave 7 and a cold open #CIRC! (EngineMismatch)",
+      "fix": "RestartLog forgets facts whose contradicted cells are dropped as stale (a later fork PR)",
+      "fresh": "a rebuild that evaluates the current sheet from scratch (a lazy settle, a checkpoint restore) gives the correct values, so its digest differs from live; allowed only when it shows exactly the correct cells, and the Worker then replays the journal strictly"
+    },
+    "leftover-circ-fresh": {
+      "status": "blocking",
+      "cells": {
+        "B2": "7",
+        "C1": "1",
+        "C2": "2",
+        "C3": "3"
+      }
+    },
+    "leftover-circ-split": {
+      "status": "blocking",
+      "cells": {
+        "B2": "7",
+        "C1": "1",
+        "C2": "2",
+        "C3": "3"
+      }
+    }
   },
   "minIncremental": {
     "ledger": 0.85,

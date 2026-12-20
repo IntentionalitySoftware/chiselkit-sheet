@@ -53,6 +53,27 @@ else
 fi
 export M10_BUILT=1
 wasm=sheets/worker/dist/engine.wasm
+# contract §2.5: with a v2 digest (decision B, DAV-25 PR 7) the Worker leg also upgrades from the
+# pinned build before it (expect.json digest.upgradeFrom); M13_UPGRADE_FROM=<commit> forces it
+upgrade=()
+digest=v1
+if (( ! build )); then digest=$(node tests/m13/gate.mjs --host "wasm:$wasm" --digest-probe) || build=1; fi
+if [[ $digest == v2 || -n ${M13_UPGRADE_FROM:-} ]]; then
+    from=${M13_UPGRADE_FROM:-$(node -p 'require("./tests/m13/expect.json").digest.upgradeFrom')}
+    old=$PWD/target/m13/upgrade-from
+    if [[ $(git -C "$old" rev-parse HEAD 2>/dev/null) != "$(git rev-parse --verify --quiet "$from^{commit}")" ]]; then
+        git worktree remove --force "$old" 2>/dev/null || rm -rf "$old"
+        git worktree prune
+        git cat-file -e "$from^{commit}" 2>/dev/null || git fetch --quiet --depth 1 origin "$from" || build=$?
+        git worktree add --quiet --detach "$old" "$from" || build=$?
+    fi
+    echo "==> Building the upgrade-from Worker at $from (contract §2.5)"
+    (cd "$old/sheets/worker" && export CARGO_TARGET_DIR="$PWD/../../../upgrade-target" && \
+        npm ci --no-audit --no-fund && npm run build) || build=$?
+    upgrade=(--upgrade-from "$old/sheets/worker/dist")
+else
+    echo 'M13 SKIPPED mixed v1/v2 digest legs: the engine has no v2 digest (contract §2.5, DAV-25 PR 7)'
+fi
 built=$((SECONDS - start))
 
 codes=("lock=$lock" "build=$build")
@@ -109,14 +130,14 @@ codes+=("gate=$summary")
 echo '==> M13 Worker leg (local workerd: journal, snapshots, cold open)'
 worker=0
 worker_start=$SECONDS
-node tests/m13/gate.mjs --only d1,d1-sheet-order,held-cells,fixture-dcf,spills,cycles,structural,generated --export "$out/worker.json"
+node tests/m13/gate.mjs --only d1,d1-sheet-order,held-cells,leftover-circ,leftover-circ-fresh,collisions,fixture-dcf,spills,cycles,structural,generated --export "$out/worker.json"
 python3 - "$out/worker.json" <<'PY'
 import json, sys
 hs = json.load(open(sys.argv[1]))
-keep = [h for h in hs if h["family"] not in ("spills", "cycles", "structural", "generated") or h["id"].split("/")[1].startswith("0")]
+keep = [h for h in hs if h["family"] not in ("spills", "collisions", "cycles", "structural", "generated") or h["id"].split("/")[1].startswith("0")]
 json.dump(keep, open(sys.argv[1], "w"))
 PY
-python3 -B tests/m13/worker.py "$out/worker.json" || worker=$?
+python3 -B tests/m13/worker.py "$out/worker.json" "${upgrade[@]}" || worker=$?
 codes+=("worker=$worker")
 ((failed |= worker)) || true
 echo "M13 time: build ${built} s, gate ${gate_s} s (wall, ${M13_JOBS:-$(nproc)} jobs), worker $((SECONDS - worker_start)) s, total $((SECONDS - start)) s"

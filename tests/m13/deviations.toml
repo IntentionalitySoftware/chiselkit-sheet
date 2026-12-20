@@ -1,0 +1,44 @@
+# M13 register of evaluation-order departures from pristine IronCalc (docs/contracts/m13.md §4.1).
+#
+# Decision A (David Turner, 2026-12-20, plans/incremental-recalc-design.md §7A option 1): every
+# evaluation starts from the natural anchor order (sheet, row, column; sheets by stable sheet ID under
+# tier0_calc), as a cold open does, and when two arrays claim a cell that neither held the first in
+# that order wins. Pristine IronCalc (oracle/ironcalc-upstream) keeps the order its earlier
+# evaluations arrived at, so a live pristine session can differ from the same sheet loaded fresh.
+#
+# The M2 referee grades the candidate against pristine evaluated in canonical order (its book rebuilt
+# from its own workbook before every evaluation) and audits pristine's live order beside it. Every
+# batch where the two pristine books differ is classified (crates/diff-harness/m2/oracle-driver.rs,
+# `classify`), and tests/m2/gate.py checks the classes against this register:
+#   * with the committed M2_SEED, the histories listed under `m2` must be exactly the ones that
+#     depart, each in its class (an unlisted departure fails, and so does a listed one that no
+#     longer departs);
+#   * with any other seed (nightly exploration) a departure in a registered class is reported, and
+#     an unclassified one fails.
+# A candidate that differs from the canonical oracle fails as before, whatever its class.
+
+[[class]]
+id = "collision-winner"
+kind = "evaluation-order"
+m2 = ["spill-unchanged-blocked-rewrite-changes-next-fallback"]
+m13 = ["d1", "collisions"]
+classify = "the departure remains when every random draw is the same value, an array formula is #SPILL! or #CIRC! in exactly one pristine book (it won or lost a contested cell), and the canonical book has no #CIRC! the live one lacks (a #CIRC! only canonical order makes, such as the leftover-#CIRC! defect, stays unclassified)"
+pristine = "a live session evaluates dynamic arrays in the order their formulas were entered (and the order earlier restarts arrived at); when two arrays claim a cell neither held, the one entered first wins: A1=2, A3==SEQUENCE(1,A1), C1==SEQUENCE(A1), then A1=3 leaves A3 spilling 1, 2, 3 across and C1 #SPILL!, while a freshly loaded copy of the same sheet gives the opposite"
+chiselkit = "the anchor first in sheet order (sheet, row, column) wins, live and on every replay: C1 spills 1, 2, 3 down and A3 is #SPILL!. Spill cells kept from the previous evaluation still block, so an array keeps cells it already holds (design §8)"
+excel = "not checked in Excel (no Excel available; CHIS-177 found Excel's own choice also depends on history)"
+reason = "sync_anchor_order (crates/engine-base/src/evaluation.rs) kept the remembered order across evaluations, and that order is not saved, so a cold open replayed in sheet order and answered EngineMismatch (D1, CHIS-176 §0); every evaluation now starts from natural order"
+ruling = "David Turner, 2026-12-20, decision A option 1"
+source = "CHIS-176 §0, CHIS-177 §5.2, CHIS-201"
+
+[[class]]
+id = "draw-position"
+kind = "evaluation-order"
+m2 = ["randarray-restart-append-clock-rewind"]
+m13 = []
+classify = "the two pristine books agree once every random draw is the same value"
+pristine = "a sheet whose arrays restart (an anchor reads a later anchor's spill cells by a plain range) needs the restarts once; later evaluations keep the order they arrived at and draw RAND, RANDARRAY and RANDBETWEEN values from the start of the seeded stream"
+chiselkit = "every evaluation starts from natural order, so such a sheet restarts on every evaluation; a pass abandoned by a restart has already consumed draws, so the visible draws start later in the stream (randarray-restart-append-clock-rewind: batch 3 starts at draw 17, pristine 12; batch 6 at draw 4, pristine 1). Live, replay and cold open take the same draws"
+excel = "not applicable: Excel's random values are not reproducible; only that live, replay and cold open agree is checked"
+reason = "the same change as collision-winner: restarts no longer carry over between evaluations, and abandoned passes are not rewound in the entropy stream"
+ruling = "David Turner, 2026-12-20, decision A option 1 (a consequence of the decided rule, recorded by the Captain's ruling of 2026-12-20)"
+source = "CHIS-201"
