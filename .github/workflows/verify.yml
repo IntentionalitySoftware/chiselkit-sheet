@@ -182,6 +182,20 @@ jobs:
       - *node_toolchain
       - run: scripts/install-m5-wasm-tools.sh "$RUNNER_TEMP/m5-tools" && echo "$RUNNER_TEMP/m5-tools/bin" >> "$GITHUB_PATH"
       - run: scripts/verify.sh --m12-only
+  incremental-equivalence:
+    if: *run_gate
+    runs-on: *local_runner
+    timeout-minutes: 45
+    steps:
+      - *checkout_head
+      - *rust_wasm
+      - *node_toolchain
+      - &bun_toolchain
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: scripts/install-m5-wasm-tools.sh "$RUNNER_TEMP/m5-tools" && echo "$RUNNER_TEMP/m5-tools/bin" >> "$GITHUB_PATH"
+      - run: scripts/verify.sh --m13-only
   protocol-model:
     if: *run_gate
     runs-on: *local_runner
@@ -217,7 +231,7 @@ jobs:
         run: scripts/m7-gate.sh candidate
   verify:
     runs-on: *local_runner
-    needs: [parity, semantic, tiers, evaluator-frames, facade, hardening, whole-column, sessions, usable-grid, production-polish, protocol-model, protocol-conformance, protocol-tlc]
+    needs: [parity, semantic, tiers, evaluator-frames, facade, hardening, whole-column, sessions, usable-grid, production-polish, incremental-equivalence, protocol-model, protocol-conformance, protocol-tlc]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci'))
     steps:
       - run: |
@@ -231,6 +245,7 @@ jobs:
           test "${{ needs.sessions.result }}" = success
           test "${{ needs.usable-grid.result }}" = success
           test "${{ needs.production-polish.result }}" = success
+          test "${{ needs.incremental-equivalence.result }}" = success
           test "${{ needs.protocol-model.result }}" = success
           test "${{ needs.protocol-conformance.result }}" = success
           test "${{ inputs.m7_tlc }}" != true || test "${{ needs.protocol-tlc.result }}" = success

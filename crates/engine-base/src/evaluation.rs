@@ -33,8 +33,11 @@
 //!   as it takes. A long chain of formulas therefore costs memory and about
 //!   one extra run per cell instead of overflowing the stack of the thread.
 //!
-//! The order of the anchors survives across evaluations, so a sheet that
-//! needed restarts once evaluates in a single pass afterwards.
+//! Every evaluation starts from the natural order of the anchors, whatever
+//! order an earlier evaluation arrived at, so the result is a function of the
+//! sheet alone and not of the order in which its formulas were entered. When
+//! two arrays claim a cell that neither held, the one first in natural order
+//! gets it. A sheet that needs restarts needs them on every evaluation.
 //!
 //! Nothing here depends on the order in which cells are visited, only the
 //! amount of work does.
@@ -373,10 +376,9 @@ impl RestartLog {
 
 /// Everything the evaluation needs besides the workbook itself.
 pub(crate) struct Evaluation {
-    /// The dynamic anchors, in the order in which they are evaluated. Kept
-    /// across evaluations: the order the restarts arrived at stays, so the
-    /// next evaluation needs no restart. New anchors are appended in natural
-    /// `(sheet, row, column)` order.
+    /// The dynamic anchors, in the order in which they are evaluated. Reset
+    /// to natural `(sheet, row, column)` order at the start of every
+    /// evaluation, then reordered by its restarts.
     pub(crate) anchor_order: Vec<CellReferenceIndex>,
     /// Formula cells touched in the current pass, and their state.
     pub(crate) cells: HashMap<CellKey, CellState, KeyBuild>,
@@ -699,15 +701,15 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// Brings `anchor_order` in line with the dynamic anchors that exist now,
-    /// given in natural order: anchors that are gone are dropped, new ones are
-    /// appended in natural order, the rest keep their relative order.
+    /// Starts `anchor_order` from the dynamic anchors that exist now, given in
+    /// natural order, which is the order a freshly loaded model has.
     fn sync_anchor_order(&mut self, current: Vec<CellReferenceIndex>) {
-        let current_set: HashSet<CellReferenceIndex> = current.iter().copied().collect();
-        let order = &mut self.evaluation.anchor_order;
-        order.retain(|anchor| current_set.contains(anchor));
-        let known: HashSet<CellReferenceIndex> = order.iter().copied().collect();
-        order.extend(current.into_iter().filter(|a| !known.contains(a)));
+        self.evaluation.anchor_order = current;
+    }
+
+    /// The dynamic anchors in the order the last evaluation ran them.
+    pub fn anchor_order(&self) -> &[CellReferenceIndex] {
+        &self.evaluation.anchor_order
     }
 
     /// One pass over the workbook: anchors first, then every formula, given

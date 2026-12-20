@@ -24,11 +24,21 @@ byte for byte on the same runner, separately for native AArch64 and
 cross-compiled x86_64 Linux. See the [M5 tool setup](contracts/m5.md).
 
 `tiers` uses the pinned ARM64 tools and the same size ceilings, strict size
-ordering and zero-import checks. The runners reuse local Cargo downloads,
+ordering, zero-import and frame checks. It builds at `opt-level=2`, the
+production level since the speed build (David Turner, 2026-12-20), which
+compiles about 2.5 times longer than `z`; the job's 90-minute limit covers it. The runners reuse local Cargo downloads,
 not hosted target caches. At `98f9bc6`, all five optimized `.wasm` files and
 their Brotli outputs differed between x86_64 and ARM64 with the same pinned
 tools. For `tier3_xlsx`, Cargo's Wasm already differed before `wasm-opt`.
 Use x86_64 for canonical artifacts, not ARM64 CI artifact hashes.
+
+`incremental-equivalence` runs `scripts/verify.sh --m13-only`
+([contracts/m13.md](contracts/m13.md)). It compares two recalculation
+configurations and every replay path over the committed, locked M13 histories
+in Node, Bun, native release and native debug, then runs the Worker cold-open
+leg in local workerd. It needs the M5 tools and Bun. Its steps run in parallel
+(`M13_JOBS`, default `nproc`). Seed exploration runs it nightly with
+`M13_SEED=random` and `M13_SCALE=5`.
 
 ## Deterministic gate and seed exploration (Noggin 2026-12-14)
 
@@ -38,7 +48,7 @@ variable, and `scripts/seeds.sh` commits a value for each: `M2_SEED` (M2 and,
 through it, M3), `M4_SEED`, `M5_SEED`, `M6_SEED`, `M9_SEED` (the fuzz random
 phase, the WASM leg's sample and random formulas, the round-one generators),
 `M9B_SEED`, `M10_SEED`, `M11_SEED` (the M11 structural mirror and change
-batches) and `PROPTEST_RNG_SEED` (M1's generated workbooks and
+batches), `M13_SEED` (the M13 histories) and `PROPTEST_RNG_SEED` (M1's generated workbooks and
 every `proptest!` test). `M8_SEED` was already fixed in
 `tests/m8/roundtrip.rs`. Every verify script sources `scripts/seeds.sh`, and
 a variable already set in the environment wins, so a failing seed replays with

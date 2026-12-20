@@ -11,7 +11,7 @@ adds `tier3_full` candidates. Neither reads expected results from a cache.
 For each Cargo profile (debug and release), native upstream and candidate
 run the same edit prefixes. Node, Bun and workerd each run their **own**
 same-profile upstream wasm-bindgen module **and** candidate wasm module.
-Release uses the M5 `-Oz` candidate. No host gets another host's answer.
+Release uses the M5 candidate: `opt-level=2`, as production, then `wasm-opt -Oz`. No host gets another host's answer.
 
 The DAGs comprise six seeded 140-link forward chains with shared precedents,
 a three-sheet spill/lookup diamond with descending or ascending stable IDs,

@@ -26,7 +26,7 @@ run("cargo", ["build", "--release", "-p", "engine-wasm", "--target", "wasm32-unk
   "--features", "tier3_full,xlsx_io", "--target-dir", wasmTarget], {
   ...process.env,
   CARGO_PROFILE_RELEASE_LTO: "true", CARGO_PROFILE_RELEASE_PANIC: "abort", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1",
-  CARGO_PROFILE_RELEASE_OPT_LEVEL: "z", CARGO_PROFILE_RELEASE_DEBUG: "0", CARGO_PROFILE_RELEASE_STRIP: "none",
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "2", CARGO_PROFILE_RELEASE_DEBUG: "0", CARGO_PROFILE_RELEASE_STRIP: "none",
   RUSTFLAGS: '--cfg getrandom_backend="unsupported" -Csymbol-mangling-version=v0',
 });
 const built = join(wasmTarget, "wasm32-unknown-unknown", "release", "engine_wasm.wasm");

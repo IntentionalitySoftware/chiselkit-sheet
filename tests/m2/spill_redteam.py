@@ -82,14 +82,18 @@ def restarting_entropy():
         _batch([_set(f, "4"), _set(g, "7"), dict(op="add_sheet", sheet_id=44, name="Mid"),
                 _set(f, "3"), dict(op="add_sheet", sheet_id=9, name="Last"),
                 _set(f, "2"), _set(g, "4")],
-               [*draws(31, 12), *tail(31, 14), (d6, None), (h, 45293), (i, 45293)],
+               # Decision A (docs/contracts/m13.md §4.1, draw-position): every evaluation starts from
+               # natural order, so this one restarts, and its abandoned passes take draws 12-16
+               # first; pristine's live order kept the earlier restarts and drew from 12.
+               [*draws(31, 17), *tail(31, 19), (d6, None), (h, 45293), (i, 45293)],
                clock=midnight, seed=31),
         _batch([], [*draws(31, 1), *tail(31, 3)], clock=midnight, seed=31),
         _batch([_set(a2, "17")], [(a, "#SPILL!"), (a2, 17), *tail(31, 3)],
                clock=midnight, seed=31),
         # D6 now exists, so the skipped IFERROR fallback takes no draw.
-        _batch([_set(a2, ""), _set(g, "9")], [*draws(31, 1), (d6, 6), (j, 1 / 6),
-                                               (k, rand_value(31, 3)), (h, 25569), (i, 25569)],
+        # The same: D's spill grows, A restarts, and the visible draws start at 4, not 1.
+        _batch([_set(a2, ""), _set(g, "9")], [*draws(31, 4), (d6, 6), (j, 1 / 6),
+                                               (k, rand_value(31, 6)), (h, 25569), (i, 25569)],
                clock=-1, seed=31),
         _batch([], [*draws(31, 1), (k, rand_value(31, 3)), (h, 25568 + day_end), (i, 25568)],
                clock=-1001, seed=31),

@@ -1,0 +1,100 @@
+{
+  "basis": "full path (W1 modes [\"full\"]), committed M13 histories, M13_SEED 49158621578, chiselkit-sheet#19 at c238d5f; edit transactions only; contract \u00a77",
+  "families": {
+    "collisions": {
+      "cellsHashed": 4041,
+      "cellsRead": 27326,
+      "evaluated": 2192
+    },
+    "cycles": {
+      "cellsHashed": 6933,
+      "cellsRead": 30049,
+      "evaluated": 5364
+    },
+    "d1": {
+      "cellsHashed": 14,
+      "cellsRead": 66,
+      "evaluated": 5
+    },
+    "d1-sheet-order": {
+      "cellsHashed": 14,
+      "cellsRead": 66,
+      "evaluated": 5
+    },
+    "dynrefs": {
+      "cellsHashed": 69865,
+      "cellsRead": 282383,
+      "evaluated": 35734
+    },
+    "fixture-dcf": {
+      "cellsHashed": 730645,
+      "cellsRead": 3670388,
+      "evaluated": 527770
+    },
+    "fixtures": {
+      "cellsHashed": 1300431,
+      "cellsRead": 5731754,
+      "evaluated": 729440
+    },
+    "generated": {
+      "cellsHashed": 116658,
+      "cellsRead": 584829,
+      "evaluated": 52650
+    },
+    "held-cells": {
+      "cellsHashed": 45,
+      "cellsRead": 252,
+      "evaluated": 18
+    },
+    "held-cells-early": {
+      "cellsHashed": 42,
+      "cellsRead": 240,
+      "evaluated": 15
+    },
+    "ledger": {
+      "cellsHashed": 132368,
+      "cellsRead": 539845,
+      "evaluated": 65820
+    },
+    "leftover-circ": {
+      "cellsHashed": 9,
+      "cellsRead": 52,
+      "evaluated": 3
+    },
+    "leftover-circ-fresh": {
+      "cellsHashed": 5,
+      "cellsRead": 18,
+      "evaluated": 2
+    },
+    "leftover-circ-split": {
+      "cellsHashed": 13,
+      "cellsRead": 76,
+      "evaluated": 4
+    },
+    "report": {
+      "cellsHashed": 208473,
+      "cellsRead": 931777,
+      "evaluated": 102930
+    },
+    "spills": {
+      "cellsHashed": 37161,
+      "cellsRead": 174638,
+      "evaluated": 3104
+    },
+    "structural": {
+      "cellsHashed": 12796,
+      "cellsRead": 54502,
+      "evaluated": 7679
+    },
+    "volatile": {
+      "cellsHashed": 38806,
+      "cellsRead": 165027,
+      "evaluated": 24762
+    },
+    "wholecol": {
+      "cellsHashed": 29657,
+      "cellsRead": 120138,
+      "evaluated": 1549
+    }
+  }
+}

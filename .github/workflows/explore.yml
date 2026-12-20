@@ -38,6 +38,7 @@ env:
   M10_SEED: random
   M11_SEED: random
   M12_SEED: random
+  M13_SEED: random
   PROPTEST_RNG_SEED: random
 
 jobs:
@@ -145,3 +146,17 @@ jobs:
       - *node_toolchain
       - *wasm_tools
       - run: scripts/verify.sh --m12-only
+  incremental-equivalence:
+    runs-on: *local_runner
+    timeout-minutes: 120
+    steps:
+      - *checkout
+      - *rust_wasm
+      - *node_toolchain
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - *wasm_tools
+      - run: scripts/verify.sh --m13-only
+        env:
+          M13_SCALE: '5'
