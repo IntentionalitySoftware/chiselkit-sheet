@@ -488,7 +488,9 @@ export function ratchetCheck(byFamily, ratchets, expect, failures) {
       else lines.push("PENDING " + family + " " + JSON.stringify(f.sums));
       continue;
     }
-    for (const [k, v] of Object.entries(f.sums)) if (committed[k] !== undefined && v > committed[k]) failures.push("ratchet: " + family + " " + k + " " + v + " > committed " + committed[k]);
+    const over = Object.entries(f.sums).filter(([k, v]) => committed[k] !== undefined && v > committed[k]);
+    for (const [k, v] of over) failures.push("ratchet: " + family + " " + k + " " + v + " > committed " + committed[k] + " (a sum may only fall; a deliberate rise is a Gatekeeper commit to tests/m13/ratchets.json, contract §7)");
+    if (!over.length) lines.push("ok " + family + " " + JSON.stringify(f.sums));
   }
   return lines;
 }

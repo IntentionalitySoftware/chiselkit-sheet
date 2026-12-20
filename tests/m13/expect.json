@@ -1,6 +1,6 @@
 {
   "incremental": "absent",
-  "ratchets": "pending",
+  "ratchets": "required",
   "digest": {
     "v2": "absent",
     "decision": "B, David Turner 2026-12-20: a digest kept per block of 64 rows (design §7B option 1)",
