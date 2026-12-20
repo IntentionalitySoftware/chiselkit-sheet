@@ -68,17 +68,19 @@ From DAV-25's speed build on, the engine compiles at `opt-level=2` instead of
 **1,100,000 B**. The four core ceilings follow the rule this gate has always
 used: **ceiling = the measured size + the tier's frozen margin from the table
 below, rounded up to the next 1,000 B**. Measured on Linux x86_64 at
-`240266f` plus this change (CI's ARM64 builds run about 200 B larger):
+`4dc47a7` (the speed build with its outlining fix) plus this change (CI's ARM64
+builds run about 200 B larger):
 
 | Artifact | opt-level z (main `e3ab2c5`, CI) | opt-level 2, measured | Frozen margin | Sum | Ceiling |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| tier0_calc | 209,975 | 256,174 | 35,785 | 291,959 | **292,000** |
-| tier1_table | 254,502 | 314,803 | 39,783 | 354,586 | **355,000** |
-| tier2_finance | 272,094 | 335,194 | 71,697 | 406,891 | **407,000** |
-| tier3_full | 448,138 | 543,627 | 47,023 | 590,650 | **591,000** |
-| tier3_xlsx | 791,552 | 1,033,443 | 68,260 | 1,101,703 | **1,100,000** (David's decision) |
+| tier0_calc | 209,975 | 256,042 | 35,785 | 291,827 | **292,000** |
+| tier1_table | 254,502 | 314,628 | 39,783 | 354,411 | **355,000** |
+| tier2_finance | 272,094 | 334,919 | 71,697 | 406,616 | **407,000** |
+| tier3_full | 448,138 | 543,797 | 47,023 | 590,820 | **591,000** |
+| tier3_xlsx | 791,552 | 1,032,701 | 68,260 | 1,100,961 | **1,100,000** (David's decision) |
 
-The same rule would give tier3_xlsx 1,102,000 B; David's 1,100,000 B stands.
+The same rule would give tier3_xlsx 1,101,000 B; David's 1,100,000 B stands.
+The outlining fix moved every size by under 1 KB and no ceiling.
 Strict monotonicity still holds. The sections below are the history of the
 earlier ceilings, all at `opt-level=z`.
 
@@ -176,7 +178,7 @@ tier, and each tier3_full entry 16 B off the ungated control must each be
 rejected. Real rebuilds were rejected the same way (DAV-25, CHIS-211): the
 ungated control at `opt-level=z` against the O2 tiers, a 256 B buffer only the
 gated `evaluate_function` holds (272 B against the control's 0 B), and a 4 KiB
-buffer in tier0's `tier_dispatch` (64 × 5,744 B passes the guard). `test_gate.py` repeats them on a synthetic module, with the frameless
+buffer in tier0's `tier_dispatch` (64 × 5,520 B passes the guard). `test_gate.py` repeats them on a synthetic module, with the frameless
 dispatch and a nonstandard stack-pointer write.
 
 Measured, Linux x86_64 (B; per level = recursive frames + dispatch path; the
@@ -185,7 +187,15 @@ guard allows 4,096):
 | Build | union / context / cell | tier0 | tier1 | tier2 | tier3_full and xlsx | largest per level |
 | --- | --- | --- | --- | --- | --- | ---: |
 | opt-level z, dispatch frame / path | 432 / 48 / 208 | 256 / 1,184 | 256 / 1,488 | 272 / 1,504 | 448 / 2,016 | 2,704 |
-| opt-level 2, dispatch frame / path | 608 / 48 / 112 | 320 / 928 | 336 / 1,344 | 0 / 1,008 | 0 / 1,200 | 2,112 |
+| opt-level 2 at `240266f`, dispatch frame / path | 608 / 48 / 112 | 320 / 928 | 336 / 1,344 | 0 / 1,008 | 0 / 1,200 | 2,112 |
+| opt-level 2 with the outlining fix (`4dc47a7`) | 384 / 48 / 112 | 320 / 928 | 336 / 1,344 | 0 / 1,008 | 0 / 1,200 | 1,888 |
+
+The outlining fix (`#[cfg_attr(target_arch = "wasm32", inline(never))]` on
+`handle_concatenate` and `handle_comparison`, engine-base `arithmetic.rs`, pinned
+in `scripts/check-m2-evaluator.py`) stops opt-level 2 inlining them into
+`evaluate_node_or_union`, whose frame drops from 608 B to 384 B (30 to 7
+WebAssembly locals); it is for M9's LAMBDA stack headroom. Native builds are
+unchanged.
 
 The B4 real batch ABI measured shared frames **432, 48,
 208** B, dispatch **272/528/560/2640** B. These are evidence, not magic

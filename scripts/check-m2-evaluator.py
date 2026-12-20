@@ -290,6 +290,12 @@ M13_PATCHES: dict[Path, tuple[str, str]] = {
     Path("test/dynamic_evaluation/test_ordered_restart.rs"): (
         "410f586a0266a978210b363140a39c3d467b5e0f530e677097609fc9b748d74c",
         "d9b6ebdbbf97fe47acfbb877330accd6480291c83516fa9d2e64f84e0cef97a0"),
+    # DAV-25 speed build (chiselkit-sheet#21): handle_concatenate and handle_comparison out of line in
+    # WebAssembly only, so opt-level 2 does not inline them into evaluate_node_or_union and grow the
+    # recursive LAMBDA frame (M9 headroom, docs/contracts/m9.md). Replaces the M9b pin of its path.
+    Path("arithmetic.rs"): (
+        "14ba55f34b7c904e6532f252fe6b47aa8bfb206b7877da9ca5f9883682836de1",
+        "2ae54eacaaab05f80d4775a3c5b5416be39263a0fa750e3d5143b63ada5361b0"),
 }
 TIER_DISPATCH = b"        crate::tiers::tier_dispatch!(self, kind, args, cell);\n"
 DISPATCH_POINT = b"        match kind {\n            Function::And => self.fn_and(args, cell),"
@@ -378,7 +384,8 @@ def patch_controls():
             and m9b_controls()
             and m10_controls()
             and m11_controls()
-            and m13_controls())
+            and m13_controls()
+            and speed_build_controls())
 
 
 def m9_controls():
@@ -490,6 +497,53 @@ def m13_controls():
             and not allowed(path, original, m13 + b"fn unrelated() {}\n", {}, {}, {}, {}, {}, m13_pins)
             and not allowed(path, original + b"\n", m13, {}, {}, {}, {}, {}, m13_pins)
             and not allowed(Path("model.rs"), original, m13, {}, {}, {}, {}, {}, m13_pins))
+
+
+SPEED_BUILD = (
+    Path("arithmetic.rs"),
+)
+OUTLINE = b'    #[cfg_attr(target_arch = "wasm32", inline(never))]\n'
+
+
+def without_outlining(candidate):
+    lines = candidate.splitlines(True)
+    keep = []
+    for line in lines:
+        if line == OUTLINE:
+            while keep and keep[-1].startswith(b"    // "):
+                keep.pop()
+        else:
+            keep.append(line)
+    return b"".join(keep)
+
+
+def speed_build_controls():
+    """The speed-build pins bind the reviewed outlining edit of the real files: the fork bytes pass;
+    the same bytes with the outlining blocks taken out are exactly the earlier pinned (M9b) bytes and
+    no longer pass; dropping one attribute or adding one to an unreviewed function fails; and the pin
+    does not carry to another path."""
+    for path in SPEED_BUILD:
+        upstream, candidate = (UPSTREAM / path).read_bytes(), (FORK / path).read_bytes()
+        added = candidate.count(OUTLINE) - upstream.count(OUTLINE)
+        if added < 1 or not allowed(path, upstream, candidate):
+            return False
+        earlier = without_outlining(candidate)
+        if (patch_pin(upstream, earlier) != M9B_PATCHES[path]
+                or allowed(path, upstream, earlier)
+                or not allowed(path, upstream, earlier, m13_patches={})):
+            return False
+        at = 0
+        for _ in range(candidate.count(OUTLINE)):
+            at = candidate.index(OUTLINE, at)
+            if allowed(path, upstream, candidate[:at] + candidate[at + len(OUTLINE):]):
+                return False
+            at += len(OUTLINE)
+        fn = candidate.index(b"\n    pub(crate) fn ") + 1
+        if allowed(path, upstream, candidate[:fn] + OUTLINE + candidate[fn:]):
+            return False
+        if allowed(Path("model.rs"), upstream, candidate):
+            return False
+    return True
 
 
 def new_file_ok(path, candidate, pins=None):
