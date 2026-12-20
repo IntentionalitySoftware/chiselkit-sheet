@@ -1,7 +1,9 @@
 //! Session ABI 1 and its base-plus-journal format. The host owns persistence.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
+use std::ops::{Deref, DerefMut};
 
 use engine_core::structure::{canonical, format_name, valid_time_zone, CellState, Structural};
 use engine_core::{session::Definition, CellChange, Edit, MutationDiff, Workbook};
@@ -32,7 +34,7 @@ pub struct Sessions {
 }
 
 struct Session {
-    book: Workbook,
+    book: Book,
     base_id: String,
     /// The calculation settings of the opened file, written back on export.
     calc: CalcProperties,
@@ -44,6 +46,61 @@ struct Session {
 }
 
 type Key = (u32, i32, i32);
+
+/// The session's workbook, and what the last write learned about it that the
+/// next one needs: the limit counts and the spill shapes of its anchors. Any
+/// mutable access to the workbook forgets both; only `write_cells` and the
+/// structural write, which know what changed, keep them across a commit.
+struct Book {
+    workbook: Workbook,
+    kept: Kept,
+}
+
+#[derive(Default)]
+struct Kept {
+    /// `Workbook::limit_counts`, and whether no row or column carries a
+    /// number format (`Workbook::plain_row_column_formats`).
+    counts: OnceCell<((usize, usize, usize), bool)>,
+    /// Every cell whose `CellState::spill` is not null, with it.
+    spills: Option<BTreeMap<Key, (i32, i32)>>,
+}
+
+impl Book {
+    fn new(workbook: Workbook) -> Self {
+        Book { workbook, kept: Kept::default() }
+    }
+
+    /// `(populated cells, formula cells, tabs)` (M12 §7), counted once.
+    fn limit_counts(&self) -> (usize, usize, usize) {
+        self.kept_counts().0
+    }
+
+    fn kept_counts(&self) -> ((usize, usize, usize), bool) {
+        *self
+            .kept
+            .counts
+            .get_or_init(|| (self.workbook.limit_counts(), self.workbook.plain_row_column_formats()))
+    }
+
+    /// Takes what is kept, leaving nothing.
+    fn take_kept(&mut self) -> Kept {
+        std::mem::take(&mut self.kept)
+    }
+}
+
+impl Deref for Book {
+    type Target = Workbook;
+    fn deref(&self) -> &Workbook {
+        &self.workbook
+    }
+}
+
+impl DerefMut for Book {
+    fn deref_mut(&mut self) -> &mut Workbook {
+        self.kept = Kept::default();
+        &mut self.workbook
+    }
+}
 
 fn text<'a>(object: &'a Value, key: &str) -> Result<&'a str> {
     object[key].as_str().ok_or(INVALID)
@@ -102,7 +159,7 @@ fn stored_cells(book: &Workbook) -> usize {
 /// build the diff and the ChangeSet; the digest hashes every populated cell;
 /// there is no dependency index.
 #[cfg(feature = "work_counters")]
-fn work_record(request: &Value, book: &Workbook, cells_read: usize) -> Value {
+fn work_record(request: &Value, book: &Book, cells_read: usize) -> Value {
     let fallback = match request["recalc"].as_str() {
         Some("incremental") => "not-built",
         _ => "not-requested",
@@ -420,7 +477,7 @@ impl Sessions {
             book.set_time_zone(tz, clock, seed).map_err(|_| "InvalidTimeZone")?;
         }
         let mut session = Session {
-            book,
+            book: Book::new(book),
             base_id,
             calc,
             pending: None,
@@ -639,7 +696,7 @@ impl Session {
                     .book
                     .stage_entries(entries, clock, seed, !lazy)
                     .map_err(|_| "ReplayFailed")?;
-                self.book = book;
+                self.book = Book::new(book);
                 None
             }
             Some(3) => {
@@ -767,7 +824,9 @@ impl Session {
         }
         let previous = new.transition(old, &structurals, Some(500)).ok().flatten();
         let structural = !structurals.is_empty() || sheets_changed || names_changed || zone_changed;
-        self.book = new;
+        let spills = after.iter().filter_map(|(k, state)| state.spill.map(|s| (*k, s))).collect();
+        self.book = Book::new(new);
+        self.book.kept.spills = Some(spills);
         #[cfg(feature = "work_counters")]
         {
             // the engine's value maps and the session's grids, each of the whole book before and after
@@ -796,6 +855,7 @@ impl Session {
         if let Err(e) = self.book.check_ops(&ops, seed) {
             return Ok(refusal(&e));
         }
+        let kept = self.book.take_kept();
         let book = &self.book;
         #[cfg(feature = "work_counters")]
         let stored_before = stored_cells(book);
@@ -805,8 +865,19 @@ impl Session {
                 inputs.insert((*sheet_id, *row, *col), input);
             }
         }
-        let anchors = book.anchors();
+        // Outside the written cells only a value or a spill shape can change a
+        // cell's state: values move in the diff, and the spill shapes kept from
+        // the last write are compared with the anchors' after it. Without them,
+        // every anchor is fingerprinted before and read after.
+        let anchors = match kept.spills {
+            Some(_) => BTreeSet::new(),
+            None => book.anchors(),
+        };
         let old: HashMap<Key, u64> = touched.iter().chain(&anchors).map(|k| (*k, fingerprint(&book.state_at(*k)))).collect();
+        let counts_before = kept.counts.get().copied().filter(|(_, plain)| *plain).and_then(|(counts, _)| {
+            let cells: Option<Vec<(bool, bool)>> = touched.iter().map(|k| book.limit_count_at(*k)).collect();
+            cells.map(|cells| (counts, cells))
+        });
         // undo: the written cells whose input changes (at most 500), then their formats
         let mut undo = Some(Vec::new());
         for (key, input) in &inputs {
@@ -835,28 +906,45 @@ impl Session {
             }
         };
         let book = &self.book;
-        // change data: the written cells, the anchors before and after and the moved values
+        // change data: the written cells, the moved values, and the anchors before and after
+        // (without kept shapes) or those whose spill shape changed
         let recomputed: BTreeSet<Key> = diff.recomputed_dependents.iter().map(|c| (c.sheet_id, c.row, c.col)).collect();
         let mut keys = touched.clone();
-        keys.extend(anchors);
-        keys.extend(book.anchors());
         keys.extend(diff.changed_inputs.iter().map(|c| (c.sheet_id, c.row, c.col)));
         keys.extend(recomputed.iter().copied());
+        let (mut spills, reshaped, shapes_read) = match &kept.spills {
+            None => {
+                keys.extend(anchors);
+                keys.extend(book.anchors());
+                (BTreeMap::new(), None, 0)
+            }
+            Some(before) => {
+                let (after, read) = book.spill_shapes(&touched);
+                let mut reshaped: BTreeSet<Key> = after.iter().filter(|(k, s)| before.get(k) != Some(s)).map(|(k, _)| *k).collect();
+                reshaped.extend(before.keys().filter(|k| !touched.contains(k) && !after.contains_key(k)));
+                keys.extend(reshaped.iter().copied());
+                (after, Some(reshaped), read)
+            }
+        };
         #[cfg(feature = "work_counters")]
-        {
-            // the engine's value maps and the anchor walks, each of the whole book before and after,
-            // then the fingerprinted states before and the states read after
-            let stored = stored_before + stored_cells(book);
-            self.work = work_record(request, book, 2 * stored + old.len() + keys.len());
-        }
+        // the engine's value maps, each of the whole book before and after, the fingerprinted
+        // states before, the spill shapes read after, then the states read after
+        let cells_read = 2 * (stored_before + stored_cells(book)) + old.len() + shapes_read + keys.len();
+        #[cfg(not(feature = "work_counters"))]
+        let _ = shapes_read;
         let empty = fingerprint(&CellState::empty());
         let (mut count, mut cells) = (0, Vec::new());
         for key in keys {
             let state = book.state_at(key);
+            if let Some(shape) = state.spill {
+                if reshaped.is_none() || touched.contains(&key) {
+                    spills.insert(key, shape);
+                }
+            }
             let now = fingerprint(&state);
             let changed = match old.get(&key) {
                 Some(was) => *was != now,
-                None => recomputed.contains(&key) || now != empty,
+                None => recomputed.contains(&key) || reshaped.as_ref().is_some_and(|r| r.contains(&key)) || now != empty,
             };
             if changed {
                 count += 1;
@@ -864,6 +952,32 @@ impl Session {
                     cells.push(state.to_json(key));
                 }
             }
+        }
+        // the limit counts: moved by the written cells alone when no spill changed shape, none of
+        // them is part of a larger array, and no row or column format can fill a cleared cell
+        let counts = counts_before.zip(reshaped.as_ref()).filter(|(_, r)| r.is_empty()).and_then(|(((c, f, tabs), before), _)| {
+            let after: Option<Vec<(bool, bool)>> = touched.iter().map(|k| book.limit_count_at(*k)).collect();
+            let (mut c, mut f) = (c as isize, f as isize);
+            for ((cell_was, formula_was), (cell_now, formula_now)) in before.into_iter().zip(after?) {
+                c += cell_now as isize - cell_was as isize;
+                f += formula_now as isize - formula_was as isize;
+            }
+            Some(((c as usize, f as usize, tabs), true))
+        });
+        debug_assert!(counts.is_none_or(|(c, _)| c == book.workbook.limit_counts()), "kept limit counts");
+        debug_assert_eq!(
+            spills,
+            book.anchors().into_iter().filter_map(|k| book.state_at(k).spill.map(|s| (k, s))).collect::<BTreeMap<_, _>>(),
+            "kept spill shapes"
+        );
+        self.book.kept.spills = Some(spills);
+        if let Some(counts) = counts {
+            let _ = self.book.kept.counts.set(counts);
+        }
+        let book = &self.book;
+        #[cfg(feature = "work_counters")]
+        {
+            self.work = work_record(request, book, cells_read);
         }
         drop(old);
         let mut changes = json!({"tx": diff.tx_id.to_string(), "structure": []});

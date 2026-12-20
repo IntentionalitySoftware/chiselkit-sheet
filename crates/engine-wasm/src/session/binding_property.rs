@@ -1,4 +1,4 @@
-use super::{Session, Sessions};
+use super::{Book, Session, Sessions};
 use engine_core::{CellValue, Workbook};
 use ironcalc::base::cell::CellValue as Evaluated;
 use ironcalc::base::types::{DefinedName, Table};
@@ -83,7 +83,7 @@ fn check(source: &Model, names: &[&DefinedName], table: bool, sheet: Option<(u32
     sessions.books.insert(
         "test".into(),
         Session {
-            book,
+            book: Book::new(book),
             base_id: "id".into(),
             calc: Default::default(),
             pending: None,
