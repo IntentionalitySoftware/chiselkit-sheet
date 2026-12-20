@@ -158,7 +158,10 @@ pointer fails the gate. The rules:
    `evaluate_function` calls its ~460 implementations out of line and holds
    0 B, while a lower tier's `tier_dispatch` inlines its few implementations
    and holds 320–336 B. On the whole path tier1 holds 1,344 B against full's
-   1,200 B, so the old rule is false at O2, not just mis-measured.
+   1,200 B, and tier0's 320 B exceeds the largest frame full gives any of
+   tier0's six implementations (240 B, `fn_if`), so no frame-against-full rule
+   holds at O2. Rule 3 therefore bounds what a lower tier's dispatch calls;
+   its own dispatch frame is bounded by rule 4 alone.
 4. The recursion guard binds by depth in every tier: engine-base's
    `DEFAULT_MAX_DEPTH` (64) nested formulas of (recursive frames + dispatch
    path) must fit in its `DEFAULT_MAX_STACK` (256 KiB), both read from
@@ -170,7 +173,10 @@ After the rules pass on the real build, the gate checks that they can fail on
 it: a recursive frame 16 B larger in tier0, a tier0 dispatch path 16 B over its
 allowance, a missing full dispatch, a stack guard 1 B too small for the largest
 tier, and each tier3_full entry 16 B off the ungated control must each be
-rejected. `test_gate.py` repeats them on a synthetic module, with the frameless
+rejected. Real rebuilds were rejected the same way (DAV-25, CHIS-211): the
+ungated control at `opt-level=z` against the O2 tiers, a 256 B buffer only the
+gated `evaluate_function` holds (272 B against the control's 0 B), and a 4 KiB
+buffer in tier0's `tier_dispatch` (64 × 5,744 B passes the guard). `test_gate.py` repeats them on a synthetic module, with the frameless
 dispatch and a nonstandard stack-pointer write.
 
 Measured, Linux x86_64 (B; per level = recursive frames + dispatch path; the
