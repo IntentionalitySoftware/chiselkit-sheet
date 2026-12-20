@@ -366,6 +366,13 @@ impl<'a> Model<'a> {
     /// Applies the concatenation operator (`&`) element-wise.
     /// When either operand is a range or array the result is an array of strings;
     /// when both are scalars the result is a single String.
+    // Out of line in WebAssembly only (DAV-25 speed build; M9 LAMBDA headroom, CHIS-88).
+    // Inlined at opt-level 2, `&` adds its locals to `evaluate_node_or_union`'s frame,
+    // and V8 pays that frame on every level of a recursive LAMBDA, though this arm is never
+    // on the stack while the recursion goes deeper. f(f,340) then overflows ARM64 workerd
+    // with 25% of its stack used. Native is unchanged, so the M2 native frame check holds.
+    // Do not remove.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(crate) fn handle_concatenate(
         &mut self,
         left: &Node,
@@ -461,6 +468,13 @@ impl<'a> Model<'a> {
     /// When either operand is a range or array the result is an array of booleans,
     /// with an error where an element of the operands is an error;
     /// when both are scalars the result is a single Boolean.
+    // Out of line in WebAssembly only (DAV-25 speed build; M9 LAMBDA headroom, CHIS-88).
+    // Inlined at opt-level 2, a comparison adds its locals to `evaluate_node_or_union`'s frame,
+    // and V8 pays that frame on every level of a recursive LAMBDA, though this arm is never
+    // on the stack while the recursion goes deeper. f(f,340) then overflows ARM64 workerd
+    // with 25% of its stack used. Native is unchanged, so the M2 native frame check holds.
+    // Do not remove.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(crate) fn handle_comparison(
         &mut self,
         left: &Node,
