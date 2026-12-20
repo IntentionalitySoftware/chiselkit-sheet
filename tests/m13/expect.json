@@ -1,11 +1,18 @@
 {
   "incremental": "absent",
+  "ratchets": "pending",
+  "digest": {
+    "v2": "absent",
+    "decision": "B, David Turner 2026-12-20: a digest kept per block of 64 rows (design §7B option 1)",
+    "flips": "DAV-25 PR 7",
+    "upgradeFrom": "931c5ab80d8e477d6db90a5c08241c3d189aa3bd"
+  },
   "expected": {
     "d1": {
       "status": "expected-failure",
       "mustFail": true,
       "reason": "d1-anchor-order",
-      "winner": "pending",
+      "winner": "sheet-order",
       "flips": "DAV-25 PR 2, decision A"
     },
     "collisions": {
