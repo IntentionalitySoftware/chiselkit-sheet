@@ -87,6 +87,8 @@ fn check(source: &Model, names: &[&DefinedName], table: bool, sheet: Option<(u32
             base_id: "id".into(),
             calc: Default::default(),
             pending: None,
+            #[cfg(feature = "work_counters")]
+            work: Value::Null,
         },
     );
     let mut call = |q: Value| -> Value {
