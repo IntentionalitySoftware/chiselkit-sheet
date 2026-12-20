@@ -10,6 +10,7 @@ use engine_base::expressions::parser::{new_parser_english, Node};
 use engine_base::expressions::types::CellReferenceRC;
 use engine_base::expressions::utils::number_to_column;
 use engine_base::language::get_language;
+use engine_base::number_format::get_num_fmt;
 use engine_base::types::{ArrayKind, Cell};
 use engine_base::{DefinedNameEntry, Model};
 use serde_json::{json, Value};
@@ -1413,22 +1414,8 @@ impl Workbook {
     pub fn populated(&self) -> Vec<((u32, i32, i32), bool)> {
         let mut out = Vec::new();
         for (index, ws) in self.model.workbook.worksheets.iter().enumerate() {
-            let format = |row: i32, col: i32| {
-                self.model
-                    .get_style_for_cell(index as u32, row, col)
-                    .map(|s| format_name(&s.num_fmt))
-                    .unwrap_or_default()
-            };
             for (row, col, cell) in ws.sheet_data.cells() {
-                let (yes, formula) = match &*cell {
-                    Cell::CellFormula { .. } | Cell::ArrayFormula { .. } => (true, true),
-                    Cell::EmptyCell { .. } => (format(row, col) != "General", false),
-                    Cell::SpillCell { a, .. } => {
-                        let own = format(row, col);
-                        (own != "General" && own != format(a.0, a.1), false)
-                    }
-                    _ => (true, false),
-                };
+                let (yes, formula) = self.populated_cell(index as u32, row, col, &cell);
                 if yes {
                     out.push(((ws.sheet_id, row, col), formula));
                 }
@@ -1437,11 +1424,84 @@ impl Workbook {
         out
     }
 
+    /// Whether a stored cell counts as populated, and whether it is a formula.
+    fn populated_cell(&self, index: u32, row: i32, col: i32, cell: &Cell) -> (bool, bool) {
+        let format = |row: i32, col: i32| {
+            self.model
+                .get_style_for_cell(index, row, col)
+                .map(|s| format_name(&s.num_fmt))
+                .unwrap_or_default()
+        };
+        match cell {
+            Cell::CellFormula { .. } | Cell::ArrayFormula { .. } => (true, true),
+            Cell::EmptyCell { .. } => (format(row, col) != "General", false),
+            Cell::SpillCell { a, .. } => {
+                let own = format(row, col);
+                (own != "General" && own != format(a.0, a.1), false)
+            }
+            _ => (true, false),
+        }
+    }
+
     /// `(populated cells, formula cells, tabs)` (M12 §7).
     pub fn limit_counts(&self) -> (usize, usize, usize) {
         let cells = self.populated();
         let formulas = cells.iter().filter(|c| c.1).count();
         (cells.len(), formulas, self.ids.len())
+    }
+
+    /// One cell's part in `limit_counts`, by sheet ID: whether it is populated
+    /// and whether it is a formula, or `None` when it belongs to an array other
+    /// than a 1x1 dynamic one (its count then depends on other cells).
+    pub fn limit_count_at(&self, (id, r, c): (u32, i32, i32)) -> Option<(bool, bool)> {
+        let Some(index) = self.index(id) else {
+            return Some((false, false));
+        };
+        let cell = self.model.workbook.worksheets[index as usize].cell(r, c);
+        match cell.as_deref() {
+            None => Some((false, false)),
+            Some(Cell::SpillCell { .. }) => None,
+            Some(Cell::ArrayFormula { r, kind, .. }) if *r != (1, 1) || !matches!(kind, ArrayKind::Dynamic) => None,
+            Some(cell) => Some(self.populated_cell(index, r, c, cell)),
+        }
+    }
+
+    /// Whether no row or column of any sheet carries a number format: then a
+    /// cell an evaluation clears counts as unpopulated, wherever it is.
+    pub fn plain_row_column_formats(&self) -> bool {
+        let styles = &self.model.workbook.styles;
+        let general = |style: i32| {
+            styles
+                .cell_xfs
+                .get(style as usize)
+                .is_some_and(|xf| format_name(&get_num_fmt(xf.num_fmt_id, &styles.num_fmts)) == "General")
+        };
+        self.model.workbook.worksheets.iter().all(|ws| {
+            ws.rows.iter().all(|row| !row.custom_format || general(row.s))
+                && ws.cols.iter().all(|col| col.style.is_none_or(general))
+        })
+    }
+
+    /// The spill shape (rows, columns) of every dynamic anchor larger than 1x1,
+    /// by sheet ID, as the last evaluation left them, skipping the cells in
+    /// `skip`; and how many anchors were read. Valid only right after an
+    /// evaluation, whose survey found exactly the anchors in `anchor_order`.
+    pub fn spill_shapes(&self, skip: &BTreeSet<(u32, i32, i32)>) -> (BTreeMap<(u32, i32, i32), (i32, i32)>, usize) {
+        let (mut out, mut read) = (BTreeMap::new(), 0);
+        for anchor in self.model.anchor_order() {
+            let key = (self.ids[anchor.sheet as usize], anchor.row, anchor.column);
+            if skip.contains(&key) {
+                continue;
+            }
+            read += 1;
+            let ws = &self.model.workbook.worksheets[anchor.sheet as usize];
+            if let Some(Cell::ArrayFormula { r, kind: ArrayKind::Dynamic, .. }) = ws.cell(anchor.row, anchor.column).as_deref() {
+                if *r != (1, 1) {
+                    out.insert(key, (r.1, r.0));
+                }
+            }
+        }
+        (out, read)
     }
 
     /// A fork's load (M12 §2): this workbook, resumed from the source's
