@@ -38,6 +38,9 @@ struct Session {
     calc: CalcProperties,
     /// Lazily replayed rows wait for one evaluation as the last of them ran.
     pending: Option<(i64, u64)>,
+    /// M13 §5 W1: what the last committed write cost (null before one).
+    #[cfg(feature = "work_counters")]
+    work: Value,
 }
 
 type Key = (u32, i32, i32);
@@ -75,6 +78,38 @@ fn replay_header(record: &Value, tx: u64) -> Result<()> {
         return Err("ReplaySequence");
     }
     Ok(())
+}
+
+/// M13 §5 R1: `apply2` and `import` take `recalc`, `"full"` or `"incremental"`
+/// (absent: the engine's default). This build has only the full pass, so
+/// every mode runs it; the field never reaches the delta or the reply.
+fn recalc_mode(request: &Value) -> Result<()> {
+    match &request["recalc"] {
+        Value::Null => Ok(()),
+        Value::String(mode) if mode == "full" || mode == "incremental" => Ok(()),
+        _ => Err(INVALID),
+    }
+}
+
+/// Every stored cell of the workbook, the cells one whole-book walk visits.
+#[cfg(feature = "work_counters")]
+fn stored_cells(book: &Workbook) -> usize {
+    book.model().workbook.worksheets.iter().map(|ws| ws.sheet_data.cells().count()).sum()
+}
+
+/// M13 §5 W1: the work of a committed write. Every write runs one full pass,
+/// which evaluates every formula cell; `cellsRead` counts the cells read to
+/// build the diff and the ChangeSet; the digest hashes every populated cell;
+/// there is no dependency index.
+#[cfg(feature = "work_counters")]
+fn work_record(request: &Value, book: &Workbook, cells_read: usize) -> Value {
+    let fallback = match request["recalc"].as_str() {
+        Some("incremental") => "not-built",
+        _ => "not-requested",
+    };
+    json!({"modes": ["full"], "path": "full", "fallback": fallback,
+        "evaluated": book.limit_counts().1, "cellsRead": cells_read,
+        "cellsHashed": book.populated_cells().len(), "indexEntries": 0})
 }
 
 fn engine_error(message: &str, fallback: &'static str) -> &'static str {
@@ -166,12 +201,18 @@ impl Sessions {
             "inspect" | "resolve" | "read" | "apply" | "export" | "close" | "digest"
             | "checkpoint" | "cells" | "replay" | "apply2" | "transition" | "describe"
             | "trace" | "integrity" | "state" | "import" | "facts" => (),
+            #[cfg(feature = "work_counters")]
+            "work" => (),
             _ => return Err(INVALID),
         }
         let handle = text(request, "handle")?;
         if op == "close" {
             self.books.remove(handle).ok_or("StaleHandle")?;
             return Ok(ok(Value::Null));
+        }
+        #[cfg(feature = "work_counters")]
+        if op == "work" {
+            return Ok(ok(self.books.get(handle).ok_or("StaleHandle")?.work.clone()));
         }
         if op != "replay" {
             for h in [Some(handle), request["target"].as_str()].into_iter().flatten() {
@@ -223,6 +264,7 @@ impl Sessions {
                 json!({"cells": cells, "formulaCells": formulas, "sheets": sheets, "timeZone": book.time_zone()})
             }
             "apply2" | "import" => {
+                recalc_mode(request)?;
                 let out = if op == "import" {
                     session.import(request, xlsx)?
                 } else {
@@ -382,6 +424,8 @@ impl Sessions {
             base_id,
             calc,
             pending: None,
+            #[cfg(feature = "work_counters")]
+            work: Value::Null,
         };
         let mut base = json!({"version":REPLAY_VERSION, "id":session.base_id, "kind":kind,
             "tx_id":"0", "clock_ms":source["clock_ms"], "seed":source["seed"]});
@@ -675,6 +719,8 @@ impl Session {
             }
             return self.write_cells(request, ops, touched, delta);
         }
+        #[cfg(feature = "work_counters")]
+        let stored_before = stored_cells(old);
         let (new, diff, structurals, touched) = match old.stage_entries(entries, clock, seed, true) {
             Ok(r) => r,
             Err(e) => return Ok(refusal(&e)),
@@ -722,6 +768,12 @@ impl Session {
         let previous = new.transition(old, &structurals, Some(500)).ok().flatten();
         let structural = !structurals.is_empty() || sheets_changed || names_changed || zone_changed;
         self.book = new;
+        #[cfg(feature = "work_counters")]
+        {
+            // the engine's value maps and the session's grids, each of the whole book before and after
+            let stored = stored_before + stored_cells(&self.book);
+            self.work = work_record(request, &self.book, 2 * stored);
+        }
         self.written(request, diff, delta, changes, count, json!(previous), &touched, structural)
     }
 
@@ -745,6 +797,8 @@ impl Session {
             return Ok(refusal(&e));
         }
         let book = &self.book;
+        #[cfg(feature = "work_counters")]
+        let stored_before = stored_cells(book);
         let mut inputs: BTreeMap<Key, &str> = BTreeMap::new();
         for op in &ops {
             if let Edit::Set { sheet_id, row, col, input } = op {
@@ -788,6 +842,13 @@ impl Session {
         keys.extend(book.anchors());
         keys.extend(diff.changed_inputs.iter().map(|c| (c.sheet_id, c.row, c.col)));
         keys.extend(recomputed.iter().copied());
+        #[cfg(feature = "work_counters")]
+        {
+            // the engine's value maps and the anchor walks, each of the whole book before and after,
+            // then the fingerprinted states before and the states read after
+            let stored = stored_before + stored_cells(book);
+            self.work = work_record(request, book, 2 * stored + old.len() + keys.len());
+        }
         let empty = fingerprint(&CellState::empty());
         let (mut count, mut cells) = (0, Vec::new());
         for key in keys {
@@ -1179,5 +1240,114 @@ mod checkpoint_tests {
         let replayed = call(&mut s, json!({"op": "restore", "base": base, "deltas": deltas}));
         let replayed = replayed["ok"]["handle"].as_str().unwrap().to_string();
         assert_eq!(state(&mut s, &replayed), live);
+    }
+}
+
+#[cfg(test)]
+mod recalc_tests {
+    use super::Sessions;
+    use serde_json::{json, Value};
+
+    fn raw(s: &mut Sessions, request: &Value, file: &[u8]) -> Vec<u8> {
+        s.call(request.to_string().as_bytes(), file)
+    }
+
+    fn handle(s: &mut Sessions) -> String {
+        let started: Value = serde_json::from_slice(&raw(s, &json!({"op": "create", "clock_ms": "1704067200000", "seed": "7"}), &[])).unwrap();
+        started["ok"]["handle"].as_str().unwrap().to_string()
+    }
+
+    fn writes(h: &str) -> Vec<(Value, &'static [u8])> {
+        let at = |seed: u32, mut r: Value| {
+            r["handle"] = json!(h);
+            r["clock_ms"] = json!("1704067200000");
+            r["seed"] = json!(seed.to_string());
+            r
+        };
+        vec![
+            (at(1, json!({"op": "apply2", "unbounded": false, "entries": [{"ref": "A1", "input": "2"}, {"ref": "B1", "input": "=SEQUENCE(A1)*RAND()"}]})), b""),
+            (at(2, json!({"op": "import", "ref": "C1", "diffLimit": 0})), b"1,=A1+1\n=B2*2,x\n"),
+            (at(3, json!({"op": "apply2", "unbounded": false, "entries": [{"op": "insertRows", "ref": "1:1"}, {"ref": "A1", "input": "=NOW()"}]})), b""),
+            (at(4, json!({"op": "apply2", "unbounded": false, "entries": [{"ref": "Nope!A1", "input": "1"}]})), b""),
+            (at(5, json!({"op": "apply2", "unbounded": true, "diffLimit": 10000, "entries": [{"ref": "A2", "input": "3"}]})), b""),
+        ]
+    }
+
+    /// M13 §5 R1: every recalculation mode gives today's reply bytes and digest.
+    #[test]
+    fn every_mode_answers_the_same_bytes() {
+        let mut runs = Vec::new();
+        for mode in [None, Some("full"), Some("incremental")] {
+            let mut s = Sessions::default();
+            let h = handle(&mut s);
+            let mut out = Vec::new();
+            for (mut request, file) in writes(&h) {
+                if let Some(mode) = mode {
+                    request["recalc"] = json!(mode);
+                }
+                out.push(raw(&mut s, &request, file));
+                out.push(raw(&mut s, &json!({"op": "digest", "handle": h}), &[]));
+            }
+            runs.push(out);
+        }
+        assert!(String::from_utf8_lossy(&runs[0][0]).contains("\"delta\""));
+        assert_eq!(runs[0], runs[1]);
+        assert_eq!(runs[0], runs[2]);
+    }
+
+    #[test]
+    fn an_unknown_mode_is_invalid_and_commits_nothing() {
+        let mut s = Sessions::default();
+        let h = handle(&mut s);
+        let digest = raw(&mut s, &json!({"op": "digest", "handle": h}), &[]);
+        for bad in [json!("partial"), json!(true), json!(["full"])] {
+            for (mut request, file) in writes(&h).into_iter().take(2) {
+                request["recalc"] = bad.clone();
+                assert_eq!(raw(&mut s, &request, file), br#"{"error":"InvalidRequest"}"#.to_vec());
+            }
+        }
+        assert_eq!(raw(&mut s, &json!({"op": "digest", "handle": h}), &[]), digest);
+        let (request, file) = writes(&h).remove(0);
+        let reply: Value = serde_json::from_slice(&raw(&mut s, &request, file)).unwrap();
+        assert_eq!(reply["ok"]["delta"]["tx_id"], json!("1"));
+    }
+
+    /// M13 §5 W1: without the test feature the engine refuses `work`.
+    #[cfg(not(feature = "work_counters"))]
+    #[test]
+    fn production_refuses_work() {
+        let mut s = Sessions::default();
+        let h = handle(&mut s);
+        let (request, file) = writes(&h).remove(0);
+        raw(&mut s, &request, file);
+        assert_eq!(raw(&mut s, &json!({"op": "work", "handle": h}), &[]), br#"{"error":"InvalidRequest"}"#.to_vec());
+    }
+
+    /// M13 §5 W1: the counters of the last committed write, all on the full path.
+    #[cfg(feature = "work_counters")]
+    #[test]
+    fn work_counts_the_last_committed_write() {
+        let mut s = Sessions::default();
+        let h = handle(&mut s);
+        let work = |s: &mut Sessions| -> Value { serde_json::from_slice::<Value>(&raw(s, &json!({"op": "work", "handle": h}), &[])).unwrap()["ok"].clone() };
+        assert_eq!(work(&mut s), Value::Null);
+        let mut seen = Vec::new();
+        for (i, (mut request, file)) in writes(&h).into_iter().enumerate() {
+            request["recalc"] = json!(if i % 2 == 0 { "incremental" } else { "full" });
+            let reply: Value = serde_json::from_slice(&raw(&mut s, &request, file)).unwrap();
+            let w = work(&mut s);
+            if reply["ok"]["refused"].is_null() {
+                assert_eq!(w["modes"], json!(["full"]));
+                assert_eq!(w["path"], json!("full"));
+                assert_eq!(w["fallback"], json!(if i % 2 == 0 { "not-built" } else { "not-requested" }));
+                assert_eq!(w["evaluated"], reply["ok"]["after"]["formulaCells"]);
+                assert_eq!(w["indexEntries"], json!(0));
+                assert!(w["cellsRead"].as_u64().unwrap() > 0 && w["cellsHashed"].as_u64().unwrap() > 0, "{w}");
+            } else {
+                assert_eq!(&w, seen.last().unwrap(), "a refused write keeps the last committed record");
+            }
+            seen.push(w);
+        }
+        assert_eq!(raw(&mut s, &json!({"op": "work", "handle": "nope"}), &[]), br#"{"error":"StaleHandle"}"#.to_vec());
     }
 }
