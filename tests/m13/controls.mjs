@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { host } from "./engine.mjs";
 import { history } from "./families.mjs";
-import { checkExpected, COMMITTED_SEED, coverageCheck, digestStatus, EXPECT, ratchetCheck, runHistory, winnerCheck } from "./gate.mjs";
+import { checkExpected, COMMITTED_SEED, coverageCheck, digestStatus, EXPECT, ratchetCheck, runHistory, valuesCheck, winnerCheck } from "./gate.mjs";
 
 const args = process.argv.slice(2);
 const H = host(args[args.indexOf("--host") + 1]);
@@ -202,25 +202,49 @@ for (const c of CASES) {
   if (!ok) failures.push("ratchets");
 }
 
-// expected failure: D1 fixed (no tolerated difference) is an XPASS, and a different reason is a failure
+// D1 and the literal values (contract §3.3, §4), on hand-built states: since DAV-25 PR 2 the engine
+// gives D1 in sheet order, so the entered-order state exists only as main's engine left it.
 {
-  const entry = EXPECT.expected.d1;
+  const NUM1 = ["number", "3ff0000000000000"], SPILL = ["error", "#SPILL!"];
+  /** A snapshot whose first tab holds \`cells\` ({ref: [value, spill, display]}). */
+  const state = (cells) => {
+    const at = Object.entries(cells).map(([ref, v]) => [ref.charCodeAt(0) - 64, +ref.slice(1), v]);
+    const width = Math.max(...at.map((a) => a[0]));
+    const rows = [...new Set(at.map((a) => a[1]))].sort((a, b) => a - b).map((r) => {
+      const line = [r, [], [], [], [], []];
+      for (let c = 1; c <= width; c++) {
+        const [value, spill, display] = at.find((a) => a[0] === c && a[1] === r)?.[2] ?? [["blank"], null, ""];
+        line[1].push(value); line[2].push(null); line[3].push(display); line[4].push("General"); line[5].push(spill);
+      }
+      return line;
+    });
+    return { grid: { 1: { left: 1, rows } } };
+  };
+  const sheetOrder = state({ C1: [NUM1, { rows: 3, cols: 1 }, "1"], A3: [SPILL, null, "#SPILL!"] });
+  const enteredOrder = state({ C1: [SPILL, null, "#SPILL!"], A3: [NUM1, { rows: 1, cols: 3 }, "1"] });
+  const entry = { status: "expected-failure", mustFail: true, reason: "d1-anchor-order", flips: "control" };
+  const check = (name, ok, detail = "") => {
+    console.log("M13 control " + (ok ? "caught " : "MISSED ") + name + (detail ? " -> " + JSON.stringify(detail).slice(0, 200) : ""));
+    if (!ok) failures.push(name);
+  };
   const xpass = { failures: [], tolerated: [] };
   checkExpected({ id: "d1" }, entry, xpass);
-  const ok = xpass.failures.length === 1 && xpass.failures[0].what.startsWith("XPASS");
-  console.log("M13 control " + (ok ? "caught " : "MISSED ") + "D1 passes while marked expected-failure (XPASS)");
-  if (!ok) failures.push("xpass");
-  const rec = await runHistory(H, history(SEED, "literal", 0), {});
-  const other = { failures: [], tolerated: rec.tolerated, toleratedState: { ...rec.toleratedState, tx: 2 } };
+  check("an expected failure that passes (XPASS)", xpass.failures.length === 1 && xpass.failures[0].what.startsWith("XPASS"));
+  const other = { failures: [], tolerated: [{}], toleratedState: { live: sheetOrder, replay: sheetOrder, tx: 3 } };
   checkExpected({ id: "d1" }, entry, other);
-  const ok2 = other.failures.length === 1 && other.failures[0].what.includes("another reason");
-  console.log("M13 control " + (ok2 ? "caught " : "MISSED ") + "D1 fails for a reason other than the stated one");
-  if (!ok2) failures.push("other reason");
-  // decision A (sheet order wins): today's live D1 (entered order) loses; its strict replay (sheet order) wins
-  const lost = winnerCheck({ id: "d1" }, rec.toleratedState.live), won = winnerCheck({ id: "d1" }, rec.toleratedState.replay);
-  const ok3 = EXPECT.expected.d1.winner !== "sheet-order" || (lost !== null && won === null);
-  console.log("M13 control " + (ok3 ? "caught " : "MISSED ") + "D1 live in entered order breaks decision A (sheet order wins) -> " + JSON.stringify(lost).slice(0, 200));
-  if (!ok3) failures.push("winner");
+  const stated = { failures: [], tolerated: [{}], toleratedState: { live: enteredOrder, replay: sheetOrder, tx: 3 } };
+  checkExpected({ id: "d1" }, entry, stated);
+  check("an expected failure for a reason other than the stated one", other.failures.length === 1 && other.failures[0].what.includes("another reason") && !stated.failures.length);
+  const lost = winnerCheck({ id: "d1" }, enteredOrder), won = winnerCheck({ id: "d1" }, sheetOrder);
+  check("D1 in entered order breaks decision A (sheet order wins)", EXPECT.decided?.d1?.winner === "sheet-order" && lost !== null && won === null, lost);
+  const book = (b2, c1, c2, c3) => state({ B2: [["blank"], null, b2], C1: [["blank"], null, c1], C2: [["blank"], null, c2], C3: [["blank"], null, c3] });
+  const id = { id: "leftover-circ" };
+  const held = valuesCheck(id, book("#CIRC!", "#CIRC!", "", ""));
+  const fixed = valuesCheck(id, book("7", "1", "2", "3"));
+  const changed = valuesCheck(id, book("5", "1", "2", "3"));
+  const fresh = valuesCheck({ id: "leftover-circ-fresh" }, book("#CIRC!", "#CIRC!", "", ""));
+  check("a known deviation that is fixed, or changes, and a blocking value that is wrong",
+    held === null && fixed?.startsWith("FIXED") && changed?.includes("changed") && fresh?.includes("expected"), [fixed, changed, fresh]);
 }
 
 console.log("M13 controls: " + failures.length + " missed");

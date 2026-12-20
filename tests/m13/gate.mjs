@@ -231,6 +231,9 @@ export async function runHistory(H, h, { faults = null, counters = false, mixed 
       if (dl) { fail({ leg: "live", tx: k, what: "read grid", ...dl }); return record; }
       const lost = k === h.txs.length - 1 && !blocked ? winnerCheck(h, live) : null;
       if (lost) { fail({ leg: "winner", tx: k, what: lost }); return record; }
+      const wrong = k === h.txs.length - 1 && !blocked ? valuesCheck(h, live) : null;
+      if (wrong) { fail({ leg: "values", tx: k, what: wrong }); return record; }
+      if (k === h.txs.length - 1 && EXPECT.values?.[h.id]?.status === "known-deviation") record.known = EXPECT.values[h.id].defect;
       const strict = literal || k === h.txs.length - 1 || (k >= middle && k < middle + stride);
       if (mixed && strict) {
         const f = await mixedRebuilds(open, base, journal, snaps, k);
@@ -243,6 +246,7 @@ export async function runHistory(H, h, { faults = null, counters = false, mixed 
         if (!d) continue;
         const f = { leg: rebuild.leg, tx: k, ...d };
         if (blocked) { record.tolerated.push(f); continue; }
+        if (freshAllowed(h, rebuild, d)) { record.lazyFallbacks = (record.lazyFallbacks ?? 0) + 1; continue; }
         if (rebuild.leg.includes("lazy") && d.what === "digest" && (EXPECT.lazyAllowed[h.id] || EXPECT.lazyAllowed[h.family] || circOnly(live, rebuild.snap))) {
           // A lazy rebuild whose digest differs is discarded by the Worker, which then replays
           // strictly (m12 §10): slower, never wrong. Allowed only where expect.json names the case;
@@ -264,6 +268,17 @@ export async function runHistory(H, h, { faults = null, counters = false, mixed 
     record.ms = Math.round(performance.now() - started);
   }
   return record;
+}
+
+/**
+ * Contract §3.3: for a known deviation whose live value is wrong (expect.json \`values\`, with
+ * \`fresh\`), a non-strict rebuild that evaluates the current sheet from scratch may differ in its
+ * digest, but only if it shows exactly the correct cells. The Worker then replays strictly.
+ */
+function freshAllowed(h, rebuild, d) {
+  const entry = EXPECT.values?.[h.id];
+  if (entry?.status !== "known-deviation" || !entry.fresh || d.what !== "digest" || rebuild.leg === "cold-strict") return false;
+  return valuesCheck(h, rebuild.snap, { [h.id]: { status: "blocking", cells: entry.correct } }) === null;
 }
 
 /**
@@ -396,10 +411,37 @@ const reasons = {
  * C1 (row 1) spills 3×1 and A3 is #SPILL!. Null when it does or when no winner is recorded.
  */
 export function winnerCheck(h, live) {
-  const entry = EXPECT.expected[h.id];
+  const entry = EXPECT.decided?.[h.id];
   if (h.id !== "d1" || entry?.winner !== "sheet-order") return null;
   const [c1, a3] = [cellOf(live, 1, 1, 3), cellOf(live, 1, 3, 1)];
   return spills(c1, 3, 1) && isSpillError(a3.value) ? null : "decision A (sheet order wins): live C1 " + clip(c1) + " A3 " + clip(a3) + ", expected C1 spilling 3×1 and A3 #SPILL!";
+}
+
+/** The display text of `ref` (A1 on the first tab) in a snapshot. */
+export function textOf(snap, ref) {
+  const [, col, row] = /^([A-Z]+)(\d+)$/.exec(ref);
+  const c = [...col].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+  const g = snap.grid[1];
+  const line = g?.rows.find((x) => x[0] === +row);
+  return line?.[3]?.[c - g.left] ?? "";
+}
+
+/**
+ * Contract §3.3: the live values a literal history must end with (expect.json `values`). A
+ * blocking entry must match. A known deviation must keep its recorded wrong values: the correct
+ * ones mean it is fixed and the entry must flip, anything else is a new change. Null when it holds.
+ */
+export function valuesCheck(h, live, values = EXPECT.values) {
+  const entry = values?.[h.id];
+  if (!entry) return null;
+  const got = Object.fromEntries(Object.keys(entry.cells).map((ref) => [ref, textOf(live, ref)]));
+  const same = (want) => Object.entries(want).every(([ref, v]) => got[ref] === v);
+  if (same(entry.cells)) return null;
+  if (entry.status === "known-deviation") {
+    if (entry.correct && same(entry.correct)) return "FIXED: " + h.id + " now gives the correct " + clip(entry.correct) + "; set its status to blocking with those cells in tests/m13/expect.json (" + entry.fix + ")";
+    return "known deviation " + h.id + " changed: got " + clip(got) + ", recorded " + clip(entry.cells) + ", correct " + clip(entry.correct);
+  }
+  return h.id + " values: got " + clip(got) + ", expected " + clip(entry.cells);
 }
 
 /** Whether the engine answers the contract §6 work counters (Builder interface W1). */
@@ -523,7 +565,7 @@ async function main() {
   for (const h of hists) {
     const rec = await runHistory(H, h, { counters, mixed });
     records.push(rec);
-    const status = rec.failures.length ? "FAIL" : rec.tolerated.length ? "expected-failure" : "ok";
+    const status = rec.failures.length ? "FAIL" : rec.tolerated.length ? "expected-failure" : rec.known ? "known-deviation" : "ok";
     if (!quiet || rec.failures.length) {
       console.log("M13 " + status.padEnd(16) + h.id.padEnd(30) + " tx " + rec.committed + "/" + rec.txs + " refused " + rec.refused + (rec.lazyFallbacks ? " lazy-fallbacks " + rec.lazyFallbacks : "") +
         (rec.poisoned !== undefined ? " poisoned@" + rec.poisoned : "") + " legs " + JSON.stringify(rec.legs) + " " + rec.ms + " ms" +
@@ -531,6 +573,7 @@ async function main() {
     }
     for (const f of rec.failures) failures.push(h.id + ": " + clip(f));
     for (const t of rec.tolerated.slice(0, 2)) console.log("M13   tolerated " + h.id + ": " + clip(t));
+    if (rec.known && !rec.failures.length) console.log("M13   known deviation held " + h.id + ": " + rec.known);
     if (rec.failures.length && !flag("no-repro")) {
       const dir = join(ROOT, "target/m13/repro");
       mkdirSync(dir, { recursive: true });

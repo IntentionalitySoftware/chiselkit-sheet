@@ -130,11 +130,11 @@ codes+=("gate=$summary")
 echo '==> M13 Worker leg (local workerd: journal, snapshots, cold open)'
 worker=0
 worker_start=$SECONDS
-node tests/m13/gate.mjs --only d1,d1-sheet-order,held-cells,fixture-dcf,spills,cycles,structural,generated --export "$out/worker.json"
+node tests/m13/gate.mjs --only d1,d1-sheet-order,held-cells,leftover-circ,leftover-circ-fresh,collisions,fixture-dcf,spills,cycles,structural,generated --export "$out/worker.json"
 python3 - "$out/worker.json" <<'PY'
 import json, sys
 hs = json.load(open(sys.argv[1]))
-keep = [h for h in hs if h["family"] not in ("spills", "cycles", "structural", "generated") or h["id"].split("/")[1].startswith("0")]
+keep = [h for h in hs if h["family"] not in ("spills", "collisions", "cycles", "structural", "generated") or h["id"].split("/")[1].startswith("0")]
 json.dump(keep, open(sys.argv[1], "w"))
 PY
 python3 -B tests/m13/worker.py "$out/worker.json" "${upgrade[@]}" || worker=$?
