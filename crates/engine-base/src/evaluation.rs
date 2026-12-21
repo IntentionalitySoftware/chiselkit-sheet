@@ -427,6 +427,13 @@ pub(crate) struct Evaluation {
     /// restart, the cells stay on `stack`, still `Evaluating`, to be run again
     /// from the top once the recursion has unwound.
     pub(crate) unwinding: bool,
+    /// During a partial pass (`evaluate_partial`), the formulas it evaluates.
+    /// Every other formula, and the spill cells of every other anchor, read as
+    /// they are stored: as the last evaluation left them.
+    pub(crate) partial: Option<HashSet<CellKey, KeyBuild>>,
+    /// Whether `evaluate()` has run on this model, so that the sheet holds
+    /// what an evaluation left, which is what a partial pass starts from.
+    pub(crate) evaluated: bool,
 }
 
 /// How deep the recursion may go when nobody has said otherwise, in formulas
@@ -478,6 +485,8 @@ impl Default for Evaluation {
             max_stack: DEFAULT_MAX_STACK,
             stack_base: 0,
             unwinding: false,
+            partial: None,
+            evaluated: false,
         }
     }
 }
@@ -551,6 +560,7 @@ impl<'a> Model<'a> {
             self.restore_dynamic_spills(&spills_before);
         }
         self.evaluation.restarts_in_last_evaluation = log.restarts;
+        self.evaluation.evaluated = true;
         self.evaluate_conditional_formatting();
     }
 
@@ -842,6 +852,10 @@ impl<'a> Model<'a> {
             // Outside a pass there is no driver, so the anchor is simply
             // evaluated now.
             (ArrayKind::Dynamic, None) => {
+                #[cfg(feature = "tier0_calc")]
+                if self.reads_as_stored(anchor_reference.sheet, anchor.0, anchor.1) {
+                    return self.stored_value(cell_reference);
+                }
                 if self.evaluation.in_pass {
                     // Inside a pass the driver has always set the root.
                     let reader = self.evaluation.root.unwrap_or(anchor_reference);
@@ -876,6 +890,10 @@ impl<'a> Model<'a> {
                 return circular_reference(cell_reference);
             }
             Some(CellState::Evaluated) => return self.stored_value(cell_reference),
+            #[cfg(feature = "tier0_calc")]
+            None if self.reads_as_stored(key.0, key.1, key.2) => {
+                return self.stored_value(cell_reference)
+            }
             None => {}
         }
         self.evaluation.cells.insert(key, CellState::Evaluating);
@@ -1195,10 +1213,379 @@ impl<'a> Model<'a> {
     }
 }
 
+/// Why a partial pass gave up. What it wrote to the dynamic anchors it ran is
+/// undone; the formulas it evaluated keep their new values, which a full
+/// evaluation overwrites, so the caller runs one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PartialFallback {
+    /// The dynamic anchors among the roots are not the ones the last
+    /// evaluation ran: one is new, or one in its order is no longer one.
+    AnchorSet,
+    /// The pass had to start again: an anchor's spill met a read.
+    Restart,
+    /// A read closed a loop.
+    Circular,
+    /// A dynamic anchor among the roots changed its area, or whether it is
+    /// blocked.
+    Reshaped,
+}
+
+impl PartialFallback {
+    /// A stable name for the reason.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PartialFallback::AnchorSet => "anchor-set",
+            PartialFallback::Restart => "restart",
+            PartialFallback::Circular => "cycle-found",
+            PartialFallback::Reshaped => "reshaped",
+        }
+    }
+}
+
+impl<'a> Model<'a> {
+    /// Whether `evaluate()` has run on this model. A model built from a
+    /// workbook holds the values it was given until it has.
+    pub fn evaluated(&self) -> bool {
+        self.evaluation.evaluated
+    }
+
+    /// Whether the last pass found a cell circular.
+    pub fn last_pass_circular(&self) -> bool {
+        !self.evaluation.circular.is_empty()
+    }
+
+    /// Whether a partial pass is running and `(sheet, row, column)`, a
+    /// formula or a dynamic anchor, is not one of its roots: it then reads as
+    /// stored. Out of line and given plain numbers, so that the recursive
+    /// frames that ask stay the size they are without it. Only the tier
+    /// builds ask: the others evaluate such a formula on demand, which gives
+    /// the same value, and read a clean anchor's spill cell as a restart.
+    #[cfg(feature = "tier0_calc")]
+    #[inline(never)]
+    fn reads_as_stored(&self, sheet: u32, row: i32, column: i32) -> bool {
+        match &self.evaluation.partial {
+            Some(roots) => !roots.contains(&(sheet, row, column)),
+            None => false,
+        }
+    }
+
+    /// The area and whether it is blocked, of the dynamic anchor at `anchor`.
+    fn footprint(&self, anchor: CellReferenceIndex) -> Option<((i32, i32), bool)> {
+        match self.fetch_cell(anchor).as_deref() {
+            Some(Cell::ArrayFormula {
+                kind: ArrayKind::Dynamic,
+                r,
+                v,
+                ..
+            }) => Some((
+                *r,
+                matches!(v, crate::types::FormulaValue::Error { ei: Error::SPILL, .. }),
+            )),
+            _ => None,
+        }
+    }
+
+    /// Evaluates the formulas `roots` (distinct positions) and no other: one
+    /// pass in which every other formula, and the spill cells of every other
+    /// anchor, read as they are stored. The dynamic anchors among the roots
+    /// run first, in the order the last evaluation ran them, then the other
+    /// roots in the order given.
+    ///
+    /// The caller vouches that the sheet holds what an evaluation left, and
+    /// that every formula outside `roots` reads nothing whose value the
+    /// pass can change. Then every root gets the value a full evaluation
+    /// would give it, unless the pass meets what only a full evaluation
+    /// decides: an anchor whose area or blocking changes, a restart, a cycle.
+    /// It then undoes what the anchors it ran wrote and returns why; the
+    /// caller evaluates the whole workbook from there. The anchor order,
+    /// links and the restart count are left as the last evaluation left them.
+    pub fn evaluate_partial(
+        &mut self,
+        roots: &[CellReferenceIndex],
+    ) -> Result<(), PartialFallback> {
+        let dirty: HashSet<CellKey, KeyBuild> = roots.iter().map(|c| key(*c)).collect();
+        let anchors: Vec<CellReferenceIndex> = self
+            .evaluation
+            .anchor_order
+            .iter()
+            .copied()
+            .filter(|a| dirty.contains(&key(*a)))
+            .collect();
+        let dynamic = roots
+            .iter()
+            .filter(|c| self.footprint(**c).is_some())
+            .count();
+        if dynamic != anchors.len() || dirty.len() != roots.len() {
+            return Err(PartialFallback::AnchorSet);
+        }
+        // What the anchors hold now, their cell and their area, to compare
+        // and to put back.
+        let footprints: Vec<Option<((i32, i32), bool)>> =
+            anchors.iter().map(|a| self.footprint(*a)).collect();
+        let mut kept: Vec<(CellReferenceIndex, Option<Cell>)> = Vec::new();
+        for (anchor, footprint) in anchors.iter().zip(&footprints) {
+            let (width, height) = footprint.map_or((1, 1), |f| f.0);
+            for row in anchor.row..anchor.row + height {
+                for column in anchor.column..anchor.column + width {
+                    let position = CellReferenceIndex {
+                        sheet: anchor.sheet,
+                        row,
+                        column,
+                    };
+                    kept.push((position, self.fetch_cell(position).map(|c| c.into_owned())));
+                }
+            }
+        }
+        let state = &mut self.evaluation;
+        state.cells.clear();
+        state.stack.clear();
+        state.seen.clear();
+        state.seen_ranges.clear();
+        state.restart = None;
+        state.depth = 0;
+        state.unwinding = false;
+        state.circular.clear();
+        state.in_pass = true;
+        // Only the anchors among the roots spill in this pass.
+        state.record_reads = !anchors.is_empty();
+        state.partial = Some(dirty);
+        self.clear_variable_stack();
+        self.clear_lambdas();
+        let others: Vec<CellReferenceIndex> = roots
+            .iter()
+            .copied()
+            .filter(|c| self.footprint(*c).is_none())
+            .collect();
+        let mut restart = false;
+        for cell in anchors.iter().copied().chain(others) {
+            self.evaluation.root = Some(cell);
+            self.evaluate_cell(cell);
+            if self.evaluation.restart.take().is_some() {
+                restart = true;
+                break;
+            }
+        }
+        self.evaluation.in_pass = false;
+        self.evaluation.root = None;
+        self.evaluation.partial = None;
+        let reshaped = anchors
+            .iter()
+            .zip(&footprints)
+            .any(|(a, f)| self.footprint(*a) != *f);
+        let outcome = if restart {
+            Err(PartialFallback::Restart)
+        } else if !self.evaluation.circular.is_empty() {
+            Err(PartialFallback::Circular)
+        } else if reshaped {
+            Err(PartialFallback::Reshaped)
+        } else {
+            Ok(())
+        };
+        if outcome.is_err() {
+            self.undo_spills(&anchors, &kept);
+        } else {
+            self.evaluate_conditional_formatting();
+        }
+        outcome
+    }
+
+    /// Clears the spill cells `anchors` hold now, as `restore_dynamic_spills`
+    /// does after a restart, then puts back `kept`: their cells and areas as
+    /// they were, a position that held no cell holding none again.
+    fn undo_spills(
+        &mut self,
+        anchors: &[CellReferenceIndex],
+        kept: &[(CellReferenceIndex, Option<Cell>)],
+    ) {
+        for anchor in anchors {
+            let (width, height) = self.footprint(*anchor).map_or((1, 1), |f| f.0);
+            let Ok(worksheet) = self.workbook.worksheet_mut(anchor.sheet) else {
+                continue;
+            };
+            for row in anchor.row..anchor.row + height {
+                for column in anchor.column..anchor.column + width {
+                    let own = matches!(
+                        worksheet.cell(row, column).as_deref(),
+                        Some(Cell::SpillCell { a, .. }) if *a == (anchor.row, anchor.column)
+                    );
+                    if own {
+                        let _ = worksheet.cell_clear_contents(row, column);
+                    }
+                }
+            }
+        }
+        for (position, cell) in kept {
+            if let Ok(worksheet) = self.workbook.worksheet_mut(position.sheet) {
+                match cell {
+                    Some(cell) => {
+                        let _ = worksheet.update_cell(position.row, position.column, cell.clone());
+                    }
+                    None => {
+                        worksheet.sheet_data.remove_cell(position.row, position.column);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn circular_reference(cell_reference: CellReferenceIndex) -> CalcResult {
     CalcResult::new_error(
         Error::CIRC,
         cell_reference,
         "Circular reference detected".to_string(),
     )
+}
+
+#[cfg(test)]
+mod partial_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::PartialFallback;
+    use crate::expressions::types::CellReferenceIndex;
+    use crate::test::util::new_empty_model;
+    use crate::types::Cell;
+    use crate::Model;
+
+    fn at(model: &Model, cell: &str) -> CellReferenceIndex {
+        model._parse_reference(cell)
+    }
+
+    fn roots(model: &Model, cells: &[&str]) -> Vec<CellReferenceIndex> {
+        cells.iter().map(|c| at(model, c)).collect()
+    }
+
+    /// The text of every listed cell, after a partial pass over `dirty` and
+    /// after a full evaluation of the same sheet.
+    fn both(model: &mut Model, dirty: &[&str], cells: &[&str]) -> (Vec<String>, Vec<String>) {
+        let dirty = roots(model, dirty);
+        assert_eq!(model.evaluate_partial(&dirty), Ok(()));
+        let partial = cells.iter().map(|c| model._get_text(c)).collect();
+        model.evaluate();
+        (partial, cells.iter().map(|c| model._get_text(c)).collect())
+    }
+
+    #[test]
+    fn a_partial_pass_runs_its_roots_and_reads_everything_else_as_stored() {
+        let mut model = new_empty_model();
+        model._set("A1", "1");
+        model._set("B1", "=A1*2");
+        model._set("C1", "=B1+1");
+        model._set("D1", "=A1+100");
+        model._set("E1", "=7");
+        assert!(!model.evaluated());
+        model.evaluate();
+        assert!(model.evaluated());
+        model._set("A1", "5");
+        model._set("E1", "=C1*0+8");
+        let dirty = roots(&model, &["B1", "C1", "E1"]);
+        assert_eq!(model.evaluate_partial(&dirty), Ok(()));
+        assert_eq!(model._get_text("B1"), "10");
+        assert_eq!(model._get_text("C1"), "11");
+        assert_eq!(model._get_text("E1"), "8");
+        // Not a root: still what the last evaluation left.
+        assert_eq!(model._get_text("D1"), "101");
+        model.evaluate();
+        assert_eq!(model._get_text("D1"), "105");
+        assert_eq!(model._get_text("C1"), "11");
+    }
+
+    // Only the tier builds read a clean anchor's spill cell as stored.
+    #[cfg(feature = "tier0_calc")]
+    #[test]
+    fn an_anchor_that_keeps_its_area_runs_and_its_readers_see_it() {
+        let mut model = new_empty_model();
+        model._set("A1", "2");
+        model._set("B1", "=SEQUENCE(3)*A1");
+        model._set("C1", "=SUM(B1#)");
+        model._set("D1", "=SEQUENCE(3)");
+        model._set("E1", "=D2*A1");
+        model.evaluate();
+        model._set("A1", "3");
+        // D1 is clean: its spill cell D2 reads as stored, with no restart.
+        let (partial, full) = both(&mut model, &["B1", "C1", "E1"], &["B1", "B2", "B3", "C1", "E1"]);
+        assert_eq!(partial, ["3", "6", "9", "18", "6"]);
+        assert_eq!(partial, full);
+    }
+
+    #[test]
+    fn a_reshape_is_undone_and_reported() {
+        let mut model = new_empty_model();
+        model._set("A1", "3");
+        model._set("B1", "=SEQUENCE(A1)");
+        model.evaluate();
+        let before: Vec<Option<Cell>> = (1..=4)
+            .map(|row| model.workbook.worksheets[0].sheet_data.cell(row, 2).map(|c| c.into_owned()))
+            .collect();
+        model._set("A1", "4");
+        let dirty = roots(&model, &["B1"]);
+        assert_eq!(model.evaluate_partial(&dirty), Err(PartialFallback::Reshaped));
+        let after: Vec<Option<Cell>> = (1..=4)
+            .map(|row| model.workbook.worksheets[0].sheet_data.cell(row, 2).map(|c| c.into_owned()))
+            .collect();
+        assert_eq!(before[..3], after[..3]);
+        assert!(matches!(after[3], None | Some(Cell::EmptyCell { .. })));
+        model.evaluate();
+        assert_eq!(model._get_text("B4"), "4");
+    }
+
+    #[test]
+    fn a_blocked_anchor_is_a_reshape() {
+        let mut model = new_empty_model();
+        model._set("A1", "1");
+        model._set("B1", "=SEQUENCE(2)*A1");
+        model.evaluate();
+        model._set("A1", "2");
+        model._set("B2", "x");
+        let held = model._get_cell("B1");
+        let dirty = roots(&model, &["B1"]);
+        assert_eq!(model.evaluate_partial(&dirty), Err(PartialFallback::Reshaped));
+        assert_eq!(model._get_cell("B1"), held);
+        assert_eq!(model._get_text("B2"), "x");
+        model.evaluate();
+        assert_eq!(model._get_text("B1"), "#SPILL!");
+    }
+
+    #[test]
+    fn a_cycle_met_by_the_pass_is_reported() {
+        let mut model = new_empty_model();
+        model._set("A1", "1");
+        model._set("B1", "=A1");
+        model.evaluate();
+        assert!(!model.last_pass_circular());
+        model._set("A1", "=B1");
+        let dirty = roots(&model, &["A1", "B1"]);
+        assert_eq!(model.evaluate_partial(&dirty), Err(PartialFallback::Circular));
+        model.evaluate();
+        assert!(model.last_pass_circular());
+        assert_eq!(model._get_text("A1"), "#CIRC!");
+    }
+
+    #[test]
+    fn a_read_of_an_anchor_still_to_run_is_a_restart() {
+        let mut model = new_empty_model();
+        model._set("X1", "0");
+        model._set("A1", "=IF(X1=1,B2:B3,SEQUENCE(2))");
+        model._set("B1", "=SEQUENCE(3)+X1*0");
+        model.evaluate();
+        model._set("X1", "1");
+        let dirty = roots(&model, &["A1", "B1"]);
+        assert_eq!(model.evaluate_partial(&dirty), Err(PartialFallback::Restart));
+        assert_eq!(model._get_text("A2"), "2");
+        model.evaluate();
+        assert_eq!(model._get_text("A1"), "2");
+        assert_eq!(model._get_text("A2"), "3");
+    }
+
+    #[test]
+    fn roots_must_hold_the_anchors_the_last_evaluation_ran() {
+        let mut model = new_empty_model();
+        model._set("A1", "1");
+        model.evaluate();
+        model._set("B1", "=SEQUENCE(2)");
+        let dirty = roots(&model, &["B1"]);
+        assert_eq!(model.evaluate_partial(&dirty), Err(PartialFallback::AnchorSet));
+        let twice = roots(&model, &["A1", "A1"]);
+        assert_eq!(model.evaluate_partial(&twice), Err(PartialFallback::AnchorSet));
+    }
 }

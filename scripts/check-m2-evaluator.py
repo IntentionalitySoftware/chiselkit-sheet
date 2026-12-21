@@ -12,8 +12,12 @@ FORK = ROOT / "crates/engine-base/src"
 RANDOM = Path("functions/math_and_trigonometry/random.rs")
 EVALUATION = Path("evaluation.rs")
 M5_EVAL_1 = ROOT / "scripts/m5-eval-1.patch"
-M5_EVAL_1_SHA256 = "aae263aaa287b16a72dfc1900bf05b8437ded1cb0f7ab0f448534d1dba9d2996"
-PATCHED_EVALUATION_SHA256 = "3cb1d0b9801fe3a844eaa7284d7ffe5ada5f9f2b4c73b5c2cf1d1e6e2b94cb1c"
+# DAV-25 PR 4 (chiselkit-sheet#25, design section 3.10): the partial-pass entry (evaluate_partial, the
+# out-of-line clean-read check reads_as_stored, compiled into the tier builds only, and the accessors).
+# Fixture regenerated from pristine 0a82ea22... at n=1; partial_pass_controls() binds the real bytes.
+M5_EVAL_1_SHA256 = "d2728f02b8d3307e1a78ddbcef9e9477b3d8fd99c8893d75501f0d6526755495"
+PATCHED_EVALUATION_SHA256 = "e97553450e1d3a607cf524b82667fdb46cfe6e32910d45c709a13479b0d45522"
+PRISTINE_EVALUATION_SHA256 = "0a82ea22731c44cb648da8b567260e4f74c5312a108a766b16a53f3c4875e78e"
 LOOKUP = Path("functions/lookup_and_reference/mod.rs")
 STRINGIFY = Path("expressions/parser/stringify.rs")
 M8_PATCHES: dict[Path, tuple[str, str]] = {
@@ -336,14 +340,7 @@ def allowed(path, upstream, candidate, m8_patches=M8_PATCHES, m9_patches=M9_PATC
     if candidate == upstream:
         return True
     if path == EVALUATION:
-        name = b"crates/engine-base/src/evaluation.rs"
-        diff = difflib.diff_bytes(
-            difflib.unified_diff, upstream.splitlines(True), candidate.splitlines(True),
-            b"a/" + name, b"b/" + name, n=1)
-        fixture = M5_EVAL_1.read_bytes()
-        return (hashlib.sha256(fixture).hexdigest() == M5_EVAL_1_SHA256
-                and hashlib.sha256(candidate).hexdigest() == PATCHED_EVALUATION_SHA256
-                and b"".join(diff) == fixture)
+        return evaluation_ok(upstream, candidate, M5_EVAL_1.read_bytes())
     if path == Path("lib.rs"):
         base = upstream.rstrip() + b"\n\npub mod host_entropy;"
         return candidate.rstrip() in (base, base.replace(b"mod tz;", b"mod tiers;\nmod tz;"))
@@ -362,6 +359,20 @@ def allowed(path, upstream, candidate, m8_patches=M8_PATCHES, m9_patches=M9_PATC
                    for attr in (b"", b"#[inline(never)]\n")
                    for body, calls in ((leaf, methods), (keyed, methods.replace(b"random()", b"random(cell)"))))
     return False
+
+
+def evaluation_diff(upstream, candidate):
+    name = b"crates/engine-base/src/evaluation.rs"
+    return b"".join(difflib.diff_bytes(
+        difflib.unified_diff, upstream.splitlines(True), candidate.splitlines(True),
+        b"a/" + name, b"b/" + name, n=1))
+
+
+def evaluation_ok(upstream, candidate, fixture, fixture_sha=M5_EVAL_1_SHA256,
+                  patched_sha=PATCHED_EVALUATION_SHA256):
+    return (hashlib.sha256(fixture).hexdigest() == fixture_sha
+            and hashlib.sha256(candidate).hexdigest() == patched_sha
+            and evaluation_diff(upstream, candidate) == fixture)
 
 
 def sources(root):
@@ -385,7 +396,8 @@ def patch_controls():
             and m10_controls()
             and m11_controls()
             and m13_controls()
-            and speed_build_controls())
+            and speed_build_controls()
+            and partial_pass_controls())
 
 
 def m9_controls():
@@ -544,6 +556,47 @@ def speed_build_controls():
         if allowed(Path("model.rs"), upstream, candidate):
             return False
     return True
+
+
+CLEAN_READ_GATE = b'#[cfg(feature = "tier0_calc")]\n'
+CLEAN_READ_CALL = b"self.reads_as_stored("
+CLEAN_READ_FN = b"    #[inline(never)]\n    fn reads_as_stored("
+
+
+def partial_pass_controls():
+    """The PR 4 pin binds the real evaluation.rs: the fork bytes pass with the committed fixture; the
+    fixture is exactly the n=1 diff from pristine; and each of these fails, even with a fixture
+    regenerated to match it: one byte changed in the clean-read check, the check made ungated (its
+    cfg(feature = "tier0_calc") lines dropped, so the zero-tier recursion code changes), the check
+    inlined (#[inline(never)] dropped), the fork bytes on another path, and upstream bytes that
+    are not the pinned pristine file."""
+    upstream, candidate = (UPSTREAM / EVALUATION).read_bytes(), (FORK / EVALUATION).read_bytes()
+    fixture = M5_EVAL_1.read_bytes()
+    if (hashlib.sha256(upstream).hexdigest() != PRISTINE_EVALUATION_SHA256
+            or not allowed(EVALUATION, upstream, candidate)
+            or evaluation_diff(upstream, candidate) != fixture
+            or candidate.count(CLEAN_READ_CALL) != 2 or candidate.count(CLEAN_READ_FN) != 1):
+        return False
+    flipped = candidate.replace(b"Some(roots) => !roots.contains(", b"Some(roots) => roots.contains(", 1)
+    lines = candidate.splitlines(True)
+    ungated = b"".join(line for i, line in enumerate(lines)
+                       if not (line.strip() == CLEAN_READ_GATE.strip()
+                               and (CLEAN_READ_CALL in lines[i + 1]
+                                    or b"".join(lines[i + 1:i + 3]).startswith(CLEAN_READ_FN))))
+    inlined = candidate.replace(CLEAN_READ_FN, b"    fn reads_as_stored(", 1)
+    for altered in (flipped, ungated, inlined, candidate + b"\n"):
+        if altered == candidate:
+            return False
+        own = evaluation_diff(upstream, altered)
+        if (allowed(EVALUATION, upstream, altered)
+                or evaluation_ok(upstream, altered, own, hashlib.sha256(own).hexdigest())
+                or evaluation_ok(upstream, altered, fixture)):
+            return False
+    if ungated.count(CLEAN_READ_GATE) != candidate.count(CLEAN_READ_GATE) - 3:
+        return False
+    return (not allowed(Path("model.rs"), upstream, candidate)
+            and not evaluation_ok(upstream + b"\n", candidate, fixture)
+            and not evaluation_ok(upstream, candidate, fixture + b"\n"))
 
 
 def new_file_ok(path, candidate, pins=None):

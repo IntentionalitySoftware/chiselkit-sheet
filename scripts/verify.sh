@@ -67,6 +67,15 @@ if [[ $scope == m2-frames-only ]]; then
     for profile in "${profiles[@]}"; do
         python3 scripts/check-m2-native-frames.py --profile "$profile"
     done
+    for profile in "${profiles[@]}"; do
+        # DAV-25 PR 4: the partial-pass entry in the zero-tier build and the tier build it ships in.
+        for features in "" "--features tier"; do
+            # shellcheck disable=SC2086
+            cargo run --quiet --manifest-path crates/diff-harness/m14/partial/Cargo.toml \
+                --profile "$([[ $profile == debug ]] && echo dev || echo release)" $features \
+                --target-dir "${CARGO_TARGET_DIR:-target}/m14-partial"
+        done
+    done
     exit 0
 fi
 if [[ $scope == m5-only ]]; then exec scripts/verify-m5.sh; fi

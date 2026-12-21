@@ -22,6 +22,8 @@ fallback. TLC runs only on manual dispatch with `m7_tlc` selected.
 Both `evaluator-frames` profiles compare pristine and candidate frames
 byte for byte on the same runner, separately for native AArch64 and
 cross-compiled x86_64 Linux. See the [M5 tool setup](contracts/m5.md).
+They then run the partial-pass leg (`crates/diff-harness/m14/partial`) in
+the zero-tier and tier3_full builds of that profile.
 
 `tiers` uses the pinned ARM64 tools and the same size ceilings, strict size
 ordering, zero-import and frame checks. It builds at `opt-level=2`, the
