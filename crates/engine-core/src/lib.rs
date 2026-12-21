@@ -680,7 +680,7 @@ impl Workbook {
         seed: u64,
         index: &mut Option<Incremental>,
     ) -> Result<(MutationDiff, RowDelta, Work), String> {
-        self.apply_ops_with(ops, clock_ms, seed, true, Some(index))
+        self.apply_ops_with::<true>(ops, clock_ms, seed, true, Some(index))
     }
 
     /// `apply_batch`; without `evaluate` the inputs, provenance and
@@ -692,22 +692,26 @@ impl Workbook {
         seed: u64,
         evaluate: bool,
     ) -> Result<(MutationDiff, RowDelta), String> {
-        self.apply_ops_with(ops, clock_ms, seed, evaluate, None)
+        self.apply_ops_with::<false>(ops, clock_ms, seed, evaluate, None)
             .map(|(diff, delta, _)| (diff, delta))
     }
 
-    fn apply_ops_with(
+    /// The batch, with the incremental path compiled in only when `INC`: the
+    /// full path's instance links none of it, so a build whose callers never
+    /// ask for it (the tier builds without sessions) does not carry it.
+    fn apply_ops_with<const INC: bool>(
         &mut self,
         ops: Vec<Edit>,
         clock_ms: i64,
         seed: u64,
         evaluate: bool,
-        mut index: Option<&mut Option<Incremental>>,
+        index: Option<&mut Option<Incremental>>,
     ) -> Result<(MutationDiff, RowDelta, Work), String> {
+        let mut index = if INC { index } else { None };
         self.validate(&ops, seed)?;
         let mut work = Work::default();
         let plan = match index.as_deref_mut() {
-            Some(index) if evaluate && M5 => self.plan(&ops, index, &mut work)?,
+            Some(index) if INC && evaluate && M5 => self.plan(&ops, index, &mut work)?,
             _ => None,
         };
         let before = if evaluate && plan.is_none() { self.values()? } else { Values::default() };
@@ -748,7 +752,7 @@ impl Workbook {
             }
         }
         let structural = ops.iter().any(|op| !matches!(op, Edit::Set { .. }));
-        if let Some(index) = index.as_deref_mut() {
+        if let Some(index) = index.as_deref_mut().filter(|_| INC) {
             match index {
                 Some(_) if structural => *index = None,
                 Some(index) => {
@@ -783,11 +787,15 @@ impl Workbook {
                     }
                     was.extend(plan.before.into_iter().filter(|(_, v)| *v != CellValue::Blank));
                     before = was;
-                    self.full_pass(clock_ms, seed, index.as_deref_mut(), &mut work);
+                    self.full_pass(clock_ms, seed, &mut work);
+                    self.refresh_index(index.as_deref_mut());
                 }
             }
         } else if M5 {
-            self.full_pass(clock_ms, seed, index.as_deref_mut(), &mut work);
+            self.full_pass(clock_ms, seed, &mut work);
+            if INC {
+                self.refresh_index(index.as_deref_mut());
+            }
         } else {
             self.model.evaluate();
         }
@@ -821,12 +829,16 @@ impl Workbook {
         Ok((diff, delta, work))
     }
 
-    /// The M5 full pass of a batch. With an index slot, the index learns what
-    /// the pass left (or is built, if there is none and the batch kept one).
-    fn full_pass(&mut self, clock_ms: i64, seed: u64, index: Option<&mut Option<Incremental>>, work: &mut Work) {
+    /// The M5 full pass of a batch.
+    fn full_pass(&mut self, clock_ms: i64, seed: u64, work: &mut Work) {
         let host = self.host(clock_ms, seed, self.tx_id + 1);
         recalc::recalculate(&mut self.model, &host);
         work.full = true;
+    }
+
+    /// After a full pass, the index learns what the pass left (or is built,
+    /// if there is none and the batch kept one).
+    fn refresh_index(&self, index: Option<&mut Option<Incremental>>) {
         if let Some(index) = index {
             match index {
                 Some(index) => index.blocked = inc::blocked(&self.model),
