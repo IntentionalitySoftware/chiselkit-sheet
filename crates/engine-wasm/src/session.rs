@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::ops::{Deref, DerefMut};
 
 use engine_core::structure::{canonical, format_name, valid_time_zone, CellState, Structural};
-use engine_core::{session::Definition, CellChange, Edit, MutationDiff, Workbook};
+use engine_core::{session::Definition, CellChange, Edit, Incremental, MutationDiff, Workbook};
 use ironcalc::{
     export::save_xlsx_to_writer_with_calc,
     import::{expanded_within, load_calc_properties_from_xlsx_bytes, load_from_xlsx_bytes, CalcProperties},
@@ -66,6 +66,9 @@ struct Kept {
     spills: Option<BTreeMap<Key, (i32, i32)>>,
     /// The version 2 digest's block hashes.
     blocks: Option<digest::Blocks>,
+    /// The dependency index of the incremental path (DAV-25), kept while
+    /// writes ask for it.
+    index: Option<Incremental>,
 }
 
 impl Book {
@@ -141,8 +144,9 @@ fn replay_header(record: &Value, tx: u64) -> Result<()> {
 }
 
 /// M13 §5 R1: `apply2` and `import` take `recalc`, `"full"` or `"incremental"`
-/// (absent: the engine's default). This build has only the full pass, so
-/// every mode runs it; the field never reaches the delta or the reply.
+/// (absent: the engine's default, the full pass). `"incremental"` lets a cell
+/// write take the incremental path, which falls back to the full pass where
+/// it must; the field never reaches the delta or the reply.
 fn recalc_mode(request: &Value) -> Result<()> {
     match &request["recalc"] {
         Value::Null => Ok(()),
@@ -157,19 +161,24 @@ fn stored_cells(book: &Workbook) -> usize {
     book.model().workbook.worksheets.iter().map(|ws| ws.sheet_data.cells().count()).sum()
 }
 
-/// M13 §5 W1: the work of a committed write. Every write runs one full pass,
-/// which evaluates every formula cell; `cellsRead` counts the cells read to
+/// M13 §5 W1: the work of a committed write. A full pass evaluates every
+/// formula cell, a partial pass its roots; `cellsRead` counts the cells read to
 /// build the diff and the ChangeSet; `cellsHashed` the cells of the digest's
-/// blocks that the write rehashed; there is no dependency index.
+/// blocks that the write rehashed; `indexEntries` is the size of the
+/// dependency index after the write.
 #[cfg(feature = "work_counters")]
-fn work_record(request: &Value, book: &Book, cells_read: usize, cells_hashed: usize) -> Value {
-    let fallback = match request["recalc"].as_str() {
-        Some("incremental") => "not-built",
-        _ => "not-requested",
+fn work_record(request: &Value, book: &Book, cells_read: usize, cells_hashed: usize, work: Option<engine_core::Work>) -> Value {
+    let work = work.unwrap_or(engine_core::Work { full: true, ..Default::default() });
+    let fallback = match (request["recalc"].as_str(), work.fallback) {
+        (Some("incremental"), _) if work.incremental => Value::Null,
+        (Some("incremental"), Some(reason)) => json!(reason),
+        (Some("incremental"), None) => json!("structural"),
+        _ => json!("not-requested"),
     };
-    json!({"modes": ["full"], "path": "full", "fallback": fallback,
-        "evaluated": book.limit_counts().1, "cellsRead": cells_read,
-        "cellsHashed": cells_hashed, "indexEntries": 0})
+    let evaluated = work.partial + if work.full { book.limit_counts().1 } else { 0 };
+    json!({"modes": ["full", "incremental"], "path": if work.incremental { "incremental" } else { "full" },
+        "fallback": fallback, "evaluated": evaluated, "cellsRead": cells_read,
+        "cellsHashed": cells_hashed, "indexEntries": work.index_entries})
 }
 
 fn engine_error(message: &str, fallback: &'static str) -> &'static str {
@@ -855,7 +864,7 @@ impl Session {
         {
             // the engine's value maps and the session's grids, each of the whole book before and after
             let stored = stored_before + stored_cells(&self.book);
-            self.work = work_record(request, &self.book, 2 * stored, _hashed);
+            self.work = work_record(request, &self.book, 2 * stored, _hashed, None);
         }
         self.written(request, diff, delta, changes, count, json!(previous), &touched, structural)
     }
@@ -881,6 +890,8 @@ impl Session {
         }
         let mut kept = self.book.take_kept();
         let blocks = kept.blocks.take();
+        let incremental = request["recalc"] == json!("incremental");
+        let mut index = if incremental { kept.index.take() } else { None };
         let book = &self.book;
         #[cfg(feature = "work_counters")]
         let stored_before = stored_cells(book);
@@ -922,8 +933,13 @@ impl Session {
             None => Vec::new(),
         };
         drop(inputs);
-        let diff = match self.book.apply_batch(ops, clock, seed) {
-            Ok((diff, _)) => diff,
+        let applied = if incremental {
+            self.book.apply_batch_incremental(ops, clock, seed, &mut index).map(|(diff, _, work)| (diff, Some(work)))
+        } else {
+            self.book.apply_batch(ops, clock, seed).map(|(diff, _)| (diff, None))
+        };
+        let (diff, work) = match applied {
+            Ok(applied) => applied,
             Err(e) => {
                 let mut out = refusal(&e);
                 out["poisoned"] = json!(true);
@@ -937,7 +953,14 @@ impl Session {
         let mut keys = touched.clone();
         keys.extend(diff.changed_inputs.iter().map(|c| (c.sheet_id, c.row, c.col)));
         keys.extend(recomputed.iter().copied());
+        // On the incremental path no anchor outside the written cells changed
+        // its area (a reshape falls back to the full pass).
+        let partial = work.is_some_and(|w| w.incremental);
         let (mut spills, reshaped, shapes_read) = match &kept.spills {
+            Some(before) if partial => {
+                let after = before.iter().filter(|(k, _)| !touched.contains(k)).map(|(k, s)| (*k, *s)).collect();
+                (after, Some(BTreeSet::new()), 0)
+            }
             None => {
                 keys.extend(anchors);
                 keys.extend(book.anchors());
@@ -954,7 +977,10 @@ impl Session {
         #[cfg(feature = "work_counters")]
         // the engine's value maps, each of the whole book before and after, the fingerprinted
         // states before, the spill shapes read after, then the states read after
-        let cells_read = 2 * (stored_before + stored_cells(book)) + old.len() + shapes_read + keys.len();
+        let cells_read = match work.and_then(|w| w.cells_read) {
+            Some(read) => read,
+            None => 2 * (stored_before + stored_cells(book)),
+        } + old.len() + shapes_read + keys.len();
         #[cfg(not(feature = "work_counters"))]
         let _ = shapes_read;
         let empty = fingerprint(&CellState::empty());
@@ -1012,13 +1038,14 @@ impl Session {
         debug_assert_eq!(blocks, digest::blocks(book).0, "kept digest blocks");
         self.book.kept.spills = Some(spills);
         self.book.kept.blocks = Some(blocks);
+        self.book.kept.index = index;
         if let Some(counts) = counts {
             let _ = self.book.kept.counts.set(counts);
         }
         let book = &self.book;
         #[cfg(feature = "work_counters")]
         {
-            self.work = work_record(request, book, cells_read, _hashed);
+            self.work = work_record(request, book, cells_read, _hashed, work);
         }
         drop(old);
         let mut changes = json!({"tx": diff.tx_id.to_string(), "structure": []});
@@ -1629,7 +1656,8 @@ mod recalc_tests {
         assert_eq!(raw(&mut s, &json!({"op": "work", "handle": h}), &[]), br#"{"error":"InvalidRequest"}"#.to_vec());
     }
 
-    /// M13 §5 W1: the counters of the last committed write, all on the full path.
+    /// M13 §5 W1: the counters of the last committed write; none of these
+    /// writes can take the incremental path.
     #[cfg(feature = "work_counters")]
     #[test]
     fn work_counts_the_last_committed_write() {
@@ -1643,11 +1671,13 @@ mod recalc_tests {
             let reply: Value = serde_json::from_slice(&raw(&mut s, &request, file)).unwrap();
             let w = work(&mut s);
             if reply["ok"]["refused"].is_null() {
-                assert_eq!(w["modes"], json!(["full"]));
+                assert_eq!(w["modes"], json!(["full", "incremental"]));
                 assert_eq!(w["path"], json!("full"));
-                assert_eq!(w["fallback"], json!(if i % 2 == 0 { "not-built" } else { "not-requested" }));
+                // a new workbook has never been evaluated; the others are structural
+                let fallback = ["not-evaluated", "not-requested", "structural", "", "structural"][i];
+                assert_eq!(w["fallback"], json!(fallback));
                 assert_eq!(w["evaluated"], reply["ok"]["after"]["formulaCells"]);
-                assert_eq!(w["indexEntries"], json!(0));
+                assert_eq!(w["indexEntries"].as_u64().unwrap() > 0, i == 0, "{w}");
                 assert!(w["cellsRead"].as_u64().unwrap() > 0 && w["cellsHashed"].as_u64().unwrap() > 0, "{w}");
             } else {
                 assert_eq!(&w, seen.last().unwrap(), "a refused write keeps the last committed record");
@@ -1655,5 +1685,107 @@ mod recalc_tests {
             seen.push(w);
         }
         assert_eq!(raw(&mut s, &json!({"op": "work", "handle": "nope"}), &[]), br#"{"error":"StaleHandle"}"#.to_vec());
+    }
+
+    /// DAV-25 PR 5 with the v2 digest (PR 7): after every write the kept
+    /// blocks equal a fresh hash and the digests equal those of a twin session
+    /// that only ever asks for the full path, whatever path each write took:
+    /// leaf edits, a spill that grows and shrinks (a late fallback), a
+    /// volatile cell, and full writes between incremental ones.
+    #[cfg(feature = "work_counters")]
+    #[test]
+    fn the_incremental_path_keeps_the_digest_blocks() {
+        let mut s = Sessions::default();
+        let (inc, full) = (handle(&mut s), handle(&mut s));
+        let mut setup: Vec<Value> = (1..=200).map(|r| json!({"ref": format!("A{r}"), "input": r.to_string()})).collect();
+        setup.extend((1..=200).map(|r| json!({"ref": format!("B{r}"), "input": format!("=A{r}*2")})));
+        setup.push(json!({"ref": "D1", "input": "=SEQUENCE(A1+2)"}));
+        setup.push(json!({"ref": "E1", "input": "=SUM(A1:A200)"}));
+        setup.push(json!({"ref": "F70", "input": "=RAND()+B5"}));
+        setup.push(json!({"ref": "G150", "input": "=B5+D2"}));
+        let edits: Vec<(Value, &str)> = vec![
+            (json!(setup), "incremental"),
+            (json!([{"ref": "A5", "input": "50"}]), "incremental"),
+            (json!([{"ref": "A1", "input": "70"}]), "incremental"),
+            (json!([{"ref": "A1", "input": "2"}]), "incremental"),
+            (json!([{"ref": "A130", "input": "7"}]), "full"),
+            (json!([{"ref": "A131", "input": "8"}]), "incremental"),
+            (json!([{"ref": "A5", "input": ""}]), "incremental"),
+            (json!([{"ref": "B200", "input": "=A200*3"}, {"ref": "A66", "input": "-1"}]), "incremental"),
+        ];
+        let mut paths = Vec::new();
+        for (i, (entries, mode)) in edits.into_iter().enumerate() {
+            for (h, mode) in [(&inc, mode), (&full, "full")] {
+                let request = json!({"op": "apply2", "handle": h, "clock_ms": "1704067200000", "seed": (i + 3).to_string(),
+                    "unbounded": false, "entries": entries, "recalc": mode});
+                let reply: Value = serde_json::from_slice(&raw(&mut s, &request, &[])).unwrap();
+                assert!(reply["ok"]["refused"].is_null(), "{reply}");
+            }
+            let w: Value = serde_json::from_slice::<Value>(&raw(&mut s, &json!({"op": "work", "handle": inc}), &[])).unwrap()["ok"].clone();
+            paths.push((w["path"].as_str().unwrap().to_string(), w["fallback"].as_str().map(str::to_string)));
+            let digest = |s: &mut Sessions, h: &str, version: Value| raw(s, &json!({"op": "digest", "handle": h, "version": version}), &[]);
+            let kept = digest(&mut s, &inc, Value::Null);
+            assert_eq!(kept, digest(&mut s, &full, Value::Null), "write {i}: v2 digest against the full path");
+            assert_eq!(digest(&mut s, &inc, json!(1)), digest(&mut s, &full, json!(1)), "write {i}: v1 digest");
+            s.books.get_mut(&inc).unwrap().book.kept.blocks = None;
+            assert_eq!(digest(&mut s, &inc, Value::Null), kept, "write {i}: kept blocks against a fresh hash");
+        }
+        assert!(paths.iter().filter(|(p, _)| p == "incremental").count() >= 3, "{paths:?}");
+        assert!(paths.iter().any(|(_, f)| f.as_deref() == Some("reshaped")), "{paths:?}");
+    }
+
+    /// DAV-25: a leaf edit asked to be incremental takes the incremental path
+    /// and evaluates its cone alone; the same edit asked to be full does not.
+    #[cfg(feature = "work_counters")]
+    #[test]
+    fn a_leaf_edit_takes_the_incremental_path() {
+        let mut s = Sessions::default();
+        let h = handle(&mut s);
+        let work = |s: &mut Sessions| -> Value { serde_json::from_slice::<Value>(&raw(s, &json!({"op": "work", "handle": h}), &[])).unwrap()["ok"].clone() };
+        let write = |s: &mut Sessions, entries: Value, mode: &str| {
+            let request = json!({"op": "apply2", "handle": h, "clock_ms": "1704067200000", "seed": "3",
+                "unbounded": false, "entries": entries, "recalc": mode});
+            let reply: Value = serde_json::from_slice(&raw(s, &request, &[])).unwrap();
+            assert!(reply["ok"]["refused"].is_null(), "{reply}");
+        };
+        let mut setup = Vec::new();
+        for row in 1..=20 {
+            setup.push(json!({"ref": format!("A{row}"), "input": row.to_string()}));
+            setup.push(json!({"ref": format!("B{row}"), "input": format!("=A{row}*2")}));
+        }
+        write(&mut s, json!(setup), "incremental");
+        write(&mut s, json!([{"ref": "A5", "input": "50"}]), "incremental");
+        let w = work(&mut s);
+        assert_eq!((w["path"].clone(), w["fallback"].clone(), w["evaluated"].clone()), (json!("incremental"), Value::Null, json!(1)), "{w}");
+        assert_eq!(w["indexEntries"], json!(20));
+        write(&mut s, json!([{"ref": "A6", "input": "60"}]), "full");
+        let w = work(&mut s);
+        assert_eq!((w["path"].clone(), w["fallback"].clone(), w["indexEntries"].clone()), (json!("full"), json!("not-requested"), json!(0)), "{w}");
+    }
+
+    /// DAV-25 PR 5 (M13 §11, M9): a recursive LAMBDA at Excel's limit
+    /// (n = 340) started by a leaf edit runs in the partial pass and answers.
+    #[cfg(feature = "work_counters")]
+    #[test]
+    fn a_leaf_edit_starts_a_lambda_recursion_in_the_partial_pass() {
+        let mut s = Sessions::default();
+        let h = handle(&mut s);
+        let write = |s: &mut Sessions, entries: Value, mode: &str| {
+            let request = json!({"op": "apply2", "handle": h, "clock_ms": "1704067200000", "seed": "3",
+                "unbounded": false, "entries": entries, "recalc": mode});
+            let reply: Value = serde_json::from_slice(&raw(s, &request, &[])).unwrap();
+            assert!(reply["ok"]["refused"].is_null(), "{reply}");
+            serde_json::from_slice::<Value>(&raw(s, &json!({"op": "work", "handle": h}), &[])).unwrap()["ok"].clone()
+        };
+        let mut setup = vec![
+            json!({"ref": "B1", "input": "1"}),
+            json!({"ref": "A1", "input": "=LET(f,LAMBDA(f,n,IF(n=0,0,f(f,n-1)+1)),f(f,B1))"}),
+        ];
+        setup.extend((1..=10).map(|i| json!({"ref": format!("C{i}"), "input": format!("={i}+1")})));
+        write(&mut s, json!(setup), "full");
+        let w = write(&mut s, json!([{"ref": "B1", "input": "340"}]), "incremental");
+        assert_eq!((w["path"].clone(), w["evaluated"].clone()), (json!("incremental"), json!(1)), "{w}");
+        let read: Value = serde_json::from_slice(&raw(&mut s, &json!({"op": "read", "handle": h, "ref": "A1", "limit": 10, "formulas": false}), &[])).unwrap();
+        assert_eq!(read["ok"]["values"][0][0], json!(["number", format!("{:016x}", 340f64.to_bits())]), "{read}");
     }
 }
