@@ -107,107 +107,127 @@
       "evaluated": 1549
     }
   },
-  "incrementalBasis": "the candidate's incremental path ({recalc: \"incremental\"}, counters host), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. First pinned on chiselkit-sheet#27 at 9ad5eef (DAV-25 PR 5). held-cells evaluated 19 and held-cells-early 17 are above the full path's 18 and 15: each late reshape fallback (1 and 2 of them) evaluates the reshaping anchor once in the partial pass before the full pass runs (design \u00a73.7); the anchors run first, so that one evaluation is all the partial pass spends. The full path's sums above are unchanged by PR 5's engine.",
+  "incrementalBasis": "the candidate's incremental path ({recalc: \"incremental\"}, counters host), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. First pinned on chiselkit-sheet#27 at 9ad5eef (DAV-25 PR 5), with the first indexEntries sums (the index size after each write, summed). held-cells evaluated 19 and held-cells-early 17 are above the full path's 18 and 15: each late reshape fallback (1 and 2 of them) evaluates the reshaping anchor once in the partial pass before the full pass runs (design \u00a73.7); the anchors run first, so that one evaluation is all the partial pass spends. The full path's sums above are unchanged by PR 5's engine.",
   "incremental": {
     "collisions": {
       "cellsHashed": 4041,
       "cellsRead": 25834,
-      "evaluated": 2177
+      "evaluated": 2177,
+      "indexEntries": 2192
     },
     "cycles": {
       "cellsHashed": 6933,
       "cellsRead": 28717,
-      "evaluated": 5133
+      "evaluated": 5133,
+      "indexEntries": 6010
     },
     "d1": {
       "cellsHashed": 14,
       "cellsRead": 65,
-      "evaluated": 5
+      "evaluated": 5,
+      "indexEntries": 5
     },
     "d1-sheet-order": {
       "cellsHashed": 14,
       "cellsRead": 65,
-      "evaluated": 5
+      "evaluated": 5,
+      "indexEntries": 5
     },
     "dynrefs": {
       "cellsHashed": 69865,
       "cellsRead": 48664,
-      "evaluated": 7868
+      "evaluated": 7868,
+      "indexEntries": 45973
     },
     "fixture-dcf": {
       "cellsHashed": 730645,
       "cellsRead": 1289061,
-      "evaluated": 193416
+      "evaluated": 193416,
+      "indexEntries": 1747062
     },
     "fixtures": {
       "cellsHashed": 1300431,
       "cellsRead": 2390331,
-      "evaluated": 320832
+      "evaluated": 320832,
+      "indexEntries": 1975972
     },
     "generated": {
       "cellsHashed": 116658,
       "cellsRead": 101520,
-      "evaluated": 16081
+      "evaluated": 16081,
+      "indexEntries": 157622
     },
     "held-cells": {
       "cellsHashed": 45,
       "cellsRead": 246,
-      "evaluated": 19
+      "evaluated": 19,
+      "indexEntries": 12
     },
     "held-cells-early": {
       "cellsHashed": 42,
       "cellsRead": 234,
-      "evaluated": 17
+      "evaluated": 17,
+      "indexEntries": 10
     },
     "kept-counts": {
       "cellsHashed": 20,
       "cellsRead": 82,
-      "evaluated": 4
+      "evaluated": 4,
+      "indexEntries": 4
     },
     "ledger": {
       "cellsHashed": 132368,
       "cellsRead": 51671,
-      "evaluated": 12039
+      "evaluated": 12039,
+      "indexEntries": 109170
     },
     "leftover-circ": {
       "cellsHashed": 9,
       "cellsRead": 52,
-      "evaluated": 3
+      "evaluated": 3,
+      "indexEntries": 8
     },
     "leftover-circ-fresh": {
       "cellsHashed": 5,
       "cellsRead": 18,
-      "evaluated": 2
+      "evaluated": 2,
+      "indexEntries": 4
     },
     "leftover-circ-split": {
       "cellsHashed": 13,
       "cellsRead": 76,
-      "evaluated": 4
+      "evaluated": 4,
+      "indexEntries": 12
     },
     "report": {
       "cellsHashed": 208473,
       "cellsRead": 244601,
-      "evaluated": 32689
+      "evaluated": 32689,
+      "indexEntries": 308882
     },
     "spills": {
       "cellsHashed": 37161,
       "cellsRead": 120391,
-      "evaluated": 2496
+      "evaluated": 2496,
+      "indexEntries": 3580
     },
     "structural": {
       "cellsHashed": 12796,
       "cellsRead": 41669,
-      "evaluated": 6192
+      "evaluated": 6192,
+      "indexEntries": 2283
     },
     "volatile": {
       "cellsHashed": 38806,
       "cellsRead": 33887,
-      "evaluated": 8189
+      "evaluated": 8189,
+      "indexEntries": 46843
     },
     "wholecol": {
       "cellsHashed": 29657,
       "cellsRead": 62462,
-      "evaluated": 950
+      "evaluated": 950,
+      "indexEntries": 2797
     }
   }
 }
