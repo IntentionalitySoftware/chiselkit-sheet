@@ -232,6 +232,14 @@ for (const c of CASES) {
   const ok = f.length === 1 && f[0].includes("evaluated 10 > committed 9") && g.length === 1 && !q.length && pending.length === 1;
   console.log("M13 control " + (ok ? "caught " : "MISSED ") + "a work sum over its ratchet, and a family with no committed sums once required -> " + JSON.stringify([...f, ...g]).slice(0, 200));
   if (!ok) failures.push("ratchets");
+  const inc = { ledger: { sums: { evaluated: 10, indexEntries: 4 }, refSums: { evaluated: 9, indexEntries: 0 } } };
+  const committed = { families: { ledger: { evaluated: 9 } }, incremental: { ledger: { evaluated: 9, indexEntries: 4, cellsRead: 7 } } };
+  const full = [], over = [];
+  ratchetCheck(inc, committed, EXPECT, full, { sums: "refSums" });
+  ratchetCheck(inc, committed, EXPECT, over, { table: "incremental" });
+  const ok2 = !full.length && over.length === 2 && over[0].includes("incremental ledger evaluated 10 > committed 9") && over[1].includes("cellsRead is committed but not measured");
+  console.log("M13 control " + (ok2 ? "caught " : "MISSED ") + "the incremental table over its ratchet, and a committed sum not measured, with the full path's in bounds -> " + JSON.stringify(over).slice(0, 200));
+  if (!ok2) failures.push("incremental ratchets");
 }
 
 // D1 and the literal values (contract §3.3, §4), on hand-built states: since DAV-25 PR 2 the engine
