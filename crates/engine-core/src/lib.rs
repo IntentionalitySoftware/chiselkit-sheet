@@ -9,6 +9,7 @@
 pub mod capability;
 #[cfg(test)]
 mod coverage;
+mod inc;
 mod integrity;
 mod journal;
 mod lineage;
@@ -28,11 +29,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use engine_base::{
-    cell::CellValue as RawValue, host_entropy, mock_time, types::CellType, DefinedNameEntry, Model,
+    cell::CellValue as RawValue,
+    host_entropy, mock_time,
+    types::{ArrayKind, Cell, CellType},
+    DefinedNameEntry, Model,
 };
 use serde::ser::{SerializeStruct, Serializer};
 use serde::Serialize;
 
+pub use inc::{Incremental, Work};
 pub use journal::{formula_hash, CellChange, Edit, MutationDiff, RowDelta};
 #[cfg(feature = "exact_tokens")]
 pub use semantic::count_tokens;
@@ -268,6 +273,16 @@ pub struct Workbook {
     /// Whether an M11 entry batch has run: checkpoints then carry the workbook.
     #[cfg_attr(not(feature = "workbook_sessions"), allow(dead_code))]
     pub(crate) m11: bool,
+}
+
+/// The cells a partial pass may change, read before the batch (DAV-25): the
+/// edited cells, the cone and the areas of the arrays among them, sorted;
+/// and whether each edited cell held a dynamic anchor.
+struct Plan {
+    keys: Vec<Key>,
+    before: Vec<(Key, CellValue)>,
+    edited: Vec<Key>,
+    anchors: Vec<bool>,
 }
 
 /// The batch clock and entropy stream, installed on this thread for one
@@ -654,6 +669,20 @@ impl Workbook {
         self.apply_ops(ops, clock_ms, seed, true)
     }
 
+    /// `apply_batch`, recalculated incrementally where that gives what the
+    /// full pass gives (DAV-25, see `inc`), with the dependency index `index`
+    /// that the caller keeps between writes (built here when `None`). The
+    /// diff, the delta and every value are those of `apply_batch`.
+    pub fn apply_batch_incremental(
+        &mut self,
+        ops: Vec<Edit>,
+        clock_ms: i64,
+        seed: u64,
+        index: &mut Option<Incremental>,
+    ) -> Result<(MutationDiff, RowDelta, Work), String> {
+        self.apply_ops_with(ops, clock_ms, seed, true, Some(index))
+    }
+
     /// `apply_batch`; without `evaluate` the inputs, provenance and
     /// transaction move but no value is recalculated (and the diff is empty).
     pub(crate) fn apply_ops(
@@ -663,8 +692,25 @@ impl Workbook {
         seed: u64,
         evaluate: bool,
     ) -> Result<(MutationDiff, RowDelta), String> {
+        self.apply_ops_with(ops, clock_ms, seed, evaluate, None)
+            .map(|(diff, delta, _)| (diff, delta))
+    }
+
+    fn apply_ops_with(
+        &mut self,
+        ops: Vec<Edit>,
+        clock_ms: i64,
+        seed: u64,
+        evaluate: bool,
+        mut index: Option<&mut Option<Incremental>>,
+    ) -> Result<(MutationDiff, RowDelta, Work), String> {
         self.validate(&ops, seed)?;
-        let before = if evaluate { self.values()? } else { Values::default() };
+        let mut work = Work::default();
+        let plan = match index.as_deref_mut() {
+            Some(index) if evaluate && M5 => self.plan(&ops, index, &mut work)?,
+            _ => None,
+        };
+        let before = if evaluate && plan.is_none() { self.values()? } else { Values::default() };
         let preimage: Vec<(Key, bool)> = ops
             .iter()
             .filter_map(|op| match op {
@@ -701,14 +747,58 @@ impl Workbook {
                 }
             }
         }
+        let structural = ops.iter().any(|op| !matches!(op, Edit::Set { .. }));
+        if let Some(index) = index.as_deref_mut() {
+            match index {
+                Some(_) if structural => *index = None,
+                Some(index) => {
+                    let keys: Vec<Key> = written.iter().copied().collect();
+                    index.update(&self.model, &keys);
+                }
+                None => {}
+            }
+        }
+        let mut before = before;
+        let mut after = None;
         if !evaluate {
+        } else if let Some(plan) = plan {
+            match self.run_plan(&plan, clock_ms, seed, &mut work)? {
+                Some(values) => {
+                    work.incremental = true;
+                    work.cells_read = Some(plan.keys.len() + values.len());
+                    before = plan.before.into_iter().filter(|(_, v)| *v != CellValue::Blank).collect();
+                    after = Some(values.into_iter().filter(|(_, v)| *v != CellValue::Blank).collect());
+                }
+                None => {
+                    // The partial pass left every cell outside the plan as it
+                    // was before the batch, and the plan's as they were kept.
+                    let mut was = Values::default();
+                    for key in self.occupied() {
+                        if plan.keys.binary_search(&key).is_err() {
+                            let value = self.cell_value(key.0, key.1, key.2)?;
+                            if value != CellValue::Blank {
+                                was.insert(key, value);
+                            }
+                        }
+                    }
+                    was.extend(plan.before.into_iter().filter(|(_, v)| *v != CellValue::Blank));
+                    before = was;
+                    self.full_pass(clock_ms, seed, index.as_deref_mut(), &mut work);
+                }
+            }
         } else if M5 {
-            let host = self.host(clock_ms, seed, self.tx_id + 1);
-            recalc::recalculate(&mut self.model, &host);
+            self.full_pass(clock_ms, seed, index.as_deref_mut(), &mut work);
         } else {
             self.model.evaluate();
         }
-        let after = if evaluate { self.values()? } else { Values::default() };
+        if let Some(index) = index {
+            work.index_entries = index.as_ref().map_or(0, Incremental::entries);
+        }
+        let after = match after {
+            Some(after) => after,
+            None if evaluate => self.values()?,
+            None => Values::default(),
+        };
         self.tx_id += 1;
         for key in &written {
             self.last_tx.insert(*key, self.tx_id);
@@ -728,7 +818,134 @@ impl Workbook {
             seed,
             ops,
         };
-        Ok((diff, delta))
+        Ok((diff, delta, work))
+    }
+
+    /// The M5 full pass of a batch. With an index slot, the index learns what
+    /// the pass left (or is built, if there is none and the batch kept one).
+    fn full_pass(&mut self, clock_ms: i64, seed: u64, index: Option<&mut Option<Incremental>>, work: &mut Work) {
+        let host = self.host(clock_ms, seed, self.tx_id + 1);
+        recalc::recalculate(&mut self.model, &host);
+        work.full = true;
+        if let Some(index) = index {
+            match index {
+                Some(index) => index.blocked = inc::blocked(&self.model),
+                None => *index = Some(Incremental::build(&self.model)),
+            }
+        }
+    }
+
+    /// Decides, before `ops` are written, whether the incremental path may
+    /// compute them, and if so reads the plan's cells as they are. Returns
+    /// `None` with `work.fallback` set when the full pass must.
+    fn plan(&mut self, ops: &[Edit], index: &mut Option<Incremental>, work: &mut Work) -> Result<Option<Plan>, String> {
+        let reason = 'decide: {
+            if ops.iter().any(|op| !matches!(op, Edit::Set { .. })) {
+                break 'decide "structural";
+            }
+            if index.is_none() {
+                if !self.model.evaluated() {
+                    break 'decide "not-evaluated";
+                }
+                *index = Some(Incremental::build(&self.model));
+            }
+            let Some(index) = index.as_mut() else {
+                break 'decide "not-evaluated";
+            };
+            if self.model.last_pass_circular() {
+                break 'decide "cycle-before";
+            }
+            if index.blocked {
+                break 'decide "blocked-anchor";
+            }
+            let mut edited: Vec<Key> = ops
+                .iter()
+                .filter_map(|op| match op {
+                    Edit::Set { sheet_id, row, col, .. } => self.index(*sheet_id).map(|s| (s, *row, *col)),
+                    Edit::AddSheet { .. } => None,
+                })
+                .collect();
+            edited.sort_unstable();
+            edited.dedup();
+            let in_array = edited.iter().any(|&(s, r, c)| {
+                match self.model.workbook.worksheets[s as usize].cell(r, c).as_deref() {
+                    Some(Cell::SpillCell { .. }) => true,
+                    Some(Cell::ArrayFormula { kind, r, .. }) => !matches!(kind, ArrayKind::Dynamic) || *r != (1, 1),
+                    _ => false,
+                }
+            });
+            if in_array {
+                break 'decide "edits-array";
+            }
+            let Some(cone) = index.cone(&self.model, &edited, index.formulas() / 2) else {
+                break 'decide "large";
+            };
+            let mut keys = edited.clone();
+            for key in cone.iter().chain(&edited) {
+                if let Some((width, height)) = inc::array_area(&self.model, *key) {
+                    for row in key.1..key.1 + height {
+                        for col in key.2..key.2 + width {
+                            keys.push((key.0, row, col));
+                        }
+                    }
+                }
+            }
+            keys.extend(cone);
+            keys.sort_unstable();
+            keys.dedup();
+            let before = keys
+                .iter()
+                .map(|k| Ok((*k, self.cell_value(k.0, k.1, k.2)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let anchors = edited.iter().map(|k| self.dynamic_anchor(*k)).collect();
+            return Ok(Some(Plan { keys, before, edited, anchors }));
+        };
+        work.fallback = Some(reason);
+        Ok(None)
+    }
+
+    /// Runs a plan's partial pass after the batch is written. Returns the
+    /// values of the plan's cells after it, or `None` with `work.fallback`
+    /// set when the full pass must compute the batch instead.
+    fn run_plan(&mut self, plan: &Plan, clock_ms: i64, seed: u64, work: &mut Work) -> Result<Option<Vec<(Key, CellValue)>>, String> {
+        let anchors_moved = plan
+            .edited
+            .iter()
+            .zip(&plan.anchors)
+            .any(|(k, was)| self.dynamic_anchor(*k) != *was);
+        if anchors_moved {
+            work.fallback = Some("anchor-set");
+            return Ok(None);
+        }
+        let roots: Vec<_> = plan
+            .keys
+            .iter()
+            .filter(|&&(s, r, c)| {
+                self.model.workbook.worksheets[s as usize]
+                    .cell(r, c)
+                    .is_some_and(|cell| cell.get_formula().is_some())
+            })
+            .map(|k| inc::cell_ref(*k))
+            .collect();
+        work.partial = roots.len();
+        let host = self.host(clock_ms, seed, self.tx_id + 1);
+        if let Err(fallback) = recalc::recalculate_partial(&mut self.model, &host, &roots) {
+            work.fallback = Some(fallback);
+            return Ok(None);
+        }
+        plan.keys
+            .iter()
+            .map(|k| Ok((*k, self.cell_value(k.0, k.1, k.2)?)))
+            .collect::<Result<Vec<_>, String>>()
+            .map(Some)
+    }
+
+    /// Whether a dynamic array formula is stored at `key`.
+    fn dynamic_anchor(&self, (sheet, row, col): Key) -> bool {
+        matches!(
+            self.model.workbook.worksheets[sheet as usize].cell(row, col).as_deref(),
+            Some(Cell::ArrayFormula { kind: ArrayKind::Dynamic, .. })
+        )
     }
 
     /// Whether IronCalc stored the cell as a formula, rather than as a value.
