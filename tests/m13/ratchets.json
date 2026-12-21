@@ -1,5 +1,5 @@
 {
-  "basis": "full path (W1 modes [\"full\"]), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. cellsHashed lowered on chiselkit-sheet#26 at e270935 (DAV-25 PR 7: the digest kept per block of 64 rows, so a write rehashes only the blocks it changed; the literal block-edges added there); cellsRead lowered on chiselkit-sheet#23 at 09b4502 (DAV-25 PR 3); first pinned on chiselkit-sheet#19 at c238d5f",
+  "basis": "full path (W1 modes [\"full\"]), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. cellsHashed lowered on chiselkit-sheet#26 at e270935 (DAV-25 PR 7: the digest kept per block of 64 rows, so a write rehashes only the blocks it changed; the literal block-edges added there); the literals spill-readers, mode-switch and spill-unblock added in DAV-25 PR 5 (chiselkit-sheet#27) and partial-edges in its re-make on #28 at 7df1f79; cellsRead lowered on chiselkit-sheet#23 at 09b4502 (DAV-25 PR 3); first pinned on chiselkit-sheet#19 at c238d5f",
   "families": {
     "block-edges": {
       "cellsHashed": 66,
@@ -86,6 +86,11 @@
       "cellsRead": 1074,
       "evaluated": 131
     },
+    "partial-edges": {
+      "cellsHashed": 276,
+      "cellsRead": 1208,
+      "evaluated": 114
+    },
     "report": {
       "cellsHashed": 103835,
       "cellsRead": 886442,
@@ -122,7 +127,7 @@
       "evaluated": 1549
     }
   },
-  "incrementalBasis": "the candidate's incremental path ({recalc: \"incremental\"}, counters host), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. First pinned on chiselkit-sheet#27 at 9ad5eef (DAV-25 PR 5); re-made on chiselkit-sheet#28's v2 digest at 7df1f79, where cellsHashed fell to the full path's in every family (1,096,513 in all, from 2,688,731) and block-edges was added (evaluated 39, cellsRead 306, against the full path's 46 and 377), with the first indexEntries sums (the index size after each write, summed). held-cells evaluated 19 and held-cells-early 17 are above the full path's 18 and 15: each late reshape fallback (1 and 2 of them) evaluates the reshaping anchor once in the partial pass before the full pass runs (design \u00a73.7); the anchors run first, so that one evaluation is all the partial pass spends. The full path's sums above are unchanged by PR 5's engine, on #28's tree too. spill-readers, mode-switch and spill-unblock are literal histories added on #27 (gaps the fault proof found), new in both tables.",
+  "incrementalBasis": "the candidate's incremental path ({recalc: \"incremental\"}, counters host), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. First pinned on chiselkit-sheet#27 at 9ad5eef (DAV-25 PR 5); re-made on chiselkit-sheet#28's v2 digest at 7df1f79, where cellsHashed fell to the full path's in every family (1,096,513 in all, from 2,688,731) and block-edges was added (evaluated 39, cellsRead 306, against the full path's 46 and 377), with the first indexEntries sums (the index size after each write, summed). held-cells evaluated 19 and held-cells-early 17 are above the full path's 18 and 15: each late reshape fallback (1 and 2 of them) evaluates the reshaping anchor once in the partial pass before the full pass runs (design \u00a73.7); the anchors run first, so that one evaluation is all the partial pass spends. The full path's sums above are unchanged by PR 5's engine, on #28's tree too. spill-readers, mode-switch and spill-unblock are literal histories added on #27, and partial-edges on its re-make at 7df1f79 (gaps the fault proofs found), new in both tables.",
   "incremental": {
     "block-edges": {
       "cellsHashed": 66,
@@ -225,6 +230,12 @@
       "cellsRead": 354,
       "evaluated": 44,
       "indexEntries": 104
+    },
+    "partial-edges": {
+      "cellsHashed": 276,
+      "cellsRead": 683,
+      "evaluated": 66,
+      "indexEntries": 117
     },
     "report": {
       "cellsHashed": 103835,
