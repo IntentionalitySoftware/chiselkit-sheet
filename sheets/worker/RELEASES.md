@@ -8,6 +8,29 @@ compares a release's values with the release before it.
 
 Values: unchanged
 
+- DAV-25 decision B, the value digest kept per block of 64 rows (digest
+  version 2): every digest this build records is version 2, so a write
+  rehashes only the blocks it changed. Values are unchanged; only the digest
+  string is. For an existing workbook `head.digest` changes once, at the
+  first committed write after the upgrade (`apply`, `importCsv` or
+  `revertTo`), from the version 1 string of the old state to the version 2
+  string of the new one. Opening it does not change it: a cold open checks
+  the recorded digest in the version it was recorded in (`identity`,
+  `snapshots` and `digests` carry `digest_version`; a row from before it is
+  version 1). `digest({at})` keeps answering the string recorded at that
+  transaction, so a history holds version 1 strings before the upgrade and
+  version 2 after it, and a transaction from before M12, which recorded no
+  digest, is answered in version 1. Digests compare only within one version:
+  a `revertTo` across the upgrade answers the version 2 digest of the old
+  state, not the version 1 string recorded for it.
+- Rollback from the version 2 digest: an earlier build of this release
+  cannot reproduce a version 2 digest. A workbook this build wrote to answers
+  `EngineMismatch` (retryable) on a cold open there, unless `HOST` carries
+  `"migrate": ["engine"]`, which records the head's digest again in version 1;
+  its snapshots are ignored and the journal replays from the base. Workbooks
+  this build only opened are unaffected. Journal rows do not change, and
+  whatever the earlier build records is marked version 1, so rolling forward
+  again replays and verifies every row.
 - M12 (production polish): `fork`, `stats`, `digest` at a past transaction,
   `diffLimit`, `importCsv`, import and workbook limits (`ImportTooLarge`,
   `WorkbookTooLarge`) and a time zone per workbook. Every workbook is `UTC`

@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 mod binding_property;
+mod digest;
 
 pub const SESSION_ABI: u32 = 1;
 const REPLAY_VERSION: u32 = 1;
@@ -63,6 +64,8 @@ struct Kept {
     counts: OnceCell<((usize, usize, usize), bool)>,
     /// Every cell whose `CellState::spill` is not null, with it.
     spills: Option<BTreeMap<Key, (i32, i32)>>,
+    /// The version 2 digest's block hashes.
+    blocks: Option<digest::Blocks>,
 }
 
 impl Book {
@@ -156,17 +159,17 @@ fn stored_cells(book: &Workbook) -> usize {
 
 /// M13 §5 W1: the work of a committed write. Every write runs one full pass,
 /// which evaluates every formula cell; `cellsRead` counts the cells read to
-/// build the diff and the ChangeSet; the digest hashes every populated cell;
-/// there is no dependency index.
+/// build the diff and the ChangeSet; `cellsHashed` the cells of the digest's
+/// blocks that the write rehashed; there is no dependency index.
 #[cfg(feature = "work_counters")]
-fn work_record(request: &Value, book: &Book, cells_read: usize) -> Value {
+fn work_record(request: &Value, book: &Book, cells_read: usize, cells_hashed: usize) -> Value {
     let fallback = match request["recalc"].as_str() {
         Some("incremental") => "not-built",
         _ => "not-requested",
     };
     json!({"modes": ["full"], "path": "full", "fallback": fallback,
         "evaluated": book.limit_counts().1, "cellsRead": cells_read,
-        "cellsHashed": book.populated_cells().len(), "indexEntries": 0})
+        "cellsHashed": cells_hashed, "indexEntries": 0})
 }
 
 fn engine_error(message: &str, fallback: &'static str) -> &'static str {
@@ -339,7 +342,7 @@ impl Sessions {
                     "right":right, "canonical":target.canonical()})
             }
             "read" => session.read(request)?,
-            "digest" => json!(value_digest(book)),
+            "digest" => return Ok(ok(json!(session.digest(request)?))),
             "checkpoint" => {
                 // M12: every checkpoint carries the workbook (and its values) as
                 // .xlsx when it exports; one that cannot keeps M10's form.
@@ -686,6 +689,24 @@ impl Session {
         }
     }
 
+    /// The value digest in `version` 1 or 2 (absent: 2), the blocks of
+    /// version 2 kept for the next write.
+    fn digest(&mut self, request: &Value) -> Result<String> {
+        match &request["version"] {
+            Value::Null => (),
+            version if version.as_u64() == Some(2) => (),
+            version if version.as_u64() == Some(1) => return Ok(digest::v1(&self.book)),
+            _ => return Err(INVALID),
+        }
+        let blocks = match self.book.kept.blocks.take() {
+            Some(blocks) => blocks,
+            None => digest::blocks(&self.book).0,
+        };
+        let out = digest::v2(&blocks);
+        self.book.kept.blocks = Some(blocks);
+        Ok(out)
+    }
+
     /// One committed row; `lazy` skips evaluation until the next other call.
     fn replay(&mut self, delta: &Value, csv: &[u8], lazy: bool) -> Result<()> {
         let (clock, seed) = host(delta)?;
@@ -827,11 +848,14 @@ impl Session {
         let spills = after.iter().filter_map(|(k, state)| state.spill.map(|s| (*k, s))).collect();
         self.book = Book::new(new);
         self.book.kept.spills = Some(spills);
+        // a structural write can move every block: all are hashed again
+        let (blocks, _hashed) = digest::blocks(&self.book);
+        self.book.kept.blocks = Some(blocks);
         #[cfg(feature = "work_counters")]
         {
             // the engine's value maps and the session's grids, each of the whole book before and after
             let stored = stored_before + stored_cells(&self.book);
-            self.work = work_record(request, &self.book, 2 * stored);
+            self.work = work_record(request, &self.book, 2 * stored, _hashed);
         }
         self.written(request, diff, delta, changes, count, json!(previous), &touched, structural)
     }
@@ -855,7 +879,8 @@ impl Session {
         if let Err(e) = self.book.check_ops(&ops, seed) {
             return Ok(refusal(&e));
         }
-        let kept = self.book.take_kept();
+        let mut kept = self.book.take_kept();
+        let blocks = kept.blocks.take();
         let book = &self.book;
         #[cfg(feature = "work_counters")]
         let stored_before = stored_cells(book);
@@ -970,14 +995,30 @@ impl Session {
             book.anchors().into_iter().filter_map(|k| book.state_at(k).spill.map(|s| (k, s))).collect::<BTreeMap<_, _>>(),
             "kept spill shapes"
         );
+        // the digest: only the blocks of a written cell or of a moved value can change
+        let (blocks, _hashed) = match blocks {
+            Some(mut blocks) => {
+                let dirty = touched
+                    .iter()
+                    .copied()
+                    .chain(diff.changed_inputs.iter().chain(&diff.recomputed_dependents).map(|c| (c.sheet_id, c.row, c.col)))
+                    .map(|(s, r, _)| (s, digest::block_of(r)))
+                    .collect();
+                let hashed = digest::rehash(book, &mut blocks, dirty);
+                (blocks, hashed)
+            }
+            None => digest::blocks(book),
+        };
+        debug_assert_eq!(blocks, digest::blocks(book).0, "kept digest blocks");
         self.book.kept.spills = Some(spills);
+        self.book.kept.blocks = Some(blocks);
         if let Some(counts) = counts {
             let _ = self.book.kept.counts.set(counts);
         }
         let book = &self.book;
         #[cfg(feature = "work_counters")]
         {
-            self.work = work_record(request, book, cells_read);
+            self.work = work_record(request, book, cells_read, _hashed);
         }
         drop(old);
         let mut changes = json!({"tx": diff.tx_id.to_string(), "structure": []});
@@ -1127,29 +1168,6 @@ impl Session {
         }
         Ok(result)
     }
-}
-
-/// The SHA-256 value digest of the committed cells: one compact
-/// `[sheet_id,row,col,raw_or_null,typed_value]` line per nonblank or
-/// authored cell, sorted by address.
-fn value_digest(book: &Workbook) -> String {
-    let catalog = book.sheet_catalog();
-    let mut hash = Sha256::new();
-    for (s, r, c) in book.populated_cells() {
-        let index = catalog.iter().position(|x| x.0 == s).unwrap_or_default() as u32;
-        let value = book
-            .cell_value(index, r, c)
-            .unwrap_or(engine_core::CellValue::Blank);
-        let raw = book
-            .cell_input(s, r, c)
-            .ok()
-            .flatten()
-            .filter(|v| !v.is_empty());
-        let line = serde_json::to_string(&(s, r, c, raw, value)).unwrap_or_default();
-        hash.update(line.as_bytes());
-        hash.update(b"\n");
-    }
-    format!("{:x}", hash.finalize())
 }
 
 const MAX_CSV_RECORDS: usize = 1_048_576;
