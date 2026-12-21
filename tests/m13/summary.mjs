@@ -31,6 +31,18 @@ for (const [id, w] of seen.wasm) {
   const n = seen.native.get(id);
   if (n && n.fingerprint !== w.fingerprint) across.add(id);
 }
+// contract §6: with the incremental path required, a host with work counters must have run every family
+// that has a coverage minimum (the hosts without counters print SKIPPED)
+const expect = JSON.parse(readFileSync(new URL("./expect.json", import.meta.url), "utf8"));
+if (expect.incremental === "required") {
+  const counted = new Set();
+  for (const file of files) {
+    const report = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    if (report.counters?.modes?.includes("incremental")) for (const r of report.records) if (r.work?.counted) counted.add(r.family);
+  }
+  const missing = Object.keys(expect.minIncremental).filter((f) => !counted.has(f));
+  if (missing.length) failures.push("coverage: no host with work counters ran " + missing.join(", ") + " (expect.json incremental is required)");
+}
 const expected = readdirSync(dir).filter((f) => f.endsWith(".log")).length;
 if (files.length !== expected) failures.push("only " + files.length + " of " + expected + " gate runs wrote a report (see " + dir + "/*.log)");
 for (const f of failures) console.log("M13 FAIL " + f);
