@@ -191,7 +191,7 @@ class Mirror:
         if [list(s) for s in dump["sheets"]] != self.sheets:
             raise RuntimeError(f"mirror tabs {self.sheets} differ from pristine {dump['sheets']}")
         names = [{"name": e["name"], "scope": e["scope"],
-                  "definition": normalize_ref_errors(plain_definition(e["definition"]), self.deleted)}
+                  "definition": plain_definition(normalize_ref_errors(e["definition"], self.deleted))}
                  for e in self.names.values()]
         return Grid(self.sheets, names, cells)
 
@@ -199,7 +199,7 @@ class Mirror:
 def normalized_candidate(grid, deleted):
     cells = {k: (v[0], normalize_ref_errors(v[1], deleted), *v[2:]) for k, v in grid.cells.items()}
     names = [{"name": n["name"], "scope": n["scope"],
-              "definition": normalize_ref_errors(plain_definition(n["definition"] or ""), deleted)}
+              "definition": plain_definition(normalize_ref_errors(n["definition"] or "", deleted))}
              for n in grid.names]
     return Grid(grid.sheets, names, cells)
 

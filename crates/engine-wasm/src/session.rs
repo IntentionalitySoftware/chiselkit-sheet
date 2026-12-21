@@ -1241,6 +1241,180 @@ mod checkpoint_tests {
         let replayed = replayed["ok"]["handle"].as_str().unwrap().to_string();
         assert_eq!(state(&mut s, &replayed), live);
     }
+
+    #[test]
+    fn xlsx_imported_literals_and_dates_round_trip_on_undo_and_revert() {
+        use ironcalc::base::types::Cell;
+        use ironcalc::base::Model;
+        use ironcalc::export::save_xlsx_to_writer_with_calc;
+        use ironcalc::import::CalcProperties;
+        use std::io::Cursor;
+
+        let mut model = Model::new_empty("Book1", "en", "UTC", "en").unwrap();
+        let mut iso_date = model.get_style_for_cell(0, 1, 1).unwrap();
+        iso_date.num_fmt = "yyyy-mm-dd".to_string();
+        model.set_cell_style(0, 20, 1, &iso_date).unwrap();
+        let iso_idx = model.get_cell_style_index(0, 20, 1).unwrap();
+
+        let mut dmy_date = model.get_style_for_cell(0, 1, 1).unwrap();
+        dmy_date.num_fmt = "dd/mm/yyyy".to_string();
+        model.set_cell_style(0, 20, 2, &dmy_date).unwrap();
+        let dmy_idx = model.get_cell_style_index(0, 20, 2).unwrap();
+
+        model.workbook.worksheets[0].sheet_data = Default::default();
+        for (row, text) in [
+            (1, "00123"),
+            (2, "TRUE"),
+            (3, "#N/A"),
+            (4, "=not_a_formula"),
+            (5, "=1+"),
+            (6, "+foo"),
+            (7, "2026-03-05"),
+            (8, "hello"),
+        ] {
+            let si = model.workbook.shared_strings.len() as i32;
+            model.workbook.shared_strings.push(text.to_string());
+            model.workbook.worksheets[0]
+                .sheet_data
+                .set_cell(row, 1, Cell::SharedString { si, s: 0 });
+        }
+        model.workbook.worksheets[0]
+            .sheet_data
+            .set_cell(9, 1, Cell::NumberCell { v: 46082.75, s: iso_idx });
+        model.workbook.worksheets[0]
+            .sheet_data
+            .set_cell(10, 1, Cell::NumberCell { v: 46082.75, s: dmy_idx });
+
+        let xlsx = save_xlsx_to_writer_with_calc(&model, &CalcProperties::default(), Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+
+        let mut s = Sessions::default();
+        let opened: Value = serde_json::from_slice(&s.call(
+            json!({"op": "open", "clock_ms": "1704067200000", "seed": "7"}).to_string().as_bytes(),
+            &xlsx,
+        ))
+        .unwrap();
+        let handle = opened["ok"]["handle"].as_str().unwrap().to_string();
+        let base = opened["ok"]["base"].clone();
+        let read_grid = |s: &mut Sessions, h: &str| {
+            call(s, json!({"op": "read", "handle": h, "ref": "A1:A10", "limit": 100,
+                "formulas": true, "display": true, "formats": true, "spills": true}))
+        };
+        let initial = read_grid(&mut s, &handle);
+
+        // Cell-only apply2 + previous undo
+        let overwrite: Vec<Value> = (1..=10)
+            .map(|r| json!({"ref": format!("A{r}"), "input": "edited"}))
+            .collect();
+        let edited = call(&mut s, json!({"op": "apply2", "handle": handle,
+            "clock_ms": "1704067200000", "seed": "8", "entries": overwrite, "unbounded": false}));
+        assert!(edited["ok"]["refused"].is_null(), "{edited}");
+        let prev = edited["ok"]["previous"].clone();
+        let undone = call(&mut s, json!({"op": "apply2", "handle": handle,
+            "clock_ms": "1704067200000", "seed": "9", "entries": prev, "unbounded": false}));
+        assert!(undone["ok"]["refused"].is_null(), "{undone}");
+        assert_eq!(read_grid(&mut s, &handle), initial);
+
+        // Structural mutation + revertTo(tx 0) via restore + transition + apply2
+        let mutated = call(&mut s, json!({"op": "apply2", "handle": handle,
+            "clock_ms": "1704067200000", "seed": "10",
+            "entries": [{"op": "deleteRows", "ref": "1:5"}, {"ref": "A4", "input": "8%"}],
+            "unbounded": false}));
+        assert!(mutated["ok"]["refused"].is_null(), "{mutated}");
+        let tx0: Value = serde_json::from_slice(&s.call(
+            json!({"op": "restore", "base": base, "deltas": []}).to_string().as_bytes(),
+            &xlsx,
+        ))
+        .unwrap();
+        let tx0_handle = tx0["ok"]["handle"].as_str().unwrap().to_string();
+        let transition = call(&mut s, json!({"op": "transition", "handle": handle, "target": tx0_handle}));
+        assert!(transition["ok"].is_array(), "{transition}");
+        let reverted = call(&mut s, json!({"op": "apply2", "handle": handle,
+            "clock_ms": "1704067200000", "seed": "11", "entries": transition["ok"], "unbounded": true}));
+        assert!(reverted["ok"]["refused"].is_null(), "{reverted}");
+        assert_eq!(read_grid(&mut s, &handle), initial);
+
+        // Export and re-check that ordinary string "hello" at A8 kept quote_prefix == false
+        let exported = s.call(json!({"op": "export", "handle": handle}).to_string().as_bytes(), &[]);
+        let reloaded = ironcalc::import::load_from_xlsx_bytes(&exported, "workbook", "en", "UTC").unwrap();
+        let a8_style = reloaded.worksheets[0].cell(8, 1).unwrap().get_style();
+        assert!(!reloaded.styles.cell_xfs[a8_style as usize].quote_prefix);
+    }
+
+    #[test]
+    fn m11_seed_1348765823695512457_defined_name_ref_serialization() {
+        let mut s = Sessions::default();
+        let started = call(&mut s, json!({"op": "create", "clock_ms": "1704067200000", "seed": "7"}));
+        let handle = started["ok"]["handle"].as_str().unwrap().to_string();
+        let batches = [
+            json!([{"ref": "'Sheet1'!A14", "input": "=MAX(E24:G28)"}]),
+            json!([{"ref": "'Sheet1'!F9", "input": "=$A$23*$D$7*C13"}]),
+            json!([{"ref": "'Sheet1'!B2", "input": "327"}]),
+            json!([{"op": "insertColumns", "ref": "'Sheet1'!A:A"}]),
+            json!([{"op": "moveSheet", "sheet": "Sheet1", "index": 0}]),
+            json!([{"ref": "'Sheet1'!C13", "input": "=SUM(H15:J22)+COUNT(F11:H11)"}]),
+            json!([
+                {"op": "addSheet", "name": "Q Sales 1", "index": 0},
+                {"op": "defineName", "name": "nm_block1", "scope": "Q Sales 1", "definition": "='Q Sales 1'!$F$18:$F$23"},
+                {"op": "defineName", "name": "nm_base4", "scope": "Q Sales 1", "definition": "='Q Sales 1'!$F$18"},
+                {"op": "deleteColumns", "ref": "'Sheet1'!I:J"}
+            ]),
+            json!([{"op": "deleteColumns", "ref": "'Sheet1'!A:B"}]),
+            json!([
+                {"op": "defineName", "name": "nm_cap2", "scope": null, "definition": "='Q Sales 1'!$B$12:$C$13"},
+                {"ref": "'Sheet1'!F9", "input": "166"},
+                {"ref": "'Sheet1'!F30", "input": "74"},
+                {"ref": "'Sheet1'!C23", "input": "=SEQUENCE(3,1)"}
+            ]),
+            json!([{"ref": "'Q Sales 1'!H16", "input": "=H21*$B$28*AVERAGE(F25:F25)"}]),
+            json!([{"op": "defineName", "name": "nm_rate4", "scope": null, "definition": "='Sheet1'!$B$7"}]),
+            json!([{"ref": "'Sheet1'!H13", "input": "Plan"}]),
+            json!([{"op": "defineName", "name": "nm_rate1", "scope": null, "definition": "='Q Sales 1'!$A$2:$A$5"}]),
+            json!([{"ref": "'Q Sales 1'!G26", "input": "179"}]),
+            json!([
+                {"op": "insertColumns", "ref": "'Sheet1'!C:C"},
+                {"op": "insertRows", "ref": "'Sheet1'!8:9"},
+                {"op": "defineName", "name": "nm_base4", "scope": null, "definition": "='Sheet1'!$B$3:$C$8"}
+            ]),
+            json!([
+                {"ref": "'Sheet1'!H27", "input": "=SUM(26:26)"},
+                {"op": "renameSheet", "sheet": "Q Sales 1", "name": "Plan 2"},
+                {"op": "deleteColumns", "ref": "'Plan 2'!F:G"},
+                {"op": "deleteRows", "ref": "'Sheet1'!19:19"}
+            ]),
+        ];
+        let mut last_prev = Value::Null;
+        let mut before_batch15 = Value::Null;
+        for (i, entries) in batches.iter().enumerate() {
+            if i == 15 {
+                before_batch15 = state(&mut s, &handle);
+            }
+            let r = call(&mut s, json!({"op": "apply2", "handle": handle, "clock_ms": "1704067200000",
+                "seed": (i + 1).to_string(), "entries": entries, "unbounded": false}));
+            assert!(r["ok"]["refused"].is_null(), "batch {i}: {r}");
+            last_prev = r["ok"]["previous"].clone();
+        }
+        let inspected = call(&mut s, json!({"op": "inspect", "handle": handle}));
+        let names = inspected["ok"]["names"].as_array().unwrap();
+        let find_def = |name: &str, scope: Value| {
+            names
+                .iter()
+                .find(|n| n["name"] == name && n["scope"] == scope)
+                .and_then(|n| n["definition"].as_str())
+                .unwrap()
+        };
+        assert_eq!(find_def("nm_base4", json!(2)), "'Plan 2'!#REF!");
+        assert_eq!(find_def("nm_block1", json!(2)), "'Plan 2'!#REF!");
+        assert_eq!(find_def("nm_cap2", Value::Null), "'Plan 2'!$B$12:$C$13");
+        assert_eq!(find_def("nm_rate1", Value::Null), "'Plan 2'!$A$2:$A$5");
+
+        let undone = call(&mut s, json!({"op": "apply2", "handle": handle, "clock_ms": "1704067200000",
+            "seed": "99", "entries": last_prev, "unbounded": false}));
+        assert!(undone["ok"]["refused"].is_null(), "{undone}");
+        assert_eq!(state(&mut s, &handle)[0], before_batch15[0]);
+        assert_eq!(state(&mut s, &handle)[1], before_batch15[1]);
+    }
 }
 
 #[cfg(test)]
