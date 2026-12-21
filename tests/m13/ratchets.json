@@ -81,6 +81,11 @@
       "cellsRead": 76,
       "evaluated": 4
     },
+    "mode-switch": {
+      "cellsHashed": 265,
+      "cellsRead": 1074,
+      "evaluated": 131
+    },
     "report": {
       "cellsHashed": 103835,
       "cellsRead": 886442,
@@ -90,6 +95,11 @@
       "cellsHashed": 226,
       "cellsRead": 926,
       "evaluated": 111
+    },
+    "spill-unblock": {
+      "cellsHashed": 244,
+      "cellsRead": 1015,
+      "evaluated": 115
     },
     "spills": {
       "cellsHashed": 37161,
@@ -112,7 +122,7 @@
       "evaluated": 1549
     }
   },
-  "incrementalBasis": "the candidate's incremental path ({recalc: \"incremental\"}, counters host), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. First pinned on chiselkit-sheet#27 at 9ad5eef (DAV-25 PR 5), with the first indexEntries sums (the index size after each write, summed). held-cells evaluated 19 and held-cells-early 17 are above the full path's 18 and 15: each late reshape fallback (1 and 2 of them) evaluates the reshaping anchor once in the partial pass before the full pass runs (design \u00a73.7); the anchors run first, so that one evaluation is all the partial pass spends. The full path's sums above are unchanged by PR 5's engine. spill-readers is a literal history added on #27 (a gap the fault proof found), new in both tables.",
+  "incrementalBasis": "the candidate's incremental path ({recalc: \"incremental\"}, counters host), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. First pinned on chiselkit-sheet#27 at 9ad5eef (DAV-25 PR 5), with the first indexEntries sums (the index size after each write, summed). held-cells evaluated 19 and held-cells-early 17 are above the full path's 18 and 15: each late reshape fallback (1 and 2 of them) evaluates the reshaping anchor once in the partial pass before the full pass runs (design \u00a73.7); the anchors run first, so that one evaluation is all the partial pass spends. The full path's sums above are unchanged by PR 5's engine. spill-readers, mode-switch and spill-unblock are literal histories added on #27 (gaps the fault proof found), new in both tables.",
   "incremental": {
     "collisions": {
       "cellsHashed": 4041,
@@ -204,6 +214,12 @@
       "evaluated": 4,
       "indexEntries": 12
     },
+    "mode-switch": {
+      "cellsHashed": 265,
+      "cellsRead": 354,
+      "evaluated": 44,
+      "indexEntries": 104
+    },
     "report": {
       "cellsHashed": 208473,
       "cellsRead": 244601,
@@ -214,6 +230,12 @@
       "cellsHashed": 226,
       "cellsRead": 382,
       "evaluated": 48,
+      "indexEntries": 115
+    },
+    "spill-unblock": {
+      "cellsHashed": 244,
+      "cellsRead": 695,
+      "evaluated": 80,
       "indexEntries": 115
     },
     "spills": {

@@ -55,6 +55,7 @@ const clip = (v) => { const s = JSON.stringify(v); return s === undefined ? "(ab
 function request(tx, handle, fields) {
   const { csv, ...rest } = tx;
   const req = { ...rest, handle, ...fields };
+  if (rest.recalc === "full") req.recalc = "full";
   if (req.op === "apply2" && req.unbounded === undefined) req.unbounded = false;
   return { text: JSON.stringify(req), file: csv === undefined ? undefined : utf8.encode(csv) };
 }
