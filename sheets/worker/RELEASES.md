@@ -28,9 +28,14 @@ Values: changed only where two dynamic arrays meet in a live session, and in wha
   `EngineMismatch` (retryable) on a cold open there, unless `HOST` carries
   `"migrate": ["engine"]`, which records the head's digest again in version 1;
   its snapshots are ignored and the journal replays from the base. Workbooks
-  this build only opened are unaffected. Journal rows do not change, and
-  whatever the earlier build records is marked version 1, so rolling forward
-  again replays and verifies every row.
+  this build only opened are unaffected. Journal rows do not change, and the
+  head (`identity`) and every snapshot the earlier build records are marked
+  version 1, so rolling forward again replays and verifies every row. One
+  label is left wrong: that migration rewrites the head's `digests` row with
+  its version 1 string but keeps the row's `digest_version` at 2, a column
+  the earlier build does not know. Only `identity` and `snapshots` say which
+  version a digest is checked in; read a `digests` row's string, not its
+  label.
 - DAV-25 decision A (chiselkit-sheet#20): when two dynamic arrays spill
   into a cell that neither held before, the formula first in sheet order
   (sheet, then row, then column) now wins in a live session too, as it
@@ -55,8 +60,8 @@ Values: changed only where two dynamic arrays meet in a live session, and in wha
   sessions key every draw by cell, and a formula run again after a restart
   starts its draws again (M5), so the restarts decision A adds do not move
   them. The draw-position difference registered with decision A
-  (docs/contracts/m13.md §4.1) is the M2 referee's, which draws from one
-  unkeyed stream.
+  (docs/contracts/m13.md §4.1) is M2's only: M2's referee and its candidate
+  both draw from one unkeyed stream, which no hosted build uses.
 - The engine is built at opt-level 2 instead of z (chiselkit-sheet#21,
   DAV-25 decision C): faster, and about 1.04 MB brotli instead of 0.79 MB.
   Every value, reply and digest of the M13 histories is identical to the
