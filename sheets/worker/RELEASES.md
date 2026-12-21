@@ -6,7 +6,7 @@ compares a release's values with the release before it.
 
 ## chiselkit-sheet-0.2.0
 
-Values: unchanged
+Values: changed only in live sessions where two dynamic arrays meet (DAV-25 decision A, below)
 
 - DAV-25 decision B, the value digest kept per block of 64 rows (digest
   version 2): every digest this build records is version 2, so a write
@@ -31,6 +31,36 @@ Values: unchanged
   this build only opened are unaffected. Journal rows do not change, and
   whatever the earlier build records is marked version 1, so rolling forward
   again replays and verifies every row.
+- DAV-25 decision A (chiselkit-sheet#20): when two dynamic arrays spill
+  into a cell that neither held before, the formula first in sheet order
+  (sheet, then row, then column) now wins in a live session too, as it
+  already did whenever the workbook was reopened; the other answers
+  `#SPILL!`. Example: A1 = 2, A3 = `=SEQUENCE(1,A1)`, C1 = `=SEQUENCE(A1)`,
+  then A1 = 3. C1 now spills 1, 2, 3 down and A3 is `#SPILL!`; before, a
+  live session showed the reverse and the workbook then answered
+  `EngineMismatch` on every cold open. An array that already holds cells
+  keeps them, as before. A workbook that met such a collision before the
+  upgrade recorded the old live winner, so it still answers `EngineMismatch`
+  until `HOST` carries `"migrate": ["engine"]`.
+- The same change moves one rarer live value: a formula whose spill shrinks
+  while, in the same write, another array spills into the cells it left
+  can now show `#CIRC!` with that array, where a live session used to show
+  its value (A1 = 1 and B2 =
+  `=IF(A1=1,SEQUENCE(2,2),IF(AND(C2="",C3=""),IF(ISERROR(C1),5,6),7))`,
+  then A1 = 0 and C1 = `=SEQUENCE(3)` in one write: B2 and C1 are `#CIRC!`,
+  live and reopened, where live showed 7 and 1, 2, 3). A reopen showed
+  `#CIRC!` before too, so live and reopen now agree; 7 is the right value,
+  and the defect is registered as `leftover-circ` (tests/m13/expect.json).
+- RAND, RANDARRAY and RANDBETWEEN draw what they drew before. Hosted
+  sessions key every draw by cell, and a formula run again after a restart
+  starts its draws again (M5), so the restarts decision A adds do not move
+  them. The draw-position difference registered with decision A
+  (docs/contracts/m13.md §4.1) is the M2 referee's, which draws from one
+  unkeyed stream.
+- The engine is built at opt-level 2 instead of z (chiselkit-sheet#21,
+  DAV-25 decision C): faster, and about 1.04 MB brotli instead of 0.79 MB.
+  Every value, reply and digest of the M13 histories is identical to the
+  build at z.
 - M12 (production polish): `fork`, `stats`, `digest` at a past transaction,
   `diffLimit`, `importCsv`, import and workbook limits (`ImportTooLarge`,
   `WorkbookTooLarge`) and a time zone per workbook. Every workbook is `UTC`
