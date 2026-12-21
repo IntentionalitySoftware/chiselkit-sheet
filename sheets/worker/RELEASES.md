@@ -6,7 +6,7 @@ compares a release's values with the release before it.
 
 ## chiselkit-sheet-0.2.0
 
-Values: changed only in live sessions where two dynamic arrays meet (DAV-25 decision A, below)
+Values: changed only where two dynamic arrays meet in a live session, and in what undo and revertTo restore to an imported cell (below)
 
 - DAV-25 decision B, the value digest kept per block of 64 rows (digest
   version 2): every digest this build records is version 2, so a write
@@ -61,6 +61,21 @@ Values: changed only in live sessions where two dynamic arrays meet (DAV-25 deci
   DAV-25 decision C): faster, and about 1.04 MB brotli instead of 0.79 MB.
   Every value, reply and digest of the M13 histories is identical to the
   build at z.
+- Undo and `revertTo` restore an imported cell's exact value
+  (chiselkit-sheet#15): `previous`, and the inputs `revertTo` writes, now
+  quote text that would otherwise read as another type and write numbers in
+  full. Text "00123" from an .xlsx is restored as `'00123` (it came back as
+  the number 123), text "TRUE" as `'TRUE` (it came back as the logical TRUE), and a date
+  stored as 46082.75 as `46082.75` (it came back as its display, 2026-03-01,
+  losing the time). Journal rows written before keep the inputs they
+  recorded.
+- A reference left as `#REF!` keeps the name of its tab (chiselkit-sheet#15):
+  after a deleteColumns turned `'Q Sales 1'!F18` into `'Q Sales 1'!#REF!`,
+  renaming the tab to "Plan 2" now rewrites it to `'Plan 2'!#REF!` in cell
+  formulas and in defined names (workbook and sheet scoped), and deleting the
+  tab rewrites it to `#REF!`. Before, the old tab name stayed in `read`
+  formulas, `inspect` names and `changes.names`. Values are `#REF!` either
+  way.
 - M12 (production polish): `fork`, `stats`, `digest` at a past transaction,
   `diffLimit`, `importCsv`, import and workbook limits (`ImportTooLarge`,
   `WorkbookTooLarge`) and a time zone per workbook. Every workbook is `UTC`
