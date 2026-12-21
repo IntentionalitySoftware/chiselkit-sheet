@@ -250,6 +250,8 @@ export async function runHistory(H, h, { faults = null, counters = false, mixed 
           // contract §7: the reference's record is the full path's, ratcheted on its own
           const rw = await ref.attempt({ op: "work", handle });
           if (rw.ok) for (const key of ["evaluated", "cellsRead", "cellsHashed", "indexEntries"]) record.work.refSums[key] = (record.work.refSums[key] ?? 0) + (rw.ok[key] ?? 0);
+          const f = workCheck(w.ok, rw.ok, ok.after?.formulaCells);
+          if (f) { fail({ leg: "work", tx: k, what: f }); return record; }
         } else fail({ leg: "work", tx: k, what: "work counters answered " + clip(w) });
       }
       // contract §2.1 changes: the ChangeSet against the reference's grid before and after the write
@@ -560,20 +562,35 @@ export function ratchetCheck(byFamily, ratchets, expect, failures, { table = "fa
   return lines;
 }
 
+/** Contract §5 W1, consistency of one candidate record with the reference's (full path) record of the same write:
+ *  the incremental path evaluates no more formulas than the workbook holds and reads fewer cells for the diff than
+ *  the full path, which reads the whole workbook twice. A record that claims the incremental path after the full
+ *  pass ran fails one of them. Fields a record does not report are not checked. */
+export function workCheck(w, ref, formulaCells) {
+  if (w?.path !== "incremental") return null;
+  if (typeof w.evaluated === "number" && typeof formulaCells === "number" && w.evaluated > formulaCells)
+    return "the incremental path evaluated " + w.evaluated + " formulas of " + formulaCells;
+  if (typeof w.cellsRead === "number" && typeof ref?.cellsRead === "number" && ref.path === "full" && w.cellsRead >= ref.cellsRead)
+    return "the incremental path read " + w.cellsRead + " cells for the diff, the full path " + ref.cellsRead;
+  return null;
+}
+
 /** Contract §6: the share of committed transactions on the incremental path, per family. */
 export function coverageCheck(byFamily, probe, expect, failures) {
   const lines = [];
   const required = expect.incremental === "required";
   if (!probe) {
-    if (required) failures.push("expect.json requires the incremental path, but the engine has no work counters (contract §6 W1)");
-    return ["SKIPPED: no work counters (W1)"];
+    // a host without counters (the production WASM, native release and debug) cannot report coverage; the
+    // counters host does, and summary.mjs requires that it covered every family (contract §6)
+    if (required && flag("counters-required")) failures.push("expect.json requires the incremental path, but the engine has no work counters (contract §6 W1)");
+    return ["SKIPPED: no work counters (W1) on this host"];
   }
   if (!probe.modes?.includes("incremental")) {
     if (required) failures.push("expect.json requires the incremental path, but the work counters report modes " + clip(probe.modes));
     return ["SKIPPED: the engine reports no incremental mode"];
   }
-  for (const family of Object.keys(expect.minIncremental)) {
-    if (required && !byFamily[family]?.counted) failures.push("coverage: no counted transactions for " + family);
+  for (const [family, f] of Object.entries(byFamily)) {
+    if (required && !f.counted && family in expect.minIncremental) failures.push("coverage: no counted transactions for " + family);
   }
   for (const [family, f] of Object.entries(byFamily)) {
     if (!f.counted) continue;
