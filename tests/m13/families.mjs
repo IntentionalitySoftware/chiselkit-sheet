@@ -492,7 +492,8 @@ function generated(r, index) {
 
 // ---------------------------------------------------------------------------------------------
 // Literal histories: D1 (CHIS-176 §0), its sheet-order control, the held-cells case (design §8) and
-// the leftover-#CIRC! known defect (CHIS-201) with its two controls, and the kept limit counts (DAV-25 PR 3)
+// the leftover-#CIRC! known defect (CHIS-201) with its two controls, the kept limit counts (DAV-25 PR 3)
+// and the digest's block edges (DAV-25 PR 7)
 // ---------------------------------------------------------------------------------------------
 const one = (cell, input) => ({ op: "apply2", entries: [{ ref: "Sheet1!" + cell, input }] });
 const many = (...pairs) => ({ op: "apply2", entries: pairs.map(([cell, input]) => ({ ref: "Sheet1!" + cell, input })) });
@@ -517,6 +518,19 @@ export const LITERAL = {
   // when A1 shrinks the spill they become formatted blanks, which do (M12 §7), and back again.
   "kept-counts": [one("A1", "3"), one("C1", "=SEQUENCE(A1)"), { op: "apply2", entries: [{ op: "setFormat", ref: "Sheet1!C1:C3", format: "0.00%" }] },
     one("A1", "1"), one("A1", "3"), one("B5", "7")],
+  // DAV-25 PR 7: the v2 digest keeps a hash per block of 64 rows (1-64, 65-128, ...). Every other
+  // family stays inside the first block or edits away from its edges, so this one writes on the
+  // last row of a block, moves values and a spill across block edges, shifts rows across them,
+  // empties a block, and makes non-shifting writes outside the cell path (a revertTo-style unbounded
+  // cell write, a name) whose dependents sit in other blocks.
+  "block-edges": [many(["A64", "1"], ["A65", "=A64*2"], ["B128", "=SUM(A1:A200)"], ["C63", "=SEQUENCE(A64+1)"], ["D129", "=A65+1"]),
+    { op: "apply2", entries: [{ op: "defineName", name: "K", scope: null, definition: "=Sheet1!$A$1" }, { ref: "Sheet1!E1", input: "=K*10" }] },
+    one("A64", "3"), one("A64", "1"), one("A128", "5"),
+    { op: "apply2", entries: [{ op: "insertRows", ref: "Sheet1!60:60" }] },
+    { op: "apply2", unbounded: true, entries: [{ ref: "Sheet1!A65", input: "2" }] },
+    { op: "apply2", entries: [{ op: "defineName", name: "K", scope: null, definition: "=Sheet1!$A$65" }] },
+    { op: "apply2", entries: [{ op: "deleteRows", ref: "Sheet1!1:1" }] },
+    one("D129", "")],
 };
 
 /** Family name -> generator, blocking history count and edits per history, design §5.1 families covered. */
