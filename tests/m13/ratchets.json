@@ -1,16 +1,21 @@
 {
-  "basis": "full path (W1 modes [\"full\"]), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. Lowered on chiselkit-sheet#23 at 09b4502 (DAV-25 PR 3: anchors from anchor_order and kept spill shapes); first pinned on chiselkit-sheet#19 at c238d5f",
+  "basis": "full path (W1 modes [\"full\"]), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. cellsHashed lowered on chiselkit-sheet#26 at e270935 (DAV-25 PR 7: the digest kept per block of 64 rows, so a write rehashes only the blocks it changed; the literal block-edges added there); cellsRead lowered on chiselkit-sheet#23 at 09b4502 (DAV-25 PR 3); first pinned on chiselkit-sheet#19 at c238d5f",
   "corrections": {
     "leftover-circ": "CHIS-201: two additional spill values are present after the corrected calculation, increasing cellsHashed from 9 to 11. evaluated is unchanged at 3; cellsRead fell from 52 to 51 and is lowered to it (CHIS-232, measured at ce4a821)."
   },
   "families": {
+    "block-edges": {
+      "cellsHashed": 66,
+      "cellsRead": 377,
+      "evaluated": 46
+    },
     "collisions": {
       "cellsHashed": 4041,
       "cellsRead": 25994,
       "evaluated": 2192
     },
     "cycles": {
-      "cellsHashed": 6933,
+      "cellsHashed": 6453,
       "cellsRead": 30049,
       "evaluated": 5364
     },
@@ -25,22 +30,22 @@
       "evaluated": 5
     },
     "dynrefs": {
-      "cellsHashed": 69865,
+      "cellsHashed": 59260,
       "cellsRead": 281859,
       "evaluated": 35734
     },
     "fixture-dcf": {
-      "cellsHashed": 730645,
+      "cellsHashed": 319429,
       "cellsRead": 3410459,
       "evaluated": 527770
     },
     "fixtures": {
-      "cellsHashed": 1300431,
+      "cellsHashed": 281860,
       "cellsRead": 5516458,
       "evaluated": 729440
     },
     "generated": {
-      "cellsHashed": 116658,
+      "cellsHashed": 89589,
       "cellsRead": 572681,
       "evaluated": 52650
     },
@@ -60,7 +65,7 @@
       "evaluated": 5
     },
     "ledger": {
-      "cellsHashed": 132368,
+      "cellsHashed": 114097,
       "cellsRead": 539845,
       "evaluated": 65820
     },
@@ -80,7 +85,7 @@
       "evaluated": 4
     },
     "report": {
-      "cellsHashed": 208473,
+      "cellsHashed": 103835,
       "cellsRead": 886442,
       "evaluated": 102930
     },
@@ -90,7 +95,7 @@
       "evaluated": 3104
     },
     "structural": {
-      "cellsHashed": 12796,
+      "cellsHashed": 12786,
       "cellsRead": 54463,
       "evaluated": 7679
     },
@@ -100,7 +105,7 @@
       "evaluated": 24762
     },
     "wholecol": {
-      "cellsHashed": 29657,
+      "cellsHashed": 28233,
       "cellsRead": 120138,
       "evaluated": 1549
     }
