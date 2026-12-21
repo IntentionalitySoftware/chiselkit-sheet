@@ -125,8 +125,14 @@
       "evaluated": 1549
     }
   },
-  "incrementalBasis": "the candidate's incremental path ({recalc: \"incremental\"}, counters host), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. First pinned on chiselkit-sheet#27 at 9ad5eef (DAV-25 PR 5), with the first indexEntries sums (the index size after each write, summed). held-cells evaluated 19 and held-cells-early 17 are above the full path's 18 and 15: each late reshape fallback (1 and 2 of them) evaluates the reshaping anchor once in the partial pass before the full pass runs (design \u00a73.7); the anchors run first, so that one evaluation is all the partial pass spends. The full path's sums above are unchanged by PR 5's engine. spill-readers, mode-switch and spill-unblock are literal histories added on #27 (gaps the fault proof found), new in both tables.",
+  "incrementalBasis": "the candidate's incremental path ({recalc: \"incremental\"}, counters host), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. First pinned on chiselkit-sheet#27 at 9ad5eef (DAV-25 PR 5); re-made on chiselkit-sheet#28's v2 digest at 7df1f79, where cellsHashed fell to the full path's in every family (1,096,513 in all, from 2,688,731) and block-edges was added (evaluated 39, cellsRead 306, against the full path's 46 and 377), with the first indexEntries sums (the index size after each write, summed). held-cells evaluated 19 and held-cells-early 17 are above the full path's 18 and 15: each late reshape fallback (1 and 2 of them) evaluates the reshaping anchor once in the partial pass before the full pass runs (design \u00a73.7); the anchors run first, so that one evaluation is all the partial pass spends. The full path's sums above are unchanged by PR 5's engine, on #28's tree too. spill-readers, mode-switch and spill-unblock are literal histories added on #27 (gaps the fault proof found), new in both tables.",
   "incremental": {
+    "block-edges": {
+      "cellsHashed": 66,
+      "cellsRead": 306,
+      "evaluated": 39,
+      "indexEntries": 22
+    },
     "collisions": {
       "cellsHashed": 4041,
       "cellsRead": 25834,
@@ -134,7 +140,7 @@
       "indexEntries": 2192
     },
     "cycles": {
-      "cellsHashed": 6933,
+      "cellsHashed": 6453,
       "cellsRead": 28717,
       "evaluated": 5133,
       "indexEntries": 6010
@@ -152,25 +158,25 @@
       "indexEntries": 5
     },
     "dynrefs": {
-      "cellsHashed": 69865,
+      "cellsHashed": 59260,
       "cellsRead": 48664,
       "evaluated": 7868,
       "indexEntries": 45973
     },
     "fixture-dcf": {
-      "cellsHashed": 730645,
+      "cellsHashed": 319429,
       "cellsRead": 1289061,
       "evaluated": 193416,
       "indexEntries": 1747062
     },
     "fixtures": {
-      "cellsHashed": 1300431,
+      "cellsHashed": 281860,
       "cellsRead": 2390331,
       "evaluated": 320832,
       "indexEntries": 1975972
     },
     "generated": {
-      "cellsHashed": 116658,
+      "cellsHashed": 89589,
       "cellsRead": 101520,
       "evaluated": 16081,
       "indexEntries": 157622
@@ -194,7 +200,7 @@
       "indexEntries": 4
     },
     "ledger": {
-      "cellsHashed": 132368,
+      "cellsHashed": 114097,
       "cellsRead": 51671,
       "evaluated": 12039,
       "indexEntries": 109170
@@ -224,7 +230,7 @@
       "indexEntries": 104
     },
     "report": {
-      "cellsHashed": 208473,
+      "cellsHashed": 103835,
       "cellsRead": 244601,
       "evaluated": 32689,
       "indexEntries": 308882
@@ -248,7 +254,7 @@
       "indexEntries": 3580
     },
     "structural": {
-      "cellsHashed": 12796,
+      "cellsHashed": 12786,
       "cellsRead": 41669,
       "evaluated": 6192,
       "indexEntries": 2283
@@ -260,7 +266,7 @@
       "indexEntries": 46843
     },
     "wholecol": {
-      "cellsHashed": 29657,
+      "cellsHashed": 28233,
       "cellsRead": 62462,
       "evaluated": 950,
       "indexEntries": 2797
