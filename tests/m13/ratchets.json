@@ -51,6 +51,11 @@
       "cellsRead": 234,
       "evaluated": 15
     },
+    "kept-counts": {
+      "cellsHashed": 20,
+      "cellsRead": 99,
+      "evaluated": 5
+    },
     "ledger": {
       "cellsHashed": 132368,
       "cellsRead": 539845,
