@@ -266,6 +266,24 @@ impl Workbook {
             .collect()
     }
 
+    /// The cells of `cell_addresses` on one sheet whose row is from
+    /// `first_row` to `last_row`, both included, `(row, column)`, sorted.
+    pub fn cell_addresses_in_rows(&self, sheet_id: u32, first_row: i32, last_row: i32) -> Vec<(i32, i32)> {
+        let Some(sheet) = self.index(sheet_id) else {
+            return Vec::new();
+        };
+        let mut cells: std::collections::BTreeSet<(i32, i32)> = self
+            .inputs
+            .range((sheet, first_row, i32::MIN)..=(sheet, last_row, i32::MAX))
+            .map(|(&(_, r, c), _)| (r, c))
+            .collect();
+        let data = &self.model.workbook.worksheets[sheet as usize].sheet_data;
+        for row in first_row..=last_row {
+            cells.extend(data.columns_in_row(row).into_iter().map(|c| (row, c)));
+        }
+        cells.into_iter().collect()
+    }
+
     pub fn model(&self) -> &Model<'static> {
         &self.model
     }
