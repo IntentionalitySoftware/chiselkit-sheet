@@ -24,6 +24,7 @@ function intercept(engine, { reply, request } = {}) {
   return w;
 }
 const json = (bytes) => JSON.parse(dec.decode(bytes));
+const colA1 = (n) => { let s = ""; for (let c = n; c > 0; c = Math.floor((c - 1) / 26)) s = String.fromCharCode(65 + ((c - 1) % 26)) + s; return s; };
 const bytes = (value) => utf8.encode(JSON.stringify(value));
 
 /**
@@ -100,6 +101,37 @@ const CASES = [
       cp.names = cp.names.filter((n) => n[0] !== "Rate");
       return { ...req, checkpoint: JSON.stringify(cp) };
     } }) },
+  },
+  {
+    name: "missed reshape: both sessions' ChangeSets leave out an anchor whose spill changed (contract §2.1 changes)",
+    family: "spills", expect: (f) => f.leg === "changes" && f.what.startsWith("ChangeSet misses"),
+    faults: (() => {
+      const drop = (e) => intercept(e, { reply: (req, b) => {
+        if (req.op !== "apply2") return b;
+        const r = json(b);
+        const cells = r.ok?.changes?.cells;
+        const i = Array.isArray(cells) ? cells.findIndex((c) => c.spill && !req.entries.some((x) => x.ref?.endsWith("!" + colA1(c.col) + c.row))) : -1;
+        if (i < 0) return b;
+        cells.splice(i, 1);
+        return bytes(r);
+      } });
+      return { wrap: drop, wrapRef: drop };
+    })(),
+  },
+  {
+    name: "over-report: both sessions' ChangeSets list a blank cell that stayed blank (contract §2.1 changes)",
+    family: "ledger", expect: (f) => f.leg === "changes" && f.what.includes("did not change"),
+    faults: (() => {
+      const add = (e) => intercept(e, { reply: (req, b) => {
+        if (req.op !== "apply2") return b;
+        const r = json(b);
+        const cells = r.ok?.changes?.cells;
+        if (!Array.isArray(cells) || !cells.length) return b;
+        cells.push({ col: 12, display: "", format: "General", formula: null, row: 70, sheet_id: cells[0].sheet_id, spill: null, value: ["blank"] });
+        return bytes(r);
+      } });
+      return { wrap: add, wrapRef: add };
+    })(),
   },
   {
     name: "a partial pass commits #CIRC! (work counters claim the incremental path)",

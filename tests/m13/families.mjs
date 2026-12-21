@@ -492,7 +492,7 @@ function generated(r, index) {
 
 // ---------------------------------------------------------------------------------------------
 // Literal histories: D1 (CHIS-176 §0), its sheet-order control, the held-cells case (design §8) and
-// the leftover-#CIRC! known defect (CHIS-201) with its two controls
+// the leftover-#CIRC! known defect (CHIS-201) with its two controls, and the kept limit counts (DAV-25 PR 3)
 // ---------------------------------------------------------------------------------------------
 const one = (cell, input) => ({ op: "apply2", entries: [{ ref: "Sheet1!" + cell, input }] });
 const many = (...pairs) => ({ op: "apply2", entries: pairs.map(([cell, input]) => ({ ref: "Sheet1!" + cell, input })) });
@@ -512,6 +512,11 @@ export const LITERAL = {
   "leftover-circ": [one("A1", "1"), one("B2", LEFTOVER), many(["A1", "0"], ["C1", "=SEQUENCE(3)"])],
   "leftover-circ-fresh": [many(["A1", "0"], ["B2", LEFTOVER], ["C1", "=SEQUENCE(3)"])],
   "leftover-circ-split": [one("A1", "1"), one("B2", LEFTOVER), one("A1", "0"), one("C1", "=SEQUENCE(3)")],
+  // DAV-25 PR 3: the limit counts a write keeps must move when a spill changes shape outside the
+  // written cells. C2:C3 share the anchor's format, so as spill cells they do not count as populated;
+  // when A1 shrinks the spill they become formatted blanks, which do (M12 §7), and back again.
+  "kept-counts": [one("A1", "3"), one("C1", "=SEQUENCE(A1)"), { op: "apply2", entries: [{ op: "setFormat", ref: "Sheet1!C1:C3", format: "0.00%" }] },
+    one("A1", "1"), one("A1", "3"), one("B5", "7")],
 };
 
 /** Family name -> generator, blocking history count and edits per history, design §5.1 families covered. */

@@ -15,7 +15,11 @@ ROOT = HERE.parents[1]
 
 
 def dump(path, value):
-    path.write_text(json.dumps(value, separators=(",", ":"), allow_nan=False))
+    # Replace atomically: a CLI started just before may still be reading the previous file
+    # (stdio and server both write host.json into one directory).
+    partial = path.with_name(path.name + ".partial")
+    partial.write_text(json.dumps(value, separators=(",", ":"), allow_nan=False))
+    os.replace(partial, path)
 
 
 @contextmanager

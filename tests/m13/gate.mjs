@@ -65,9 +65,14 @@ const colName = (n) => { let s = ""; for (let c = n; c > 0; c = Math.floor((c - 
 /** Everything a rebuild must reproduce: digest, tabs and names, limit counts, and the read grid. */
 export async function snapshot(engine, handle) {
   const digest = await engine.call({ op: "digest", handle });
-  const inspect = await engine.call({ op: "inspect", handle });
   const facts = await engine.call({ op: "facts", handle });
-  const cells = await engine.call({ op: "cells", handle });
+  return { digest, facts, ...(await readGrid(engine, handle)) };
+}
+
+/** Tabs and names, and the read grid: every populated cell of every tab, and the cells in `also`. */
+async function readGrid(engine, handle, also = []) {
+  const inspect = await engine.call({ op: "inspect", handle });
+  const cells = [...(await engine.call({ op: "cells", handle })), ...also];
   const boxes = new Map();
   for (const [s, r, c] of cells) {
     const b = boxes.get(s) ?? [r, c, r, c];
@@ -91,7 +96,46 @@ export async function snapshot(engine, handle) {
     }
     grid[sid] = { left, rows };
   }
-  return { digest, inspect, facts, grid };
+  return { inspect, grid };
+}
+
+const STATE = (s) => JSON.stringify([s.value, s.formula, s.format, s.display, s.spill]);
+const BLANK = STATE({ value: ["blank"], formula: null, format: "General", display: "", spill: null });
+
+/**
+ * Every cell of an engine's read grid whose state is not blank, as "sheet,row,col" -> STATE. The grid
+ * also covers the cells of `mirror`: a formatted blank is not in `cells` but is in a ChangeSet.
+ */
+export async function cellStates(engine, handle, mirror = new Map()) {
+  const { grid } = await readGrid(engine, handle, [...mirror.keys()].map((k) => k.split(",").map(Number)));
+  const out = new Map();
+  for (const [sid, { left, rows }] of Object.entries(grid)) {
+    for (const [r, values, formulas, display, formats, spills] of rows) {
+      for (let c = 0; c < values.length; c++) {
+        const s = STATE({ value: values[c], formula: formulas[c], format: formats[c], display: display[c], spill: spills[c] });
+        if (s !== BLANK) out.set(sid + "," + r + "," + (left + c), s);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Contract §2.1 changes: a client that holds the grid and applies a write's ChangeSet holds the grid
+ * after it. Applies `cells` to `mirror` and compares it with `truth`, the grid read after the write;
+ * a cell listed whose state did not change fails too. Null when it holds.
+ */
+export function changesCheck(mirror, cells, truth) {
+  for (const c of cells) {
+    const key = c.sheet_id + "," + c.row + "," + c.col, s = STATE(c);
+    if ((mirror.get(key) ?? BLANK) === s) return { path: "cell " + key, what: "ChangeSet lists a cell whose state did not change", candidate: s };
+    if (s === BLANK) mirror.delete(key); else mirror.set(key, s);
+  }
+  for (const key of new Set([...mirror.keys(), ...truth.keys()])) {
+    const [m, t] = [mirror.get(key) ?? BLANK, truth.get(key) ?? BLANK];
+    if (m !== t) return { path: "cell " + key, what: "ChangeSet misses a changed cell", reference: t, candidate: m };
+  }
+  return null;
 }
 
 /** The first difference between two snapshots, naming the cell. */
@@ -167,6 +211,7 @@ export async function runHistory(H, h, { faults = null, counters = false, mixed 
     const replay = await open();
     const rh = (await replay.call({ op: "restore", base, deltas: [] })).handle;
     const snaps = [];
+    let mirror = await cellStates(ref, handle);
     const blocked = statusOf(h);
     // contract §2.5: rows before the switch record v1 digests, as a Worker upgraded at the middle would
     const switchAt = middle + 1;
@@ -204,6 +249,16 @@ export async function runHistory(H, h, { faults = null, counters = false, mixed 
           }
         } else fail({ leg: "work", tx: k, what: "work counters answered " + clip(w) });
       }
+      // contract §2.1 changes: the ChangeSet against the reference's grid before and after the write
+      const cells = ok.changes?.cells;
+      const listed = new Map(Array.isArray(cells) ? cells.map((c) => [c.sheet_id + "," + c.row + "," + c.col, null]) : []);
+      const truth = await cellStates(ref, handle, new Map([...mirror, ...listed]));
+      if (!ok.structural && !ok.changes?.truncated && Array.isArray(cells) && tx.op === "apply2") {
+        const f = changesCheck(mirror, cells, truth);
+        leg("changes");
+        if (f) { fail({ leg: "changes", tx: k, ...f }); return record; }
+      }
+      mirror = truth;
       const row = { delta: ok.delta, file: a.file, k, clock: tx.clock_ms, seed: tx.seed };
       if (mixed) {
         const f = await mixedRow(ref, cand, handle, db, k, switchAt, journal.at(-1), row);
