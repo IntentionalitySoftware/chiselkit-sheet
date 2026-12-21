@@ -21,6 +21,7 @@
 //! Natively the evaluation runs on its own thread with a stack sized for the
 //! bounded recursion; WebAssembly links a stack of the same budget.
 
+use engine_base::expressions::types::CellReferenceIndex;
 use engine_base::{host_entropy, mock_time, Model};
 
 /// How many formulas deep IronCalc's recursion may go before it unwinds and
@@ -58,20 +59,39 @@ pub(crate) struct Host {
 
 /// Recalculates the whole workbook with M5 semantics.
 pub(crate) fn recalculate(model: &mut Model<'static>, host: &Host) {
-    model.set_max_evaluation_depth(formula_depth(host.nesting));
-    model.set_max_evaluation_stack(usize::MAX);
-    on_evaluation_stack(model, host);
+    run(model, host, |model| model.evaluate());
 }
 
-fn evaluate(model: &mut Model<'static>, host: &Host) {
-    let clock = mock_time::get_milliseconds_since_epoch();
-    mock_time::set_mock_time(target_clock(host.clock_ms));
-    host_entropy::install_key(host.seed, host.tx, &host.ids);
-    // Every run of a formula, including one replayed after an unwind or a
-    // restarted pass, starts its draws from the first (`begin_run`).
-    model.evaluate();
-    host_entropy::remove_key();
-    mock_time::set_mock_time(clock);
+/// Evaluates the formulas `roots` alone, with the same M5 host as
+/// `recalculate` (DAV-25: `Model::evaluate_partial`), or why it gave up.
+pub(crate) fn recalculate_partial(
+    model: &mut Model<'static>,
+    host: &Host,
+    roots: &[CellReferenceIndex],
+) -> Result<(), &'static str> {
+    run(model, host, |model| model.evaluate_partial(roots).map_err(|why| why.as_str()))
+}
+
+/// Runs `evaluation` on the evaluation stack with the batch's clock and keyed
+/// draws installed on that stack's thread, where the formulas read them.
+fn run<T: Send>(
+    model: &mut Model<'static>,
+    host: &Host,
+    evaluation: impl FnOnce(&mut Model<'static>) -> T + Send,
+) -> T {
+    model.set_max_evaluation_depth(formula_depth(host.nesting));
+    model.set_max_evaluation_stack(usize::MAX);
+    on_evaluation_stack(|| {
+        let clock = mock_time::get_milliseconds_since_epoch();
+        mock_time::set_mock_time(target_clock(host.clock_ms));
+        host_entropy::install_key(host.seed, host.tx, &host.ids);
+        // Every run of a formula, including one replayed after an unwind or a
+        // restarted pass, starts its draws from the first (`begin_run`).
+        let out = evaluation(model);
+        host_entropy::remove_key();
+        mock_time::set_mock_time(clock);
+        out
+    })
 }
 
 /// The clock IronCalc's native time backend must read so that NOW and TODAY
@@ -128,12 +148,12 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn on_evaluation_stack(model: &mut Model<'static>, host: &Host) {
+fn on_evaluation_stack<T: Send>(evaluation: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("engine-core evaluation".into())
             .stack_size(EVALUATION_STACK)
-            .spawn_scoped(scope, || evaluate(model, host))
+            .spawn_scoped(scope, evaluation)
             .expect("evaluation thread")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -141,8 +161,8 @@ fn on_evaluation_stack(model: &mut Model<'static>, host: &Host) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn on_evaluation_stack(model: &mut Model<'static>, host: &Host) {
-    evaluate(model, host)
+fn on_evaluation_stack<T>(evaluation: impl FnOnce() -> T) -> T {
+    evaluation()
 }
 
 #[cfg(test)]

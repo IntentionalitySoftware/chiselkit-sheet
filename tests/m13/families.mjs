@@ -517,6 +517,21 @@ export const LITERAL = {
   // when A1 shrinks the spill they become formatted blanks, which do (M12 §7), and back again.
   "kept-counts": [one("A1", "3"), one("C1", "=SEQUENCE(A1)"), { op: "apply2", entries: [{ op: "setFormat", ref: "Sheet1!C1:C3", format: "0.00%" }] },
     one("A1", "1"), one("A1", "3"), one("B5", "7")],
+  // DAV-25 PR 5: formulas that read a spill's cells and not its anchor. When the anchor's values change
+  // and its area does not, the incremental path reaches them only through the spill's cells.
+  "spill-readers": [many(...Array.from({ length: 12 }, (_, i) => [["G" + (i + 1), String(i + 1)], ["H" + (i + 1), "=G" + (i + 1) + "+1"]]).flat()),
+    one("A1", "2"), one("C1", "=SEQUENCE(3,1,A1)"), one("E2", "=C2*10"), one("E3", "=C3+C2"), one("A1", "5"),
+    one("C1", "=SEQUENCE(3,1,A1,2)"), one("A1", "7")],
+  // DAV-25 PR 5: writes on the full path between incremental ones, as a session whose writes ask for
+  // different modes. The full-path writes rewire B1 from A1 to C1 and add D1; the incremental edits
+  // after them must reach B1 and D1, so an index cannot outlive a write it did not see.
+  "mode-switch": [many(...Array.from({ length: 12 }, (_, i) => [["G" + (i + 1), String(i + 1)], ["H" + (i + 1), "=G" + (i + 1) + "+1"]]).flat()),
+    one("A1", "2"), one("B1", "=A1*2"), one("A1", "3"), { ...one("B1", "=C1*3"), recalc: "full" }, one("C1", "5"), one("A1", "4"),
+    { ...one("D1", "=B1+1"), recalc: "full" }, one("C1", "6"), one("A1", "5")],
+  // DAV-25 PR 5: an incremental edit grows C1's spill onto C4, so the partial pass falls back late and
+  // C1 is #SPILL!; clearing C4 must then reach C1, which no index records as reading C4.
+  "spill-unblock": [many(...Array.from({ length: 12 }, (_, i) => [["G" + (i + 1), String(i + 1)], ["H" + (i + 1), "=G" + (i + 1) + "+1"]]).flat()),
+    one("A1", "2"), one("C1", "=SEQUENCE(A1)"), one("C4", "x"), one("A1", "4"), one("C4", ""), one("A1", "3"), one("C4", "y"), one("A1", "5")],
 };
 
 /** Family name -> generator, blocking history count and edits per history, design §5.1 families covered. */

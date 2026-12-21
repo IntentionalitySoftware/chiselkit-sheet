@@ -106,7 +106,7 @@ run_one() {
     local runtime=$1 host=$2 group=$3 name
     local build=release production=()
     [[ $host == */debug/* ]] && build=debug
-    [[ $host == */m13-counters/* ]] && build=counters
+    [[ $host == */m13-counters/* ]] && build=counters && production=(--counters-required)
     [[ $host == wasm:* ]] && production=(--production)
     name=$runtime-${host%%:*}-$build-${group//,/+}
     if "$runtime" tests/m13/gate.mjs --host "$host" --only "$group" "${production[@]}" --quiet --no-repro --out "$out/$name.json" > "$out/$name.log" 2>&1; then
