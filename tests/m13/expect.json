@@ -1,5 +1,5 @@
 {
-  "incremental": "absent",
+  "incremental": "required",
   "ratchets": "required",
   "digest": {
     "v2": "required",
