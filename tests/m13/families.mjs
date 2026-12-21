@@ -492,7 +492,8 @@ function generated(r, index) {
 
 // ---------------------------------------------------------------------------------------------
 // Literal histories: D1 (CHIS-176 §0), its sheet-order control, the held-cells case (design §8) and
-// the leftover-#CIRC! known defect (CHIS-201) with its two controls, and the kept limit counts (DAV-25 PR 3)
+// the leftover-#CIRC! known defect (CHIS-201) with its two controls, the kept limit counts (DAV-25 PR 3)
+// and the digest's block edges (DAV-25 PR 7)
 // ---------------------------------------------------------------------------------------------
 const one = (cell, input) => ({ op: "apply2", entries: [{ ref: "Sheet1!" + cell, input }] });
 const many = (...pairs) => ({ op: "apply2", entries: pairs.map(([cell, input]) => ({ ref: "Sheet1!" + cell, input })) });
@@ -517,6 +518,42 @@ export const LITERAL = {
   // when A1 shrinks the spill they become formatted blanks, which do (M12 §7), and back again.
   "kept-counts": [one("A1", "3"), one("C1", "=SEQUENCE(A1)"), { op: "apply2", entries: [{ op: "setFormat", ref: "Sheet1!C1:C3", format: "0.00%" }] },
     one("A1", "1"), one("A1", "3"), one("B5", "7")],
+  // DAV-25 PR 7: the v2 digest keeps a hash per block of 64 rows (1-64, 65-128, ...). Every other
+  // family stays inside the first block or edits away from its edges, so this one writes on the
+  // last row of a block, moves values and a spill across block edges, shifts rows across them,
+  // empties a block, and makes non-shifting writes outside the cell path (a revertTo-style unbounded
+  // cell write, a name) whose dependents sit in other blocks.
+  "block-edges": [many(["A64", "1"], ["A65", "=A64*2"], ["B128", "=SUM(A1:A200)"], ["C63", "=SEQUENCE(A64+1)"], ["D129", "=A65+1"]),
+    { op: "apply2", entries: [{ op: "defineName", name: "K", scope: null, definition: "=Sheet1!$A$1" }, { ref: "Sheet1!E1", input: "=K*10" }] },
+    one("A64", "3"), one("A64", "1"), one("A128", "5"),
+    { op: "apply2", entries: [{ op: "insertRows", ref: "Sheet1!60:60" }] },
+    { op: "apply2", unbounded: true, entries: [{ ref: "Sheet1!A65", input: "2" }] },
+    { op: "apply2", entries: [{ op: "defineName", name: "K", scope: null, definition: "=Sheet1!$A$65" }] },
+    { op: "apply2", entries: [{ op: "deleteRows", ref: "Sheet1!1:1" }] },
+    one("D129", "")],
+  // DAV-25 PR 5: formulas that read a spill's cells and not its anchor. When the anchor's values change
+  // and its area does not, the incremental path reaches them only through the spill's cells.
+  "spill-readers": [many(...Array.from({ length: 12 }, (_, i) => [["G" + (i + 1), String(i + 1)], ["H" + (i + 1), "=G" + (i + 1) + "+1"]]).flat()),
+    one("A1", "2"), one("C1", "=SEQUENCE(3,1,A1)"), one("E2", "=C2*10"), one("E3", "=C3+C2"), one("A1", "5"),
+    one("C1", "=SEQUENCE(3,1,A1,2)"), one("A1", "7")],
+  // DAV-25 PR 5: writes on the full path between incremental ones, as a session whose writes ask for
+  // different modes. The full-path writes rewire B1 from A1 to C1 and add D1; the incremental edits
+  // after them must reach B1 and D1, so an index cannot outlive a write it did not see.
+  "mode-switch": [many(...Array.from({ length: 12 }, (_, i) => [["G" + (i + 1), String(i + 1)], ["H" + (i + 1), "=G" + (i + 1) + "+1"]]).flat()),
+    one("A1", "2"), one("B1", "=A1*2"), one("A1", "3"), { ...one("B1", "=C1*3"), recalc: "full" }, one("C1", "5"), one("A1", "4"),
+    { ...one("D1", "=B1+1"), recalc: "full" }, one("C1", "6"), one("A1", "5")],
+  // DAV-25 PR 5: an incremental edit grows C1's spill onto C4, so the partial pass falls back late and
+  // C1 is #SPILL!; clearing C4 must then reach C1, which no index records as reading C4.
+  "spill-unblock": [many(...Array.from({ length: 12 }, (_, i) => [["G" + (i + 1), String(i + 1)], ["H" + (i + 1), "=G" + (i + 1) + "+1"]]).flat()),
+    one("A1", "2"), one("C1", "=SEQUENCE(A1)"), one("C4", "x"), one("A1", "4"), one("C4", ""), one("A1", "3"), one("C4", "y"), one("A1", "5")],
+  // DAV-25 PR 5 on the v2 digest: C60's spill crosses the edge of the first 64-row block and nothing
+  // else sits in the second, so when A1 changes its values on the partial pass only its spill cells
+  // mark that block. Then B1 is rewritten to read D2, the spill of D1, a root anchor that runs after
+  // it, so the partial pass must restart and fall back; A10 then reads D2 through INDIRECT, after D1.
+  "partial-edges": [many(...Array.from({ length: 12 }, (_, i) => [["G" + (i + 1), String(i + 1)], ["H" + (i + 1), "=G" + (i + 1) + "+1"]]).flat()),
+    one("A1", "2"), one("C60", "=SEQUENCE(10,1,A1)"), one("A1", "5"),
+    many(["X1", "1"], ["X2", "X1"], ["B1", "=SEQUENCE(1)*X1"], ["D1", "=SEQUENCE(3)*X1"], ["A10", "=SEQUENCE(2)*INDIRECT(X2)"]),
+    many(["B1", "=SEQUENCE(1)*X1+D2"], ["X1", "2"]), many(["X2", "D2"], ["X1", "3"]), one("A1", "7")],
 };
 
 /** Family name -> generator, blocking history count and edits per history, design §5.1 families covered. */

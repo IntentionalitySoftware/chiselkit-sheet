@@ -53,24 +53,26 @@ else
 fi
 export M10_BUILT=1
 wasm=sheets/worker/dist/engine.wasm
-# contract §2.5: with a v2 digest (decision B, DAV-25 PR 7) the Worker leg also upgrades from the
-# pinned build before it (expect.json digest.upgradeFrom); M13_UPGRADE_FROM=<commit> forces it
+# contract §2.5: with a v2 digest (decision B, DAV-25 PR 7) the Worker leg also upgrades from each
+# pinned build before it (expect.json digest.upgradeFrom); M13_UPGRADE_FROM="<commit> ..." forces it
 upgrade=()
 digest=v1
 if (( ! build )); then digest=$(node tests/m13/gate.mjs --host "wasm:$wasm" --digest-probe) || build=1; fi
 if [[ $digest == v2 || -n ${M13_UPGRADE_FROM:-} ]]; then
-    from=${M13_UPGRADE_FROM:-$(node -p 'require("./tests/m13/expect.json").digest.upgradeFrom')}
-    old=$PWD/target/m13/upgrade-from
-    if [[ $(git -C "$old" rev-parse HEAD 2>/dev/null) != "$(git rev-parse --verify --quiet "$from^{commit}")" ]]; then
-        git worktree remove --force "$old" 2>/dev/null || rm -rf "$old"
-        git worktree prune
-        git cat-file -e "$from^{commit}" 2>/dev/null || git fetch --quiet --depth 1 origin "$from" || build=$?
-        git worktree add --quiet --detach "$old" "$from" || build=$?
-    fi
-    echo "==> Building the upgrade-from Worker at $from (contract §2.5)"
-    (cd "$old/sheets/worker" && export CARGO_TARGET_DIR="$PWD/../../../upgrade-target" && \
-        npm ci --no-audit --no-fund && npm run build) || build=$?
-    upgrade=(--upgrade-from "$old/sheets/worker/dist")
+    read -ra froms <<< "${M13_UPGRADE_FROM:-$(node -p '[].concat(require("./tests/m13/expect.json").digest.upgradeFrom).join(" ")')}"
+    for from in "${froms[@]}"; do
+        old=$PWD/target/m13/upgrade-from-${from:0:12}
+        if [[ $(git -C "$old" rev-parse HEAD 2>/dev/null) != "$(git rev-parse --verify --quiet "$from^{commit}")" ]]; then
+            git worktree remove --force "$old" 2>/dev/null || rm -rf "$old"
+            git worktree prune
+            git cat-file -e "$from^{commit}" 2>/dev/null || git fetch --quiet --depth 1 origin "$from" || build=$?
+            git worktree add --quiet --detach "$old" "$from" || build=$?
+        fi
+        echo "==> Building the upgrade-from Worker at $from (contract §2.5)"
+        (cd "$old/sheets/worker" && export CARGO_TARGET_DIR="$PWD/../../../upgrade-target" && \
+            npm ci --no-audit --no-fund && npm run build) || build=$?
+        upgrade+=(--upgrade-from "$old/sheets/worker/dist")
+    done
 else
     echo 'M13 SKIPPED mixed v1/v2 digest legs: the engine has no v2 digest (contract §2.5, DAV-25 PR 7)'
 fi
@@ -106,7 +108,7 @@ run_one() {
     local runtime=$1 host=$2 group=$3 name
     local build=release production=()
     [[ $host == */debug/* ]] && build=debug
-    [[ $host == */m13-counters/* ]] && build=counters
+    [[ $host == */m13-counters/* ]] && build=counters && production=(--counters-required)
     [[ $host == wasm:* ]] && production=(--production)
     name=$runtime-${host%%:*}-$build-${group//,/+}
     if "$runtime" tests/m13/gate.mjs --host "$host" --only "$group" "${production[@]}" --quiet --no-repro --out "$out/$name.json" > "$out/$name.log" 2>&1; then
@@ -130,7 +132,7 @@ codes+=("gate=$summary")
 echo '==> M13 Worker leg (local workerd: journal, snapshots, cold open)'
 worker=0
 worker_start=$SECONDS
-node tests/m13/gate.mjs --only d1,d1-sheet-order,held-cells,leftover-circ,leftover-circ-fresh,collisions,fixture-dcf,spills,cycles,structural,generated --export "$out/worker.json"
+node tests/m13/gate.mjs --only d1,d1-sheet-order,held-cells,leftover-circ,leftover-circ-fresh,block-edges,collisions,fixture-dcf,spills,cycles,structural,generated --export "$out/worker.json"
 python3 - "$out/worker.json" <<'PY'
 import json, sys
 hs = json.load(open(sys.argv[1]))

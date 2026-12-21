@@ -1,11 +1,18 @@
 {
-  "incremental": "absent",
+  "incremental": "required",
   "ratchets": "required",
   "digest": {
-    "v2": "absent",
+    "v2": "required",
     "decision": "B, David Turner 2026-12-20: a digest kept per block of 64 rows (design §7B option 1)",
     "flips": "DAV-25 PR 7",
-    "upgradeFrom": "931c5ab80d8e477d6db90a5c08241c3d189aa3bd"
+    "upgradeFrom": [
+      "ecb707b55a4cb451250d88df5a05d2fd9da8ac9c",
+      "c73ff5f709183c30ebe981f8ddc0bfbd0b2f6725"
+    ],
+    "upgradeFromWhy": {
+      "ecb707b55a4cb451250d88df5a05d2fd9da8ac9c": "the build production runs: milestone-12-verified, deployed as chiselkit-sheet c2eb23f3 on 2026-12-14 (CanvasView CANV-46; Bryce's notes 2026-12-19); its engine and Worker sources equal 931c5ab's, the pin before",
+      "c73ff5f709183c30ebe981f8ddc0bfbd0b2f6725": "the last main before the v2 digest (DAV-25 PR 7's merge base): D1 sheet order, the speed build and DAV-25 PR 3, none deployed"
+    }
   },
   "expected": {},
   "decided": {

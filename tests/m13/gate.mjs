@@ -55,6 +55,7 @@ const clip = (v) => { const s = JSON.stringify(v); return s === undefined ? "(ab
 function request(tx, handle, fields) {
   const { csv, ...rest } = tx;
   const req = { ...rest, handle, ...fields };
+  if (rest.recalc === "full") req.recalc = "full";
   if (req.op === "apply2" && req.unbounded === undefined) req.unbounded = false;
   return { text: JSON.stringify(req), file: csv === undefined ? undefined : utf8.encode(csv) };
 }
@@ -191,7 +192,7 @@ export async function runHistory(H, h, { faults = null, counters = false, mixed 
   const stride = literal ? 1 : small ? Math.max(1, Math.floor(edits / 6)) : edits;
   const middle = h.setup - 1 + Math.floor(edits / 2);
   const record = { id: h.id, family: h.family, txs: h.txs.length, committed: 0, refused: 0, failures: [], tolerated: [], legs: {},
-    work: { counted: 0, incremental: 0, fallbacks: {}, sums: {} }, fingerprint: null };
+    work: { counted: 0, incremental: 0, fallbacks: {}, sums: {}, refSums: {} }, fingerprint: null };
   const hash = createHash("sha256");
   const ref0 = await H.open();
   const ref = faults?.wrapRef ? faults.wrapRef(ref0) : ref0;
@@ -247,6 +248,11 @@ export async function runHistory(H, h, { faults = null, counters = false, mixed 
             fail({ leg: "work", tx: k, what: "a partial pass committed #CIRC!" });
             return record;
           }
+          // contract §7: the reference's record is the full path's, ratcheted on its own
+          const rw = await ref.attempt({ op: "work", handle });
+          if (rw.ok) for (const key of ["evaluated", "cellsRead", "cellsHashed", "indexEntries"]) record.work.refSums[key] = (record.work.refSums[key] ?? 0) + (rw.ok[key] ?? 0);
+          const f = workCheck(w.ok, rw.ok, ok.after?.formulaCells);
+          if (f) { fail({ leg: "work", tx: k, what: f }); return record; }
         } else fail({ leg: "work", tx: k, what: "work counters answered " + clip(w) });
       }
       // contract §2.1 changes: the ChangeSet against the reference's grid before and after the write
@@ -254,6 +260,11 @@ export async function runHistory(H, h, { faults = null, counters = false, mixed 
       const listed = new Map(Array.isArray(cells) ? cells.map((c) => [c.sheet_id + "," + c.row + "," + c.col, null]) : []);
       const truth = await cellStates(ref, handle, new Map([...mirror, ...listed]));
       if (!ok.structural && !ok.changes?.truncated && Array.isArray(cells) && tx.op === "apply2") {
+        const unseen = [...truth.keys()].filter((key) => !mirror.has(key) && !listed.has(key));
+        if (unseen.length) {
+          const before = blocked ? truth : await cellStates(replay, rh, new Map(unseen.map((key) => [key, null])));
+          for (const key of unseen) if (before.has(key)) mirror.set(key, before.get(key));
+        }
         const f = changesCheck(mirror, cells, truth);
         leg("changes");
         if (f) { fail({ leg: "changes", tx: k, ...f }); return record; }
@@ -532,22 +543,42 @@ export function digestStatus(probe, expect, failures) {
   return "v2 present: mixed v1/v2 rows checked";
 }
 
-/** Contract §7: per family, a work sum above its committed value fails; a family with none fails once ratchets are required. */
-export function ratchetCheck(byFamily, ratchets, expect, failures) {
+/** Contract §7: per family, a work sum above its committed value fails; a family with none fails once ratchets are required.
+ *  `table` is the ratchets.json key ("families": the full path; "incremental": the candidate's incremental path) and
+ *  `sums` the record's key ("sums": the candidate's; "refSums": the reference's, always the full path). */
+export function ratchetCheck(byFamily, ratchets, expect, failures, { table = "families", sums = "sums" } = {}) {
   const lines = [];
   const required = expect.ratchets === "required";
+  const name = table === "families" ? "" : table + " ";
   for (const [family, f] of Object.entries(byFamily)) {
-    const committed = ratchets.families?.[family];
+    const measured = f[sums] ?? {};
+    if (!Object.keys(measured).length) continue;
+    const committed = ratchets[table]?.[family];
     if (!committed) {
-      if (required) failures.push("ratchet: no committed counts for " + family + "; measured " + JSON.stringify(f.sums) + " (the Gatekeeper commits them in tests/m13/ratchets.json)");
-      else lines.push("PENDING " + family + " " + JSON.stringify(f.sums));
+      if (required) failures.push("ratchet: no committed " + name + "counts for " + family + "; measured " + JSON.stringify(measured) + " (the Gatekeeper commits them in tests/m13/ratchets.json)");
+      else lines.push("PENDING " + name + family + " " + JSON.stringify(measured));
       continue;
     }
-    const over = Object.entries(f.sums).filter(([k, v]) => committed[k] !== undefined && v > committed[k]);
-    for (const [k, v] of over) failures.push("ratchet: " + family + " " + k + " " + v + " > committed " + committed[k] + " (a sum may only fall; a deliberate rise is a Gatekeeper commit to tests/m13/ratchets.json, contract §7)");
-    if (!over.length) lines.push("ok " + family + " " + JSON.stringify(f.sums));
+    const over = Object.entries(measured).filter(([k, v]) => committed[k] !== undefined && v > committed[k]);
+    for (const [k, v] of over) failures.push("ratchet: " + name + family + " " + k + " " + v + " > committed " + committed[k] + " (a sum may only fall; a deliberate rise is a Gatekeeper commit to tests/m13/ratchets.json, contract §7)");
+    const missing = Object.keys(committed).filter((k) => measured[k] === undefined);
+    for (const k of missing) failures.push("ratchet: " + name + family + " " + k + " is committed but not measured");
+    if (!over.length && !missing.length) lines.push("ok " + name + family + " " + JSON.stringify(measured));
   }
   return lines;
+}
+
+/** Contract §5 W1, consistency of one candidate record with the reference's (full path) record of the same write:
+ *  the incremental path evaluates no more formulas than the workbook holds and reads fewer cells for the diff than
+ *  the full path, which reads the whole workbook twice. A record that claims the incremental path after the full
+ *  pass ran fails one of them. Fields a record does not report are not checked. */
+export function workCheck(w, ref, formulaCells) {
+  if (w?.path !== "incremental") return null;
+  if (typeof w.evaluated === "number" && typeof formulaCells === "number" && w.evaluated > formulaCells)
+    return "the incremental path evaluated " + w.evaluated + " formulas of " + formulaCells;
+  if (typeof w.cellsRead === "number" && typeof ref?.cellsRead === "number" && ref.path === "full" && w.cellsRead >= ref.cellsRead)
+    return "the incremental path read " + w.cellsRead + " cells for the diff, the full path " + ref.cellsRead;
+  return null;
 }
 
 /** Contract §6: the share of committed transactions on the incremental path, per family. */
@@ -555,15 +586,17 @@ export function coverageCheck(byFamily, probe, expect, failures) {
   const lines = [];
   const required = expect.incremental === "required";
   if (!probe) {
-    if (required) failures.push("expect.json requires the incremental path, but the engine has no work counters (contract §6 W1)");
-    return ["SKIPPED: no work counters (W1)"];
+    // a host without counters (the production WASM, native release and debug) cannot report coverage; the
+    // counters host does, and summary.mjs requires that it covered every family (contract §6)
+    if (required && flag("counters-required")) failures.push("expect.json requires the incremental path, but the engine has no work counters (contract §6 W1)");
+    return ["SKIPPED: no work counters (W1) on this host"];
   }
   if (!probe.modes?.includes("incremental")) {
     if (required) failures.push("expect.json requires the incremental path, but the work counters report modes " + clip(probe.modes));
     return ["SKIPPED: the engine reports no incremental mode"];
   }
-  for (const family of Object.keys(expect.minIncremental)) {
-    if (required && !byFamily[family]?.counted) failures.push("coverage: no counted transactions for " + family);
+  for (const [family, f] of Object.entries(byFamily)) {
+    if (required && !f.counted && family in expect.minIncremental) failures.push("coverage: no counted transactions for " + family);
   }
   for (const [family, f] of Object.entries(byFamily)) {
     if (!f.counted) continue;
@@ -646,11 +679,16 @@ async function main() {
     const f = (byFamily[rec.family] ??= { counted: 0, incremental: 0, sums: {}, fallbacks: {} });
     f.counted += rec.work.counted; f.incremental += rec.work.incremental;
     for (const [k, v] of Object.entries(rec.work.sums)) f.sums[k] = (f.sums[k] ?? 0) + v;
+    for (const [k, v] of Object.entries(rec.work.refSums)) (f.refSums ??= {})[k] = (f.refSums[k] ?? 0) + v;
     for (const [k, v] of Object.entries(rec.work.fallbacks)) f.fallbacks[k] = (f.fallbacks[k] ?? 0) + v;
   }
   const coverage = coverageCheck(byFamily, probe, EXPECT, failures);
   const ratchet = [];
-  if (counters && lockMode === "check") ratchet.push(...ratchetCheck(byFamily, RATCHETS, EXPECT, failures));
+  if (counters && lockMode === "check") {
+    // the full path's sums come from the reference ({recalc: "full"}); the candidate's from its own mode
+    ratchet.push(...ratchetCheck(byFamily, RATCHETS, EXPECT, failures, { sums: "refSums" }));
+    ratchet.push(...ratchetCheck(byFamily, RATCHETS, EXPECT, failures, CANDIDATE.recalc === "incremental" ? { table: "incremental" } : {}));
+  }
   else ratchet.push(counters ? "SKIPPED: not the committed seed set" : "SKIPPED: no work counters (W1)");
   const totalMs = records.reduce((t, r) => t + r.ms, 0);
   const legs = {};
