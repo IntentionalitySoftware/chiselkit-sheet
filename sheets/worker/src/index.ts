@@ -40,6 +40,8 @@ import { ERRORS, LIMITS, METHODS } from "./contract";
 import type * as C from "../build/contract";
 
 declare const RELEASE: string;
+/** DAV-25 decision B: the value digest this release records, kept per block of 64 rows (sheets/worker/RELEASES.md). */
+const DIGEST_VERSION = 2;
 
 type Code = keyof typeof ERRORS;
 type Method = keyof typeof METHODS;
@@ -587,6 +589,8 @@ export class WorkbookObject extends DurableObject<Env> {
   private awake = false;
   /** EngineMismatch found by the open: answered to every call until the next wake. */
   private mismatch?: Failure;
+  /** Whether every digest table of this store has its digest_version column. */
+  private digestVersions = false;
   private readonly sql: SqlStorage;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -812,11 +816,11 @@ export class WorkbookObject extends DurableObject<Env> {
         ? this.sql.exec<{ value_digest: string }>("SELECT value_digest FROM digests WHERE seq = ?", at + 1).toArray()[0]?.value_digest
         : undefined;
       if (digest === undefined) {
-        // A transaction committed before M12 recorded digests: replayed.
+        // A transaction committed before M12 recorded digests, so before the version 2 digest: replayed.
         const session = await this.ensureOpen();
         const past = this.pastHandle(at);
         try {
-          digest = session.engine.call({ op: "digest", handle: past }) as string;
+          digest = this.digestOf(session, 1, past);
         } finally {
           session.engine.close(past);
         }
@@ -1141,7 +1145,7 @@ export class WorkbookObject extends DurableObject<Env> {
     clock: string, base: unknown, value: string, counts: Counts) {
     const { engine } = session;
     const cells: [number, number, number][] = engine.call({ op: "cells", handle: session.handle });
-    const valueDigest: string = engine.call({ op: "digest", handle: session.handle });
+    const valueDigest = this.digestOf(session);
     const actor = JSON.stringify(ctx.actor);
     this.ctx.storage.transactionSync(() => {
       this.createTables();
@@ -1164,23 +1168,47 @@ export class WorkbookObject extends DurableObject<Env> {
       "CREATE TABLE IF NOT EXISTS receipts(request_id INTEGER PRIMARY KEY, tx INTEGER NOT NULL UNIQUE REFERENCES journal(seq), edits TEXT NOT NULL, result TEXT NOT NULL)",
       "CREATE TABLE IF NOT EXISTS receipt_parts(request_id INTEGER NOT NULL REFERENCES receipts(request_id), part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (request_id, part))",
       "CREATE TABLE IF NOT EXISTS cells(sheet_id INTEGER NOT NULL, row INTEGER NOT NULL, col INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (sheet_id, row, col)) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS identity(engine TEXT NOT NULL, tx INTEGER NOT NULL, value_digest TEXT NOT NULL)",
-      "CREATE TABLE IF NOT EXISTS snapshots(tx INTEGER PRIMARY KEY, parts INTEGER NOT NULL, value_digest TEXT NOT NULL, engine TEXT NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS identity(engine TEXT NOT NULL, tx INTEGER NOT NULL, value_digest TEXT NOT NULL, digest_version INTEGER NOT NULL DEFAULT 1)",
+      "CREATE TABLE IF NOT EXISTS snapshots(tx INTEGER PRIMARY KEY, parts INTEGER NOT NULL, value_digest TEXT NOT NULL, engine TEXT NOT NULL, digest_version INTEGER NOT NULL DEFAULT 1)",
       "CREATE TABLE IF NOT EXISTS snapshot_parts(tx INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (tx, part))",
       "CREATE TABLE IF NOT EXISTS changes(seq INTEGER NOT NULL, part INTEGER NOT NULL, cells INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (seq, part))",
       "CREATE TABLE IF NOT EXISTS structs(seq INTEGER PRIMARY KEY)",
       "CREATE TABLE IF NOT EXISTS counts(cells INTEGER NOT NULL, formulas INTEGER NOT NULL, sheets INTEGER NOT NULL)",
-      "CREATE TABLE IF NOT EXISTS digests(seq INTEGER PRIMARY KEY, value_digest TEXT NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS digests(seq INTEGER PRIMARY KEY, value_digest TEXT NOT NULL, digest_version INTEGER NOT NULL DEFAULT 1)",
       "CREATE TABLE IF NOT EXISTS journal_files(seq INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (seq, part))",
       "CREATE TABLE IF NOT EXISTS migrations(seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, at_tx INTEGER NOT NULL, before_digest TEXT NOT NULL, after_digest TEXT NOT NULL, engine TEXT NOT NULL)",
     ]) this.sql.exec(statement);
   }
 
+  /** Records a digest of this release's version (DIGEST_VERSION) as the head's. */
   private writeIdentity(tx: number, valueDigest: string) {
-    this.sql.exec("CREATE TABLE IF NOT EXISTS digests(seq INTEGER PRIMARY KEY, value_digest TEXT NOT NULL)");
-    this.sql.exec("INSERT INTO digests(seq, value_digest) VALUES (?, ?) ON CONFLICT(seq) DO UPDATE SET value_digest = excluded.value_digest", tx, valueDigest);
+    this.sql.exec("CREATE TABLE IF NOT EXISTS digests(seq INTEGER PRIMARY KEY, value_digest TEXT NOT NULL, digest_version INTEGER NOT NULL DEFAULT 1)");
+    this.addDigestVersions();
+    this.sql.exec("INSERT INTO digests(seq, value_digest, digest_version) VALUES (?, ?, ?) ON CONFLICT(seq) DO UPDATE SET value_digest = excluded.value_digest, digest_version = excluded.digest_version",
+      tx, valueDigest, DIGEST_VERSION);
     this.sql.exec("DELETE FROM identity");
-    this.sql.exec("INSERT INTO identity(engine, tx, value_digest) VALUES (?, ?, ?)", RELEASE, tx, valueDigest);
+    this.sql.exec("INSERT INTO identity(engine, tx, value_digest, digest_version) VALUES (?, ?, ?, ?)", RELEASE, tx, valueDigest, DIGEST_VERSION);
+  }
+
+  /**
+   * Gives a store written before the version 2 digest a digest_version column
+   * beside each recorded digest. Its rows are version 1, and so is every row
+   * an earlier release writes after a rollback (the column's default).
+   */
+  private addDigestVersions() {
+    if (this.digestVersions) return;
+    for (const table of ["identity", "snapshots", "digests"]) {
+      const has = this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? AND sql LIKE '%digest_version%'", table).toArray();
+      if (this.hasTable(table) && has.length === 0) {
+        this.sql.exec(`ALTER TABLE ${table} ADD COLUMN digest_version INTEGER NOT NULL DEFAULT 1`);
+      }
+    }
+    this.digestVersions = true;
+  }
+
+  /** The value digest of an open session, in `version` (absent: this release's). */
+  private digestOf(session: Session, version: number = DIGEST_VERSION, handle: string = session.handle): string {
+    return session.engine.call({ op: "digest", handle, version }) as string;
   }
 
   /**
@@ -1208,7 +1236,10 @@ export class WorkbookObject extends DurableObject<Env> {
     const base = JSON.parse(this.sql.exec<{ delta: string }>("SELECT delta FROM journal WHERE seq = 1").one().delta);
     const file = base.kind === "empty" ? undefined
       : join(this.sql.exec<{ bytes: ArrayBuffer }>("SELECT bytes FROM base_parts ORDER BY part").toArray().map((p) => p.bytes));
-    const recorded = this.sql.exec<{ value_digest: string }>("SELECT value_digest FROM identity").toArray()[0]?.value_digest;
+    // DAV-25 decision B: the head's digest is checked in the version it was recorded in
+    const identity = this.sql.exec<{ value_digest: string; digest_version?: number }>("SELECT * FROM identity").toArray()[0];
+    const recorded = identity?.value_digest;
+    const version = identity?.digest_version ?? 1;
     let { session, from } = this.fromSnapshot(base, file, head, lazy);
     if (!session) {
       const engine = liveEngine();
@@ -1216,7 +1247,7 @@ export class WorkbookObject extends DurableObject<Env> {
     }
     try {
       this.replayRows(session.engine, session.handle, from, head, lazy);
-      const value: string = session.engine.call({ op: "digest", handle: session.handle });
+      const value = this.digestOf(session, version);
       if (lazy && value !== recorded) {
         session.engine.close(session.handle);
         return undefined;
@@ -1226,12 +1257,13 @@ export class WorkbookObject extends DurableObject<Env> {
           this.mismatch = fail("EngineMismatch", "this engine cannot reproduce the recorded value digest", { retryable: true });
           throw new Refusal(this.mismatch);
         }
+        const migrated = this.digestOf(session);
         this.ctx.storage.transactionSync(() => {
           this.sql.exec("INSERT INTO migrations(kind, at_tx, before_digest, after_digest, engine) VALUES ('engine', ?, ?, ?, ?)",
-            head, recorded, value, RELEASE);
+            head, recorded, migrated, RELEASE);
           this.sql.exec("DELETE FROM snapshot_parts");
           this.sql.exec("DELETE FROM snapshots");
-          this.writeIdentity(head, value);
+          this.writeIdentity(head, migrated);
         });
         await this.ctx.storage.sync();
         from = 0;
@@ -1252,8 +1284,8 @@ export class WorkbookObject extends DurableObject<Env> {
    * restored (`lazy`: with the values it carries), or no session.
    */
   private fromSnapshot(base: unknown, file: Uint8Array | undefined, last: number, lazy: boolean): { session?: Session; from: number } {
-    const [snapshot] = this.sql.exec<{ tx: number; parts: number; value_digest: string }>(
-      "SELECT tx, parts, value_digest FROM snapshots WHERE engine = ? ORDER BY tx DESC LIMIT 1", RELEASE).toArray();
+    const [snapshot] = this.sql.exec<{ tx: number; parts: number; value_digest: string; digest_version?: number }>(
+      "SELECT * FROM snapshots WHERE engine = ? ORDER BY tx DESC LIMIT 1", RELEASE).toArray();
     if (!snapshot || snapshot.tx < 1 || snapshot.tx > last) return { from: 1 };
     const parts = this.sql.exec<{ bytes: ArrayBuffer }>("SELECT bytes FROM snapshot_parts WHERE tx = ? ORDER BY part", snapshot.tx).toArray();
     if (parts.length !== snapshot.parts) return { from: 1 };
@@ -1262,7 +1294,8 @@ export class WorkbookObject extends DurableObject<Env> {
     try {
       const checkpoint = decoder.decode(join(parts.map((p) => p.bytes)));
       handle = engine.start(this, { op: "restore", base, deltas: [], checkpoint, lazy }, file).handle;
-      if (engine.call({ op: "digest", handle }) === snapshot.value_digest) return { session: { engine, handle }, from: snapshot.tx };
+      const restored = { engine, handle };
+      if (this.digestOf(restored, snapshot.digest_version ?? 1) === snapshot.value_digest) return { session: restored, from: snapshot.tx };
     } catch (error) {
       // A damaged snapshot is ignored; a trap it caused lost only that instance.
       if (!engine.lost && !(error instanceof Refusal) && !(error instanceof SyntaxError) && !(error instanceof TypeError)) {
@@ -1370,7 +1403,7 @@ export class WorkbookObject extends DurableObject<Env> {
       const changesText = JSON.stringify(changes);
       const touched = p.touched as [number, number, number][];
       const structure = changes.structure as { op: string; sheet_id: number; at?: number; count?: number }[];
-      const valueDigest: string = session.engine.call({ op: "digest", handle: session.handle });
+      const valueDigest = this.digestOf(session);
       const snapshot = seq - this.snapshotTx >= LIMITS.snapshotEvery
         ? utf8.encode(session.engine.call({ op: "checkpoint", handle: session.handle, clock_ms: clock, seed: entropy }) as string)
         : undefined;
@@ -1400,7 +1433,8 @@ export class WorkbookObject extends DurableObject<Env> {
           const parts = chunks(snapshot);
           this.sql.exec("DELETE FROM snapshot_parts");
           this.sql.exec("DELETE FROM snapshots");
-          this.sql.exec("INSERT INTO snapshots(tx, parts, value_digest, engine) VALUES (?, ?, ?, ?)", seq, parts.length, valueDigest, RELEASE);
+          this.sql.exec("INSERT INTO snapshots(tx, parts, value_digest, engine, digest_version) VALUES (?, ?, ?, ?, ?)",
+            seq, parts.length, valueDigest, RELEASE, DIGEST_VERSION);
           parts.forEach((part, i) => this.sql.exec("INSERT INTO snapshot_parts(tx, part, bytes) VALUES (?, ?, ?)", seq, i, part));
         }
       });
