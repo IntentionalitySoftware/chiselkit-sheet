@@ -89,6 +89,11 @@
       "cellsRead": 886442,
       "evaluated": 102930
     },
+    "spill-readers": {
+      "cellsHashed": 226,
+      "cellsRead": 926,
+      "evaluated": 111
+    },
     "spills": {
       "cellsHashed": 37161,
       "cellsRead": 172452,
@@ -110,7 +115,7 @@
       "evaluated": 1549
     }
   },
-  "incrementalBasis": "the candidate's incremental path ({recalc: \"incremental\"}, counters host), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. First pinned on chiselkit-sheet#27 at 9ad5eef (DAV-25 PR 5), with the first indexEntries sums (the index size after each write, summed). held-cells evaluated 19 and held-cells-early 17 are above the full path's 18 and 15: each late reshape fallback (1 and 2 of them) evaluates the reshaping anchor once in the partial pass before the full pass runs (design \u00a73.7); the anchors run first, so that one evaluation is all the partial pass spends. The full path's sums above are unchanged by PR 5's engine.",
+  "incrementalBasis": "the candidate's incremental path ({recalc: \"incremental\"}, counters host), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. First pinned on chiselkit-sheet#27 at 9ad5eef (DAV-25 PR 5), with the first indexEntries sums (the index size after each write, summed). held-cells evaluated 19 and held-cells-early 17 are above the full path's 18 and 15: each late reshape fallback (1 and 2 of them) evaluates the reshaping anchor once in the partial pass before the full pass runs (design \u00a73.7); the anchors run first, so that one evaluation is all the partial pass spends. The full path's sums above are unchanged by PR 5's engine. spill-readers is a literal history added on #27 (a gap the fault proof found), new in both tables.",
   "incremental": {
     "collisions": {
       "cellsHashed": 4041,
@@ -207,6 +212,12 @@
       "cellsRead": 244601,
       "evaluated": 32689,
       "indexEntries": 308882
+    },
+    "spill-readers": {
+      "cellsHashed": 226,
+      "cellsRead": 382,
+      "evaluated": 48,
+      "indexEntries": 115
     },
     "spills": {
       "cellsHashed": 37161,
