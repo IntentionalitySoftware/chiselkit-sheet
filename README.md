@@ -1,17 +1,40 @@
 # ChiselKit Sheet
 
-ChiselKit Sheet is a headless Rust and WebAssembly spreadsheet engine for AI
-agents, derived from [IronCalc](https://github.com/ironcalc/IronCalc). Give an
-agent named inputs and outputs instead of a grid. The engine runs the formulas,
-records the inputs needed for deterministic replay and can explain a result
-down to the transaction that set each input.
+A headless spreadsheet engine for AI agents and the programs that host them.
+It runs real spreadsheet formulas in Rust or WebAssembly, tells you exactly
+which cells each edit changed, and keeps a history you can undo and replay to
+the same bits. It is built on a fork of
+[IronCalc](https://github.com/ironcalc/IronCalc).
 
-## Change one assumption
+## The problem
 
-Three units at $5 each give $15 in sales. What changes if we sell four?
-Run this from the repository root with Rust, Cargo and `jq`. This uses the
-[core CLI harness](crates/diff-harness/m4/candidate/src/main.rs) to see the
-actual catalogue and diff; the public MCP server deliberately hides both.
+An agent is working in a small revenue model. Growth is 5%, base revenue is
+1,000, and year-three revenue is `=BaseRevenue*(1+GrowthRate)^3`. Someone asks:
+*what does year three look like at 8%?*
+
+To answer well, the agent needs more than a number:
+
+- **The recalculated answer**, computed with spreadsheet semantics rather than
+  a formula it re-implemented in Python: 1,157.625 becomes 1,259.712.
+- **The exact list of what changed**: the one input it wrote and every formula
+  that moved because of it, so it can report its work and check it without
+  re-reading the workbook.
+- **A history it can trust**: undo the edit, revert to an earlier point, or
+  replay the journal tomorrow and get the same values bit for bit, even for
+  `NOW()` and `RAND()`.
+
+Editing the .xlsx file with a library gives an agent none of this: the
+formulas do not recalculate, and nothing records what moved. ChiselKit Sheet is
+an engine you embed instead, so every edit comes back as data: the new values,
+a diff, and a journal entry.
+
+## Try it
+
+### One input, one diff (Rust)
+
+You need Rust, Cargo and `jq`. From the repository root, this builds a tiny
+shop book (3 units at 5 each, sales `=B1*B3`) and sells one more unit. It uses the [core CLI harness](crates/diff-harness/m4/candidate/src/main.rs),
+which shows the catalogue and diff that the MCP server deliberately hides.
 
 ```sh
 mkdir -p target/shop
@@ -29,17 +52,65 @@ echo '{"sheets":[[1,"Sheet1"]],"names":[],"cells":[[1,1,1,"Units"],[1,1,2,"3"],[
 {"tx":2,"k":[[0],"QC4AAAAAAABANAAAAAAAAA=="],"other":[0,"47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="]}
 ```
 
-The first line locates `Units` at B1, `Price` at B3 and `Sales` at B5.
-Transaction 1 loaded the book. In transaction 2, KPI index 0 (`Sales`) moved
-from **15 to 20**. The Base64 payload holds those two big-endian binary64
-values. `other` counts and hashes changed non-KPI dependents; here there are
-none. Direct edits aren't counted as dependents.
+The first line is what the agent sees instead of a grid: `Units` and `Price`
+are labelled inputs at B1 and B3, and `Sales` is a labelled output at B5. The
+second line is the diff for transaction 2 (transaction 1 loaded the book):
+output 0, `Sales`, moved from **15 to 20**. The Base64 holds those two values
+as big-endian binary64, so nothing is rounded on the way out. `other` counts
+and hashes any other formulas that changed; here there are none.
 
-## Serve the same book over MCP
+### The revenue model in WebAssembly (Linux, Node 24)
 
-Generate a closed set of tools from the book and a JSON schema. This example
-creates `set_units`, `set_price` and `get_sales`. Only `sales` is exposed as
-an output or as a target for the additional `trace_cell` tool.
+This is the example from the top of this page, run through the WebAssembly
+engine a host would ship. It opens an .xlsx file, changes `GrowthRate` from 5%
+to 8%, journals the edit, restores the workbook from the original file plus
+the journal in a fresh engine instance, checks the restored values bit for
+bit, then exports and reopens the result.
+
+```sh
+rustup target add wasm32-unknown-unknown
+scripts/install-m5-wasm-tools.sh "$HOME/.cache/sheet-m5-tools"
+export PATH="$HOME/.cache/sheet-m5-tools/bin:$PATH"
+(cd sheets/worker && npm ci && npm run build)
+node crates/engine-wasm/examples/revenue.mjs sheets/worker/dist/engine.wasm
+```
+
+It checks two versions of the model and prints the folder it wrote each
+exported file to:
+
+```text
+v1 'Assumptions'!$B$1: 5% → 8%; Year3Revenue 1157.625 → 1259.712; target/revenue-…/v1.xlsx
+v2 'Assumptions'!$B$3: 5% → 8%; Year3Revenue 2315.250 → 2519.424; target/revenue-…/v2.xlsx
+```
+
+The tools script downloads pinned, checksummed Binaryen, wasm-bindgen and
+workerd releases (Linux x86_64 and AArch64 only). The
+[example](crates/engine-wasm/examples/revenue.mjs) is short and is the best
+introduction to the session API.
+
+## What you can build on
+
+| Surface | What it is | Start here |
+| --- | --- | --- |
+| Rust library | `engine_core::Workbook`: load cells, apply atomic batches, get a [mutation diff](docs/contracts/m2.md) that separates the inputs you wrote from the formulas that recomputed. | [crates/engine-core](crates/engine-core/src/lib.rs) |
+| WebAssembly session | An import-free module with a JSON interface: open .xlsx or CSV, resolve names, read, apply, journal, restore, export. | [session contract](docs/contracts/m8.md), [example](crates/engine-wasm/examples/revenue.mjs) |
+| MCP server | Turns a workbook into a closed set of 3–8 domain tools (`set_units`, `get_sales`), over stdio or a Worker with a Durable Object. Agents never see raw cell writes. | [facade contract](docs/contracts/m6.md) |
+| Hosted workbooks | A private Cloudflare Worker with one SQLite Durable Object per workbook: change data on every write, undo, `revertTo`, reads at a past transaction, `changesSince`, `fork`, CSV and .xlsx import, rows, columns, tabs, names and number formats. | [sheets/worker](sheets/worker/src/index.ts); contracts for [hosting](docs/contracts/m10.md), [editing and undo](docs/contracts/m11.md), [imports and limits](docs/contracts/m12.md) |
+
+Agents also get three ways to understand a workbook before touching it.
+`describe_model(token_budget)` returns a complete [catalogue](docs/contracts/m4.md)
+of labelled inputs, names, outputs and tables within a token budget, or refuses; it
+never returns a partial set. [`trace_cell`](docs/contracts/m3-lineage.md)
+shows a result's formulas, values and reads down to the transaction that set
+each input. [`verify_integrity`](docs/contracts/m3-integrity.md) flags
+hard-coded values that override a formula, numeric rows left out of the sum
+beside them, and circular references.
+
+## Serve a workbook to an agent over MCP
+
+Describe the tools you want as JSON, generate a bundle from the shop book
+above, and serve it. This creates `set_units`, `set_price` and `get_sales`;
+only `sales` is readable.
 
 ```sh
 jq -n '{tools: ["Units","Price",null |
@@ -55,21 +126,22 @@ target/debug/engine-facade-cli generate --book target/shop/book.json \
   --facade target/shop/app.facade.json --out target/shop/bundle.json --budget 1500
 ```
 
-**Stdio.** Configure your MCP client to launch this command from the repo root:
+**Over stdio**, point your MCP client at this command, run from the
+repository root:
 
 ```sh
 target/debug/engine-facade-cli stdio --bundle target/shop/bundle.json --journal target/shop/shop.jsonl
 ```
 
-After initialization, send these `tools/call` parameters. The result's
-`structuredContent` is `{"sales":["number","4034000000000000"]}` (20).
+Calling `set_units` with these parameters returns
+`{"sales":["number","4034000000000000"]}` as `structuredContent`: 20, as
+the 16 hex digits of its binary64 bits.
 
 ```json
 {"name":"set_units","arguments":{"value":4},"_meta":{"chiselkit.dev/requestId":1}}
 ```
 
-**Worker + Durable Object.** With Bash, Node 24 and npm, start a separate local
-workbook using the same bundle and the repository's workerd configuration:
+**As a Worker with a Durable Object**, with Bash, Node 24 and npm:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -82,103 +154,142 @@ mkdir -p target/shop/state
 ```
 
 Connect an MCP Streamable HTTP client to `http://127.0.0.1:8787/mcp/shop`.
-Each workbook ID selects one SQLite-backed `FacadeObject` in `FACADE`.
-`BUNDLE` and `HOST` are **text** bindings. This demo fixes clock and seed;
-omit `HOST` for live inputs. The [local config](tests/m6/config.capnp)
-doesn't authenticate callers. Enforce access to each workbook before
-exposing the endpoint. See the [facade contract](docs/contracts/m6.md).
+Each workbook ID selects its own SQLite-backed `FacadeObject`. `HOST` fixes
+the clock and seed for this demo; leave it out for live values.
 
-## Embedding the engine
+> **Security.** The [local configuration](tests/m6/config.capnp) does not
+> authenticate callers. Put your own access control in front of every workbook
+> before you expose the endpoint.
 
-Start with [`engine_core::Workbook`](crates/engine-core/src/lib.rs).
-`with_schema` declares sheets and names; `apply_batch` loads cells and
-returns a [mutation diff](docs/contracts/m2.md) separating inputs from
-recomputed dependents. Row deltas let the host replay edits without storing
-a workbook blob per transaction.
+## What it promises
 
-Call `describe_model(token_budget)` before `apply_semantic_patch`, including
-after reopening. It returns a complete [catalogue](docs/contracts/m4.md) or
-refuses the budget, never a partial set of bindings.
+- **Determinism you can replay.** Every transaction journals its clock and
+  seed. `NOW()` and `TODAY()` read the journaled clock, and `RAND()` draws
+  from a stream keyed by the seed, the transaction and the cell. Replaying a
+  journal on the same build gives the same values bit for bit.
+- **Exact numbers.** Results carry each number as its exact binary64 bits
+  (16 hex digits), never a rounded decimal. Stdio and HTTP validate the
+  original numeric text, so `9007199254740993` is accepted for an `integer`
+  parameter and refused for a `number`. Clients must not round inputs before sending them.
+- **Exactly-once writes, when you ask.** Send the same positive
+  `chiselkit.dev/requestId` on every retry of one operation and it commits
+  once, and a retry returns the original result even after later edits.
+  Never reuse an ID for a new operation. Without one, every successful call
+  writes again. Receipts last as long as the workbook; over stdio, pass
+  `--journal` to keep them across restarts.
+- **Atomic batches.** A batch of edits commits completely or not at all, and
+  a refused batch changes nothing.
+- **One time zone database.** Native and WebAssembly builds both use
+  [IANA 2026e](crates/engine-tzdata/tz/NEWS), never the host's local rules.
 
-| Route | What the agent can do |
-| --- | --- |
-| `p` | Edit one uniquely labelled parameter. Facade bindings use stable sheet IDs; core patches use the sheet name. |
-| `n` | Address a declared fixed name by zero-based row and column offsets, e.g. `["n","Rates",2,0,"0.05"]` in a patch. |
-| `t` | Inspect an inferred table and its columns. Inference never grants a write. |
-| `k` | Read a labelled output and track it by catalogue index in the diff. |
+## Limits and known problems
 
-A patch is atomic. Writing through `t` or `k` rejects the batch with
-`UndeclaredExtent`. For multi-cell writes, declare a fixed named range.
-The facade accepts only 3–8 declared domain tools and binds writes to
-literals; it never exposes raw patches. [`trace_cell`](docs/contracts/m3-lineage.md)
-shows current formulas, values, reads and leaf transaction IDs, not execution
-history. [`verify_integrity`](docs/contracts/m3-integrity.md) checks for
-formula overrides, orphan numeric rows beside sums and static cycles. A
-computed `INDIRECT` destination alone isn't a static reference.
+Sheet is young and its limits are deliberate. These are the ones that matter
+before you depend on it.
 
-The first trace after a commit builds the graph. In two native release
-runs on the ten fixtures (4 vCPUs, `2f3a5d2`), that took 9–20 ms per book;
-the worst per-book p99 was 0.162 ms. See [benchmark details](STATUS.md).
+**Formula behaviour.** Results are checked against a [pinned copy of
+IronCalc](oracle/PINNED), not against Excel itself. Where Excel's documented
+behaviour and LibreOffice agree that IronCalc is wrong, Sheet follows Excel
+and records the difference in a [register](tests/m11/deviations.toml) (today:
+how references and names adjust when rows, columns and tabs change, and how
+some number formats render). Native and
+WebAssembly results can differ in the last bit of some floating-point
+functions, so replay is same-build, same-target.
 
-## Choose a WASM build
+**Size.** The hosted Worker refuses a write that would take a workbook past
+100,000 populated cells, 25,000 formula cells or 50 tabs, and an import over
+4 MiB. One call can apply up to 500 edits and read up to 10,000 cells, and
+formulas nest at most 64 deep. Every edit recalculates the whole workbook:
+recalculating only what an edit affects is being built but is not switched on.
 
-Measured [core artifacts](STATUS.md#artifacts-gate-measured-testsm5wasmgatepy),
-in bytes, excluding the separate MCP wrapper. [Tiers](tiers.toml) are additive.
+**Known failures inside those limits** (not yet fixed):
+
+- Dynamic-array formulas over whole columns, such as `=FILTER(A:A, …)`,
+  `SORT`, `SORTBY` or `UNIQUE` of a whole column, or `=A:A*2`, make the
+  edit fail. Nothing already saved is lost, but an .xlsx file containing them
+  may fail to import, or be very slow on every later call.
+- A large report built from many `SUMIFS` can take tens of seconds per edit
+  inside the formula limit, and may not reopen once it leaves memory.
+- `trace_cell` can fail on range-heavy workbooks and on whole-column
+  references such as `SUM(A:A)`.
+- Some whole-column lookups (`MAX` with `INDEX`/`MATCH`) on 100,000 cells
+  make every later call reopen the workbook, at seconds per edit.
+- Near the cell limit, reverting to a point before rows were inserted can
+  fail, and format, structure and name edits take seconds and a lot of memory.
+- In a rare spill case (one edit frees cells another dynamic array held and
+  spills a new array into them), the result is `#CIRC!` where a fresh
+  calculation gives the right value. After a hosted workbook is restored from
+  a snapshot, a circular reference can show `#ERROR!` instead of `#CIRC!`.
+- On .xlsx import, a styled but empty cell becomes 0, and a workbook with a
+  what-if data table is refused as a whole.
+
+**Trust.** The Rust and WebAssembly session handles are not an authorization
+boundary, and their inputs and storage must be trusted. The hosted Worker has
+no public route and trusts the caller that reaches it through a Service
+Binding to authenticate people and pass their role. Give the engine a time
+and memory budget of its own when it handles workbooks you did not write.
+
+## Choose a WebAssembly build
+
+[Tiers](tiers.toml) are additive Cargo features, so a host ships only what
+it uses. A formula that needs a missing function is refused with
+`CapabilityNotInstalled` and the tier it requires; to upgrade, replay the same
+journal on a larger build. Approximate sizes of the optimized modules on Linux
+x86_64, measured on 2026-12-20; each commit moves them by a few kilobytes.
 
 | Build | Adds | Raw | Brotli |
 | --- | --- | ---: | ---: |
-| `tier0_calc` | Arithmetic, SUM, AVERAGE, MIN, MAX, IF, ROUND | 802,258 | 234,357 |
-| `tier1_table` | Lookups, conditional sums, text, dates, dynamic arrays | 962,452 | 273,044 |
-| `tier2_finance` | Financial functions, LET, LAMBDA | 1,052,986 | 289,958 |
-| `tier3_full` | Remaining IronCalc functions, including NOW, TODAY and RAND | 2,476,239 | 463,579 |
-| `tier3_full` + `xlsx_io` | XLSX import/export | 3,096,208 | 643,602 |
+| `tier0_calc` | Arithmetic, SUM, AVERAGE, MIN, MAX, IF, ROUND | 0.94 MB | 256 KB |
+| `tier1_table` | Lookups, conditional sums, text, dates, FILTER, SORT, UNIQUE | 1.17 MB | 315 KB |
+| `tier2_finance` | IronCalc's 55 financial functions, LET, LAMBDA | 1.29 MB | 335 KB |
+| `tier3_full` | Every remaining IronCalc function, including NOW, TODAY and RAND | 2.98 MB | 544 KB |
+| `tier3_full` + `xlsx_io` | .xlsx import and export (the hosted Worker's build) | 5.00 MB | 1.04 MB |
 
-An unavailable function returns `CapabilityNotInstalled` with the required
-tier. Promote by replaying the same journal. The native default includes an
-exact tokenizer; WASM uses a conservative UTF-8 byte bound and can return
-`BudgetUnverified`. The 1,500-token catalogue and 200-token three-input diff
-limits are tested on ten 10,000+ cell fixtures, not arbitrary layouts.
-
-## Guarantees and limits
-
-- **Formula parity.** Differential tests compare typed values, number bits
-  and errors to [pinned IronCalc](oracle/PINNED), not Excel. The reference
-  is target-specific: even `powf` can differ by a bit between native and
-  WASM. [Cycles and volatile functions](docs/contracts/m5.md) have explicit
-  rules: `=IF(FALSE,A1,7)` in A1 is `#CIRC!` even in the dormant branch.
-  Dynamic loops require a value read. Clock and seed are journaled; random
-  draws are keyed by transaction and cell.
-- **One time zone database.** The release contract requires both native
-  and WASM to use [IANA 2026e](crates/engine-tzdata/tz/NEWS), not the host's
-  local rules. The reference is pinned WASM/ICU. The [zone tests](tests/m5)
-  check named zones and offsets; the [transition sweep](STATUS.md) also
-  covers recurring daylight-saving rules beyond 2099.
-- **Exact transport.** Stdio and HTTP validate the original numeric text.
-  `9007199254740993` is valid for `integer` but refused for `number`.
-  `number` accepts exact binary64 values or shortest round-trip spellings
-  like `0.1`. Results use 16 hex digits for the bits, not arbitrary-precision
-  decimal math. Clients must not round inputs before sending them.
-- **Exactly-once writes are opt-in.** Keep the same positive safe integer
-  `chiselkit.dev/requestId` across retries, not just the JSON-RPC ID.
-  Never reuse it for a new operation: the original result wins even after
-  later edits. Without a key each successful call writes again. Receipts
-  live as long as the workbook; stdio needs `--journal` across restarts.
-  The [TLA+ model](spec/Workbook.tla) checks a bounded protocol (two agents,
-  two operations each), not network delivery or Cloudflare replication.
+The release gate fails any build over its size ceiling; the ceilings and the
+measuring script are in [tests/m5/wasm](tests/m5/wasm/README.md). WebAssembly
+builds carry no tokenizer, so `describe_model` bounds a catalogue by its UTF-8
+length and can answer `BudgetUnverified`.
 
 ## How it's verified
 
-The gatekeeper defines [contracts](docs/contracts/) and independent tests
-before the builder implements them. Adversarial rounds turn failures into
-regressions. [`scripts/verify.sh`](scripts/verify.sh) checks the oracle's
-hash manifest and runs the gates. These include native/WASM comparisons,
-real stdio and workerd calls, and [protocol checks](docs/contracts/m7.md)
-using everystate to model-check TLA+ and compare host traces against it.
-Crash, restart and failed-storage tests check that acknowledged writes
-survive and retries return byte-identical results. See [STATUS.md](STATUS.md)
-for measurements and [CI setup](docs/ci.md) for the environment.
+Each feature starts as a written [contract](docs/contracts/) with independent
+tests, written before the implementation. Results are compared against
+pristine IronCalc, adversarial review rounds turn every failure found into a
+regression test, and [`scripts/verify.sh`](scripts/verify.sh) checks the
+reference copy's hashes and runs the gates. Those include native against
+WebAssembly comparisons, real stdio and workerd calls, crash, restart and
+failed-storage tests (acknowledged writes survive; retries return
+byte-identical results), and a [TLA+ model](spec/Workbook.tla) of the retry
+protocol, checked for two agents with two operations each, not for network
+delivery. [STATUS.md](STATUS.md) has the measurements and
+[docs/ci.md](docs/ci.md) the CI setup.
 
-## License
+## License and attribution
 
-[MIT](LICENSE) © Intentionality Software. See [NOTICE](NOTICE) for IronCalc,
-Unicode locale data, time zone sources and other third-party terms.
+[MIT](LICENSE) © Intentionality Software.
+
+ChiselKit Sheet is a fork of [IronCalc](https://github.com/ironcalc/IronCalc)
+(MIT OR Apache-2.0; © EqualTo GmbH, the IronCalc contributors and IronCalc
+GmbH). `crates/engine-base` and `crates/engine-xlsx` are modified
+derivatives of IronCalc's crates, and [oracle/](oracle/PINNED) holds the
+pinned upstream sources used as the reference. IronCalc's license texts are
+kept in [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+[NOTICE](NOTICE) lists the third-party material in this source tree (IronCalc,
+Unicode CLDR locale data, Sun's Bessel function code, chrono-tz and the IANA
+time zone database) and what to collect when you redistribute binaries.
+
+---
+
+## ChiselKit
+
+ChiselKit is a family of headless, deterministic document and tool engines built for both AI agents and people:
+
+- [ChiselKit Brain](https://github.com/IntentionalitySoftware/chiselkit-brain) — Optional TypeScript runtime for journals, snapshots, undo, and external jobs.
+- [ChiselKit Calendar](https://github.com/IntentionalitySoftware/chiselkit-calendar) — Headless RFC 5545 calendar, recurrence, time-zone, and slot-finding engine.
+- [ChiselKit Deck](https://github.com/IntentionalitySoftware/chiselkit-deck) — Early prototypes for measured-fit slide layouts and editable PPTX/PDF export.
+- [ChiselKit Diagram](https://github.com/IntentionalitySoftware/chiselkit-diagram) — Feasibility research and plan for semantic graph editing and layout.
+- [ChiselKit Doc](https://github.com/IntentionalitySoftware/chiselkit-doc) — Headless Word and Markdown review engine with proposals and replay.
+- [ChiselKit Ledger](https://github.com/IntentionalitySoftware/chiselkit-ledger) — Phase 0 contract and verified fixtures for double-entry accounting.
+- [ChiselKit Plan](https://github.com/IntentionalitySoftware/chiselkit-plan) — Stage 0 specification and verified reference for project scheduling.
+- [ChiselKit Sheet](https://github.com/IntentionalitySoftware/chiselkit-sheet) — Headless Rust/WASM spreadsheet engine compatible with Excel formulas.
+- [ChiselKit Video](https://github.com/IntentionalitySoftware/chiselkit-video) — Headless timeline editor prototype with deterministic render planning.
