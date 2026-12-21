@@ -545,6 +545,14 @@ export const LITERAL = {
   // C1 is #SPILL!; clearing C4 must then reach C1, which no index records as reading C4.
   "spill-unblock": [many(...Array.from({ length: 12 }, (_, i) => [["G" + (i + 1), String(i + 1)], ["H" + (i + 1), "=G" + (i + 1) + "+1"]]).flat()),
     one("A1", "2"), one("C1", "=SEQUENCE(A1)"), one("C4", "x"), one("A1", "4"), one("C4", ""), one("A1", "3"), one("C4", "y"), one("A1", "5")],
+  // DAV-25 PR 5 on the v2 digest: C60's spill crosses the edge of the first 64-row block and nothing
+  // else sits in the second, so when A1 changes its values on the partial pass only its spill cells
+  // mark that block. Then B1 is rewritten to read D2, the spill of D1, a root anchor that runs after
+  // it, so the partial pass must restart and fall back; A10 then reads D2 through INDIRECT, after D1.
+  "partial-edges": [many(...Array.from({ length: 12 }, (_, i) => [["G" + (i + 1), String(i + 1)], ["H" + (i + 1), "=G" + (i + 1) + "+1"]]).flat()),
+    one("A1", "2"), one("C60", "=SEQUENCE(10,1,A1)"), one("A1", "5"),
+    many(["X1", "1"], ["X2", "X1"], ["B1", "=SEQUENCE(1)*X1"], ["D1", "=SEQUENCE(3)*X1"], ["A10", "=SEQUENCE(2)*INDIRECT(X2)"]),
+    many(["B1", "=SEQUENCE(1)*X1+D2"], ["X1", "2"]), many(["X2", "D2"], ["X1", "3"]), one("A1", "7")],
 };
 
 /** Family name -> generator, blocking history count and edits per history, design §5.1 families covered. */
