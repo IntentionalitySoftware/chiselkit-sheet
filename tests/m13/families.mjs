@@ -517,6 +517,11 @@ export const LITERAL = {
   // when A1 shrinks the spill they become formatted blanks, which do (M12 §7), and back again.
   "kept-counts": [one("A1", "3"), one("C1", "=SEQUENCE(A1)"), { op: "apply2", entries: [{ op: "setFormat", ref: "Sheet1!C1:C3", format: "0.00%" }] },
     one("A1", "1"), one("A1", "3"), one("B5", "7")],
+  // DAV-25 PR 5: formulas that read a spill's cells and not its anchor. When the anchor's values change
+  // and its area does not, the incremental path reaches them only through the spill's cells.
+  "spill-readers": [many(...Array.from({ length: 12 }, (_, i) => [["G" + (i + 1), String(i + 1)], ["H" + (i + 1), "=G" + (i + 1) + "+1"]]).flat()),
+    one("A1", "2"), one("C1", "=SEQUENCE(3,1,A1)"), one("E2", "=C2*10"), one("E3", "=C3+C2"), one("A1", "5"),
+    one("C1", "=SEQUENCE(3,1,A1,2)"), one("A1", "7")],
 };
 
 /** Family name -> generator, blocking history count and edits per history, design §5.1 families covered. */

@@ -259,6 +259,11 @@ export async function runHistory(H, h, { faults = null, counters = false, mixed 
       const listed = new Map(Array.isArray(cells) ? cells.map((c) => [c.sheet_id + "," + c.row + "," + c.col, null]) : []);
       const truth = await cellStates(ref, handle, new Map([...mirror, ...listed]));
       if (!ok.structural && !ok.changes?.truncated && Array.isArray(cells) && tx.op === "apply2") {
+        const unseen = [...truth.keys()].filter((key) => !mirror.has(key) && !listed.has(key));
+        if (unseen.length) {
+          const before = blocked ? truth : await cellStates(replay, rh, new Map(unseen.map((key) => [key, null])));
+          for (const key of unseen) if (before.has(key)) mirror.set(key, before.get(key));
+        }
         const f = changesCheck(mirror, cells, truth);
         leg("changes");
         if (f) { fail({ leg: "changes", tx: k, ...f }); return record; }
