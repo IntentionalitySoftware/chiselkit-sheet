@@ -1009,6 +1009,8 @@ impl<'a> Model<'a> {
                 self.validate_serial(serial, cell)?;
                 handle(serial)?;
             }
+            // A single empty cell is no date, as the empty cells of a range are
+            CalcResult::EmptyCell => {}
             CalcResult::Range { left, right } => {
                 if left.sheet != right.sheet {
                     return Err(CalcResult::new_error(

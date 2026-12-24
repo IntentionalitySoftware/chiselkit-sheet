@@ -227,11 +227,12 @@ impl<'a> Model<'a> {
         arg: &Node,
         cell: &CellReferenceIndex,
         accept_number_node: bool,
+        accept_union: bool,
         handle_empty_cell: impl Fn() -> Result<Option<f64>, CalcResult>,
         handle_non_number_cell: impl Fn() -> Result<Option<f64>, CalcResult>,
     ) -> Result<Vec<f64>, CalcResult> {
         let mut values = Vec::new();
-        match self.evaluate_node_in_context(arg, *cell) {
+        match self.evaluate_node_or_union(arg, *cell) {
             CalcResult::Number(value) if accept_number_node => values.push(value),
             CalcResult::Number(_) => {
                 return Err(CalcResult::new_error(
@@ -240,66 +241,33 @@ impl<'a> Model<'a> {
                     "Expected range of numbers".to_string(),
                 ));
             }
-            CalcResult::Range { left, right } => {
-                if left.sheet != right.sheet {
-                    return Err(CalcResult::new_error(
-                        Error::VALUE,
-                        *cell,
-                        "Ranges are in different sheets".to_string(),
-                    ));
+            CalcResult::Range { left, right } => self.push_numbers_of_area(
+                left,
+                right,
+                cell,
+                &mut values,
+                &handle_empty_cell,
+                &handle_non_number_cell,
+            )?,
+            // The areas of a union, `(A1:A3,C1)`, in the order they are written
+            CalcResult::Union(areas) if accept_union => {
+                for area in areas {
+                    self.push_numbers_of_area(
+                        area.left,
+                        area.right,
+                        cell,
+                        &mut values,
+                        &handle_empty_cell,
+                        &handle_non_number_cell,
+                    )?;
                 }
-                let sheet = left.sheet;
-                let row1 = left.row;
-                let mut row2 = right.row;
-                let column1 = left.column;
-                let mut column2 = right.column;
-                if row1 == 1 && row2 == LAST_ROW {
-                    row2 = self
-                        .workbook
-                        .worksheet(sheet)
-                        .map_err(|_| {
-                            CalcResult::new_error(
-                                Error::ERROR,
-                                *cell,
-                                format!("Invalid worksheet index: '{sheet}'"),
-                            )
-                        })?
-                        .dimension()
-                        .max_row;
-                }
-                if column1 == 1 && column2 == LAST_COLUMN {
-                    column2 = self
-                        .workbook
-                        .worksheet(sheet)
-                        .map_err(|_| {
-                            CalcResult::new_error(
-                                Error::ERROR,
-                                *cell,
-                                format!("Invalid worksheet index: '{sheet}'"),
-                            )
-                        })?
-                        .dimension()
-                        .max_column;
-                }
-                for row in row1..=row2 {
-                    for column in column1..=column2 {
-                        let cell_ref = CellReferenceIndex { sheet, row, column };
-                        match self.evaluate_cell(cell_ref) {
-                            CalcResult::Number(value) => values.push(value),
-                            error @ CalcResult::Error { .. } => return Err(error),
-                            CalcResult::EmptyCell => {
-                                if let Some(value) = handle_empty_cell()? {
-                                    values.push(value);
-                                }
-                            }
-                            _ => {
-                                if let Some(value) = handle_non_number_cell()? {
-                                    values.push(value);
-                                }
-                            }
-                        }
-                    }
-                }
+            }
+            CalcResult::Union(_) => {
+                return Err(CalcResult::new_error(
+                    Error::VALUE,
+                    *cell,
+                    "A union of references is not a value".to_string(),
+                ));
             }
             CalcResult::Array(arr) => {
                 for row in arr {
@@ -335,15 +303,88 @@ impl<'a> Model<'a> {
         Ok(values)
     }
 
+    fn push_numbers_of_area(
+        &mut self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+        cell: &CellReferenceIndex,
+        values: &mut Vec<f64>,
+        handle_empty_cell: &impl Fn() -> Result<Option<f64>, CalcResult>,
+        handle_non_number_cell: &impl Fn() -> Result<Option<f64>, CalcResult>,
+    ) -> Result<(), CalcResult> {
+        if left.sheet != right.sheet {
+            return Err(CalcResult::new_error(
+                Error::VALUE,
+                *cell,
+                "Ranges are in different sheets".to_string(),
+            ));
+        }
+        let sheet = left.sheet;
+        let row1 = left.row;
+        let mut row2 = right.row;
+        let column1 = left.column;
+        let mut column2 = right.column;
+        if row1 == 1 && row2 == LAST_ROW {
+            row2 = self
+                .workbook
+                .worksheet(sheet)
+                .map_err(|_| {
+                    CalcResult::new_error(
+                        Error::ERROR,
+                        *cell,
+                        format!("Invalid worksheet index: '{sheet}'"),
+                    )
+                })?
+                .dimension()
+                .max_row;
+        }
+        if column1 == 1 && column2 == LAST_COLUMN {
+            column2 = self
+                .workbook
+                .worksheet(sheet)
+                .map_err(|_| {
+                    CalcResult::new_error(
+                        Error::ERROR,
+                        *cell,
+                        format!("Invalid worksheet index: '{sheet}'"),
+                    )
+                })?
+                .dimension()
+                .max_column;
+        }
+        for row in row1..=row2 {
+            for column in column1..=column2 {
+                let cell_ref = CellReferenceIndex { sheet, row, column };
+                match self.evaluate_cell(cell_ref) {
+                    CalcResult::Number(value) => values.push(value),
+                    error @ CalcResult::Error { .. } => return Err(error),
+                    CalcResult::EmptyCell => {
+                        if let Some(value) = handle_empty_cell()? {
+                            values.push(value);
+                        }
+                    }
+                    _ => {
+                        if let Some(value) = handle_non_number_cell()? {
+                            values.push(value);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn get_array_of_numbers(
         &mut self,
         arg: &Node,
         cell: &CellReferenceIndex,
+        accept_union: bool,
     ) -> Result<Vec<f64>, CalcResult> {
         self.get_array_of_numbers_generic(
             arg,
             cell,
-            true,        // accept_number_node
+            true, // accept_number_node
+            accept_union,
             || Ok(None), // Ignore empty cells
             || Ok(None), // Ignore non-number cells
         )
@@ -358,7 +399,8 @@ impl<'a> Model<'a> {
         self.get_array_of_numbers_generic(
             arg,
             cell,
-            true, // accept_number_node
+            true,  // accept_number_node
+            false, // XNPV does not take a union
             || {
                 Err(CalcResult::new_error(
                     Error::NUM,
@@ -385,6 +427,7 @@ impl<'a> Model<'a> {
             arg,
             cell,
             false,            // Do not accept a single number node
+            false,            // XIRR does not take a union
             || Ok(Some(0.0)), // Treat empty cells as zero
             || {
                 Err(CalcResult::new_error(
@@ -845,50 +888,27 @@ impl<'a> Model<'a> {
         };
         let mut values = Vec::new();
         for arg in &args[1..] {
-            match self.evaluate_node_in_context(arg, cell) {
-                CalcResult::Number(value) => values.push(value),
-                CalcResult::Range { left, right } => {
-                    if left.sheet != right.sheet {
-                        return CalcResult::new_error(
-                            Error::VALUE,
-                            cell,
-                            "Ranges are in different sheets".to_string(),
-                        );
-                    }
-                    let row1 = left.row;
-                    let mut row2 = right.row;
-                    let column1 = left.column;
-                    let mut column2 = right.column;
-                    match self.clip_to_used_area(left.sheet, row1, column1, row2, column2) {
-                        Ok((r, c)) => {
-                            row2 = r;
-                            column2 = c;
-                        }
-                        Err(message) => return CalcResult::new_error(Error::ERROR, cell, message),
-                    }
-                    for row in row1..row2 + 1 {
-                        for column in column1..(column2 + 1) {
-                            match self.evaluate_cell(CellReferenceIndex {
-                                sheet: left.sheet,
-                                row,
-                                column,
-                            }) {
-                                CalcResult::Number(value) => {
-                                    values.push(value);
-                                }
-                                error @ CalcResult::Error { .. } => return error,
-                                _ => {
-                                    // We ignore booleans and strings
-                                }
-                            }
-                        }
-                    }
+            let result = match self.evaluate_node_or_union(arg, cell) {
+                CalcResult::Number(value) => {
+                    values.push(value);
+                    Ok(())
                 }
-                error @ CalcResult::Error { .. } => return error,
+                CalcResult::Range { left, right } => {
+                    self.push_npv_values_of_area(left, right, cell, &mut values)
+                }
+                // The areas of a union, `(A1:A3,C1)`, in the order they are written
+                CalcResult::Union(areas) => areas.into_iter().try_for_each(|area| {
+                    self.push_npv_values_of_area(area.left, area.right, cell, &mut values)
+                }),
+                error @ CalcResult::Error { .. } => Err(error),
                 _ => {
                     // We ignore booleans and strings
+                    Ok(())
                 }
             };
+            if let Err(error) = result {
+                return error;
+            }
         }
         // Every discount factor is 1/(1+rate)^i
         if rate == -1.0 {
@@ -898,6 +918,45 @@ impl<'a> Model<'a> {
             Ok(f) => CalcResult::Number(f),
             Err(error) => CalcResult::new_error(error.0, cell, error.1),
         }
+    }
+
+    fn push_npv_values_of_area(
+        &mut self,
+        left: CellReferenceIndex,
+        right: CellReferenceIndex,
+        cell: CellReferenceIndex,
+        values: &mut Vec<f64>,
+    ) -> Result<(), CalcResult> {
+        if left.sheet != right.sheet {
+            return Err(CalcResult::new_error(
+                Error::VALUE,
+                cell,
+                "Ranges are in different sheets".to_string(),
+            ));
+        }
+        let row1 = left.row;
+        let column1 = left.column;
+        let (row2, column2) = self
+            .clip_to_used_area(left.sheet, row1, column1, right.row, right.column)
+            .map_err(|message| CalcResult::new_error(Error::ERROR, cell, message))?;
+        for row in row1..row2 + 1 {
+            for column in column1..(column2 + 1) {
+                match self.evaluate_cell(CellReferenceIndex {
+                    sheet: left.sheet,
+                    row,
+                    column,
+                }) {
+                    CalcResult::Number(value) => {
+                        values.push(value);
+                    }
+                    error @ CalcResult::Error { .. } => return Err(error),
+                    _ => {
+                        // We ignore booleans and strings
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     // Returns the internal rate of return for a series of cash flows represented by the numbers
@@ -914,7 +973,8 @@ impl<'a> Model<'a> {
         if arg_count > 2 || arg_count == 0 {
             return CalcResult::new_args_number_error(cell);
         }
-        let values = match self.get_array_of_numbers(&args[0], &cell) {
+        // The cash flows can be a union of references, `(A1:A3,C1)`
+        let values = match self.get_array_of_numbers(&args[0], &cell, true) {
             Ok(s) => s,
             Err(error) => return error,
         };
@@ -1076,7 +1136,8 @@ impl<'a> Model<'a> {
         if args.len() != 3 {
             return CalcResult::new_args_number_error(cell);
         }
-        let values = match self.get_array_of_numbers(&args[0], &cell) {
+        // The cash flows can be a union of references, `(A1:A3,C1)`
+        let values = match self.get_array_of_numbers(&args[0], &cell, true) {
             Ok(s) => s,
             Err(error) => return error,
         };
@@ -2048,7 +2109,7 @@ impl<'a> Model<'a> {
             Ok(f) => f,
             Err(s) => return s,
         };
-        let schedule = match self.get_array_of_numbers(&args[1], &cell) {
+        let schedule = match self.get_array_of_numbers(&args[1], &cell, false) {
             Ok(s) => s,
             Err(e) => return e,
         };
