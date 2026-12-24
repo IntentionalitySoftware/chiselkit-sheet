@@ -6,7 +6,7 @@ compares a release's values with the release before it.
 
 ## chiselkit-sheet-0.2.0
 
-Values: changed only where two dynamic arrays meet in a live session, and in what undo and revertTo restore to an imported cell (below)
+Values: changed only where two dynamic arrays meet in a live session, in what undo and revertTo restore to an imported cell, and in .xlsx cells that declare a number but hold none (below)
 
 - DAV-25 decision B, the value digest kept per block of 64 rows (digest
   version 2): every digest this build records is version 2, so a write
@@ -47,15 +47,33 @@ Values: changed only where two dynamic arrays meet in a live session, and in wha
   keeps them, as before. A workbook that met such a collision before the
   upgrade recorded the old live winner, so it still answers `EngineMismatch`
   until `HOST` carries `"migrate": ["engine"]`.
-- The same change moves one rarer live value: a formula whose spill shrinks
-  while, in the same write, another array spills into the cells it left
-  can now show `#CIRC!` with that array, where a live session used to show
-  its value (A1 = 1 and B2 =
+- A formula whose spill shrinks while, in the same write, another array
+  spills into the cells it left gets its right value again
+  (chiselkit-sheet#30, CHIS-201). A1 = 1 and B2 =
   `=IF(A1=1,SEQUENCE(2,2),IF(AND(C2="",C3=""),IF(ISERROR(C1),5,6),7))`,
-  then A1 = 0 and C1 = `=SEQUENCE(3)` in one write: B2 and C1 are `#CIRC!`,
-  live and reopened, where live showed 7 and 1, 2, 3). A reopen showed
-  `#CIRC!` before too, so live and reopen now agree; 7 is the right value,
-  and the defect is registered as `leftover-circ` (tests/m13/expect.json).
+  then A1 = 0 and C1 = `=SEQUENCE(3)` in one write: B2 is 7 and C1 spills
+  1, 2, 3, live and on every cold open, as the M12 build shows them live
+  and when it reopens the workbook. The builds between DAV-25 decision A and
+  chiselkit-sheet#30, which were not deployed, showed `#CIRC!` in B2 and C1;
+  a workbook one of them wrote answers `EngineMismatch` here until `HOST`
+  carries `"migrate": ["engine"]`, which records 7 and 1, 2, 3. Rolling a
+  workbook this build wrote back to an earlier build with
+  `"migrate": ["engine"]` records what that build's replay gives, `#CIRC!`
+  in B2 and C1; rolling forward again then answers `EngineMismatch` until
+  `HOST` carries `"migrate": ["engine"]` again.
+- A cell of an .xlsx that declares a number but holds no value
+  (`<c t="n"/>`, `<v/>` or `<v></v>`, as some writers save a formatted empty
+  cell) is imported as a blank that keeps its format, not as the number 0
+  (chiselkit-sheet#30). `COUNT`, `COUNTA` and `ISBLANK` now see it as empty,
+  and so do the functions that skip empty cells, such as `AVERAGE`; `SUM`
+  gives what it gave. A workbook opened from such a file before the
+  upgrade recorded the zeros. While it has no snapshot (one is written
+  every 64 journal rows), a cold open
+  imports the file again and answers `EngineMismatch` (retryable) until
+  `HOST` carries `"migrate": ["engine"]`, which records the blanks. A
+  workbook with a snapshot opens from it and keeps its zeros, until a cold
+  open that cannot use the snapshot replays from the file and answers
+  `EngineMismatch` in the same way.
 - RAND, RANDARRAY and RANDBETWEEN draw what they drew before. Hosted
   sessions key every draw by cell, and a formula run again after a restart
   starts its draws again (M5), so the restarts decision A adds do not move
