@@ -12,8 +12,8 @@ FORK = ROOT / "crates/engine-base/src"
 RANDOM = Path("functions/math_and_trigonometry/random.rs")
 EVALUATION = Path("evaluation.rs")
 M5_EVAL_1 = ROOT / "scripts/m5-eval-1.patch"
-M5_EVAL_1_SHA256 = "aae263aaa287b16a72dfc1900bf05b8437ded1cb0f7ab0f448534d1dba9d2996"
-PATCHED_EVALUATION_SHA256 = "3cb1d0b9801fe3a844eaa7284d7ffe5ada5f9f2b4c73b5c2cf1d1e6e2b94cb1c"
+M5_EVAL_1_SHA256 = "fcfbeb38b8e565301d552692b949d51d92e93ffc68677adaa94a514fa22c832d"
+PATCHED_EVALUATION_SHA256 = "212e00c473f435ce5b7e569a428f53835048ab0eb67f962f74e5514f68f6b761"
 LOOKUP = Path("functions/lookup_and_reference/mod.rs")
 STRINGIFY = Path("expressions/parser/stringify.rs")
 M8_PATCHES: dict[Path, tuple[str, str]] = {
@@ -289,7 +289,7 @@ M11_NEW_FILES: dict[Path, str] = {}
 M13_PATCHES: dict[Path, tuple[str, str]] = {
     Path("test/dynamic_evaluation/test_ordered_restart.rs"): (
         "410f586a0266a978210b363140a39c3d467b5e0f530e677097609fc9b748d74c",
-        "d9b6ebdbbf97fe47acfbb877330accd6480291c83516fa9d2e64f84e0cef97a0"),
+        "2f191502c3c89aec508f026fa80b68b9cfe138a13f282b6924d21858957a4dbd"),
     # DAV-25 speed build (chiselkit-sheet#21): handle_concatenate and handle_comparison out of line in
     # WebAssembly only, so opt-level 2 does not inline them into evaluate_node_or_union and grow the
     # recursive LAMBDA frame (M9 headroom, docs/contracts/m9.md). Replaces the M9b pin of its path.

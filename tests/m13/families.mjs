@@ -506,9 +506,8 @@ export const LITERAL = {
     one("A1", "1"), one("A1", "4"), one("A3", ""), one("A1", "3")],
   "held-cells-early": [one("A1", "2"), one("C1", "=SEQUENCE(4)"), one("A3", "=SEQUENCE(1,A1)"), one("A1", "3"), one("E1", "=SUM(C1#)"),
     one("A1", "1"), one("C1", ""), one("A1", "4")],
-  // CHIS-201 known defect (contract §3.3): B2's spill shrinks and frees C2:C3 in the batch that adds
-  // C1's spill there. Live and replay agree on #CIRC!, but the value is wrong: the fresh sheet and the
-  // same edits in two batches give 7 (the two controls below).
+  // CHIS-201 regression (contract §3.3): B2's spill shrinks and frees C2:C3 in the batch that adds
+  // C1's spill there. All three histories must give 7, regardless of earlier spill cells.
   "leftover-circ": [one("A1", "1"), one("B2", LEFTOVER), many(["A1", "0"], ["C1", "=SEQUENCE(3)"])],
   "leftover-circ-fresh": [many(["A1", "0"], ["B2", LEFTOVER], ["C1", "=SEQUENCE(3)"])],
   "leftover-circ-split": [one("A1", "1"), one("B2", LEFTOVER), one("A1", "0"), one("C1", "=SEQUENCE(3)")],

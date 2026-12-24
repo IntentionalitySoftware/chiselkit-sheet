@@ -14,10 +14,11 @@
 //!   before the cells that read it**. Each restart is a fact learned about
 //!   the sheet, "this anchor runs before that reader"; the driver keeps the
 //!   facts and orders the anchors by them. A restart can only happen when
-//!   the order breaks a fact not yet known, so there are at most `n²` of
-//!   them, and a loop of anchors reading each other's areas shows up as a
-//!   cycle among the facts. An anchor whose own inputs read its area is
-//!   contradicted by itself wherever it sits: it is circular.
+//!   the order breaks a fact not yet known, so there are at most `n²` such
+//!   restarts between removals of stale cells. A loop of anchors reading
+//!   each other's areas shows up as a cycle among the facts. An anchor
+//!   whose own inputs read its area is contradicted by itself wherever it
+//!   sits: it is circular.
 //! * Spill cells left by a previous evaluation are never read as values
 //!   before their anchor has run in the current pass; they still block other
 //!   arrays, which is how the array that spilled first keeps its cells. The
@@ -233,11 +234,12 @@ impl Restart {
 /// The driver's memory of one evaluation: the facts learned about the order,
 /// and the anchors marked circular.
 ///
-/// Every pass starts from the same sheet, so a pass is a function of the
-/// anchor order and of the circular set. A restart says that some readers
-/// read an anchor's area before it ran: a fact, "the anchor runs before each
-/// of them", that the current order breaks. The driver records the fact and
-/// repairs the order so that every fact holds, moving the anchor and what
+/// Until stale spill cells are dropped, every pass starts from the same
+/// sheet, so a pass is a function of the anchor order and the circular set.
+/// A restart says that some readers read an anchor's area before it ran:
+/// a fact, "the anchor runs before each of them", that the current order
+/// breaks. The driver records the fact and repairs the order so that every
+/// fact holds, moving the anchor and what
 /// must precede it to just before the reader (`learn`). Since the order
 /// always respects the known facts, every restart adds a fact that was not
 /// known; there are at most `n(n-1)` of them. When a fact would close a
@@ -245,7 +247,10 @@ impl Restart {
 /// serve them: they are marked circular, at most `n` times.
 /// A marked anchor runs no formula and, its stale cells dropped, writes and
 /// blocks nothing, so it never restarts again. Stale-cell restarts drop at
-/// least one cell each. Hence the loop ends, with no cap needed.
+/// least one cell each. Dropping stale cells changes the sheet on which the
+/// facts were learned. Start learning the order again from natural order;
+/// there are only finitely many stale cells to drop. Hence the loop ends,
+/// with no cap needed.
 struct RestartLog {
     /// Anchors marked circular so far; passed to every pass.
     circular: Vec<CellKey>,
@@ -524,7 +529,7 @@ impl<'a> Model<'a> {
             dynamic_anchors,
             dynamic_spills,
         } = self.survey();
-        self.sync_anchor_order(dynamic_anchors);
+        self.sync_anchor_order(dynamic_anchors.clone());
         // Every pass starts from the same sheet: what an abandoned pass wrote
         // is undone. This is what makes a pass a function of the anchor order.
         // The only changes to that sheet within an evaluation are the dropping
@@ -535,6 +540,14 @@ impl<'a> Model<'a> {
         let mut log = RestartLog::new();
         while let Some(restart) = self.run_pass(&log.circular, &formulas) {
             let marked = log.record(&restart, &mut self.evaluation.anchor_order);
+            if matches!(&restart, Restart::StaleCells(..)) {
+                // A stale read may have required the old anchor to run
+                // before a reader that can now spill into the freed cells.
+                // That fact is no longer justified. Relearn the ordering
+                // against the reduced spill snapshot.
+                log.facts.clear();
+                self.evaluation.anchor_order.clone_from(&dynamic_anchors);
+            }
             spills_before.retain(|(position, cell)| {
                 let dropped = match &restart {
                     Restart::StaleCells(_, cells) => cells.contains(&key(*position)),

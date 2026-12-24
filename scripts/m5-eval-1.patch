@@ -1,6 +1,18 @@
 --- a/crates/engine-base/src/evaluation.rs
 +++ b/crates/engine-base/src/evaluation.rs
-@@ -35,4 +35,7 @@
+@@ -16,6 +16,7 @@
+ //!   facts and orders the anchors by them. A restart can only happen when
+-//!   the order breaks a fact not yet known, so there are at most `n²` of
+-//!   them, and a loop of anchors reading each other's areas shows up as a
+-//!   cycle among the facts. An anchor whose own inputs read its area is
+-//!   contradicted by itself wherever it sits: it is circular.
++//!   the order breaks a fact not yet known, so there are at most `n²` such
++//!   restarts between removals of stale cells. A loop of anchors reading
++//!   each other's areas shows up as a cycle among the facts. An anchor
++//!   whose own inputs read its area is contradicted by itself wherever it
++//!   sits: it is circular.
+ //! * Spill cells left by a previous evaluation are never read as values
+@@ -35,4 +36,7 @@
  //!
 -//! The order of the anchors survives across evaluations, so a sheet that
 -//! needed restarts once evaluates in a single pass afterwards.
@@ -10,7 +22,29 @@
 +//! two arrays claim a cell that neither held, the one first in natural order
 +//! gets it. A sheet that needs restarts needs them on every evaluation.
  //!
-@@ -375,6 +378,5 @@
+@@ -232,7 +236,8 @@
+ ///
+-/// Every pass starts from the same sheet, so a pass is a function of the
+-/// anchor order and of the circular set. A restart says that some readers
+-/// read an anchor's area before it ran: a fact, "the anchor runs before each
+-/// of them", that the current order breaks. The driver records the fact and
+-/// repairs the order so that every fact holds, moving the anchor and what
++/// Until stale spill cells are dropped, every pass starts from the same
++/// sheet, so a pass is a function of the anchor order and the circular set.
++/// A restart says that some readers read an anchor's area before it ran:
++/// a fact, "the anchor runs before each of them", that the current order
++/// breaks. The driver records the fact and repairs the order so that every
++/// fact holds, moving the anchor and what
+ /// must precede it to just before the reader (`learn`). Since the order
+@@ -244,3 +249,6 @@
+ /// blocks nothing, so it never restarts again. Stale-cell restarts drop at
+-/// least one cell each. Hence the loop ends, with no cap needed.
++/// least one cell each. Dropping stale cells changes the sheet on which the
++/// facts were learned. Start learning the order again from natural order;
++/// there are only finitely many stale cells to drop. Hence the loop ends,
++/// with no cap needed.
+ struct RestartLog {
+@@ -375,6 +383,5 @@
  pub(crate) struct Evaluation {
 -    /// The dynamic anchors, in the order in which they are evaluated. Kept
 -    /// across evaluations: the order the restarts arrived at stays, so the
@@ -20,13 +54,29 @@
 +    /// to natural `(sheet, row, column)` order at the start of every
 +    /// evaluation, then reordered by its restarts.
      pub(crate) anchor_order: Vec<CellReferenceIndex>,
-@@ -589,3 +591,4 @@
+@@ -524,3 +531,3 @@
+         } = self.survey();
+-        self.sync_anchor_order(dynamic_anchors);
++        self.sync_anchor_order(dynamic_anchors.clone());
+         // Every pass starts from the same sheet: what an abandoned pass wrote
+@@ -535,2 +542,10 @@
+             let marked = log.record(&restart, &mut self.evaluation.anchor_order);
++            if matches!(&restart, Restart::StaleCells(..)) {
++                // A stale read may have required the old anchor to run
++                // before a reader that can now spill into the freed cells.
++                // That fact is no longer justified. Relearn the ordering
++                // against the reduced spill snapshot.
++                log.facts.clear();
++                self.evaluation.anchor_order.clone_from(&dynamic_anchors);
++            }
+             spills_before.retain(|(position, cell)| {
+@@ -589,3 +604,4 @@
      fn sheets_with_formulas(&self) -> impl Iterator<Item = (u32, &Worksheet)> {
 -        self.workbook
 +        let sheets = self
 +            .workbook
              .worksheets
-@@ -594,3 +597,11 @@
+@@ -594,3 +610,11 @@
              .filter(|(_, worksheet)| !worksheet.shared_formulas.is_empty())
 -            .map(|(sheet, worksheet)| (sheet as u32, worksheet))
 +            .map(|(sheet, worksheet)| (sheet as u32, worksheet));
@@ -39,7 +89,7 @@
 +        };
 +        sheets
      }
-@@ -692,11 +703,11 @@
+@@ -692,11 +716,11 @@
  
 -    /// Brings `anchor_order` in line with the dynamic anchors that exist now,
 -    /// given in natural order: anchors that are gone are dropped, new ones are
@@ -59,7 +109,7 @@
 +    pub fn anchor_order(&self) -> &[CellReferenceIndex] {
 +        &self.evaluation.anchor_order
      }
-@@ -856,2 +867,8 @@
+@@ -856,2 +880,8 @@
          match self.evaluation.cells.get(&key) {
 +            // M5-EVAL-1 (b): a cell already on a cycle reads as #CIRC!; only
 +            // re-entering a formula not yet on one closes a new loop.
@@ -68,17 +118,17 @@
 +                return circular_reference(cell_reference);
 +            }
              Some(CellState::Evaluating) => {
-@@ -874,3 +891,3 @@
+@@ -874,3 +904,3 @@
          }
 -        let result = self.run_top(cell_reference, cell);
 +        let result = self.run_top(cell_reference, cell, false);
          if self.evaluation.depth > 0 || !self.evaluation.unwinding {
-@@ -920,3 +937,3 @@
+@@ -920,3 +950,3 @@
                      Some(cell) => {
 -                        self.run_top(top, cell);
 +                        self.run_top(top, cell, true);
                      }
-@@ -938,4 +955,12 @@
+@@ -938,4 +968,12 @@
      /// A read that closes a loop through it is then still a cycle.
 -    fn run_top(&mut self, cell_reference: CellReferenceIndex, cell: FormulaCell) -> CalcResult {
 +    fn run_top(
@@ -92,7 +142,7 @@
 +        #[cfg(feature = "tier0_calc")]
 +        crate::host_entropy::begin_run(cell_reference);
          // A formula can attach a link to its cell as it runs (HYPERLINK). A
-@@ -947,3 +972,8 @@
+@@ -947,3 +985,8 @@
          self.evaluation.depth += 1;
 -        let result = if self.evaluation.circular.contains(&key) {
 +        // M5-EVAL-1 (c): a replayed cell found on a cycle still runs its
