@@ -689,3 +689,82 @@ fn calc_properties_are_written_back() {
         CalcProperties::default()
     );
 }
+
+#[test]
+fn numeric_cells_without_values_preserve_styled_blanks() {
+    use crate::export::save_xlsx_to_writer;
+    use crate::import::load_from_xlsx_bytes;
+    use ironcalc_base::types::Cell;
+    use std::io::{Cursor, Read, Write};
+    use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+
+    let mut model = new_empty_model();
+    let mut style = model.get_style_for_cell(0, 1, 1).unwrap();
+    style.num_fmt = "0.00".to_string();
+    for row in 1..=3 {
+        model.set_cell_style(0, row, 1, &style).unwrap();
+    }
+    let style_id = model.get_cell_style_index(0, 1, 1).unwrap();
+    for (row, input) in [(4, "0"), (5, "'"), (6, "=1+1")] {
+        model.set_user_input(0, row, 1, input.to_string()).unwrap();
+    }
+    for (row, input) in [
+        (1, "=COUNT(A1:A5)"),
+        (2, "=COUNTA(A1:A5)"),
+        (3, "=AND(ISBLANK(A1),ISBLANK(A2),ISBLANK(A3))"),
+        (4, "=OR(ISBLANK(A4),ISBLANK(A5))"),
+    ] {
+        model.set_user_input(0, row, 2, input.to_string()).unwrap();
+    }
+    model.evaluate();
+
+    // Excel and other writers may explicitly declare the default numeric
+    // type even for a cell with no value. Build both XML forms in a real XLSX.
+    let original = save_xlsx_to_writer(&model, Cursor::new(Vec::new())).unwrap();
+    let mut source = ZipArchive::new(original).unwrap();
+    let mut changed = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..source.len() {
+        let mut entry = source.by_index(index).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            let mut xml = String::from_utf8(bytes).unwrap();
+            for (row, replacement) in [
+                (1, format!("<c r=\"A1\" t=\"n\" s=\"{style_id}\"/>")),
+                (2, format!("<c r=\"A2\" t=\"n\" s=\"{style_id}\"><v/></c>")),
+                (3, format!("<c r=\"A3\" s=\"{style_id}\"><v></v></c>")),
+            ] {
+                let old = format!("<c r=\"A{row}\" s=\"{style_id}\"/>");
+                assert!(xml.contains(&old), "{old}");
+                xml = xml.replace(&old, &replacement);
+            }
+            bytes = xml.into_bytes();
+        }
+        changed.start_file(name, SimpleFileOptions::default()).unwrap();
+        changed.write_all(&bytes).unwrap();
+    }
+    let mut bytes = changed.finish().unwrap().into_inner();
+
+    // Check the imported file and a subsequent export/import cycle, including
+    // the cell types, number formats and formulas that observe their values.
+    for _ in 0..2 {
+        let workbook = load_from_xlsx_bytes(&bytes, "model", "en", "UTC").unwrap();
+        for row in 1..=3 {
+            let cell = workbook.worksheets[0].cell(row, 1).unwrap();
+            assert!(matches!(&*cell, Cell::EmptyCell { .. }), "A{row}: {cell:?}");
+        }
+        assert!(matches!(&*workbook.worksheets[0].cell(4, 1).unwrap(), Cell::NumberCell { v, .. } if *v == 0.0));
+        assert!(matches!(&*workbook.worksheets[0].cell(5, 1).unwrap(), Cell::SharedString { .. }));
+        let mut imported = Model::from_workbook(workbook, "en").unwrap();
+        imported.evaluate();
+        for row in 1..=3 {
+            assert_eq!(imported.get_style_for_cell(0, row, 1).unwrap().num_fmt, "0.00");
+        }
+        for (row, value) in [(1, "1"), (2, "2"), (3, "TRUE"), (4, "FALSE")] {
+            assert_eq!(imported.get_formatted_cell_value(0, row, 2).unwrap(), value);
+        }
+        assert_eq!(imported.get_formatted_cell_value(0, 6, 1).unwrap(), "2");
+        bytes = save_xlsx_to_writer(&imported, Cursor::new(Vec::new())).unwrap().into_inner();
+    }
+}

@@ -203,6 +203,31 @@ fn a_shrinking_spill_frees_the_array_it_blocked() {
     assert_eq!(super::oracle::violations(&mut model), Vec::<String>::new());
 }
 
+// CHIS-201: a restart learned from the old B2 spill must not survive the
+// removal of that spill and turn C1's new spill into a circular reference.
+#[test]
+fn stale_spill_order_does_not_make_new_spill_circular() {
+    let mut model = new_empty_model();
+    model._set("A1", "1");
+    model._set(
+        "B2",
+        "=IF(A1=1,SEQUENCE(2,2),IF(AND(C2=\"\",C3=\"\"),IF(ISERROR(C1),5,6),7))",
+    );
+    model.evaluate();
+    assert_eq!(model._get_text("C2"), "2");
+    assert_eq!(model._get_text("C3"), "4");
+
+    model._set("A1", "0");
+    model._set("C1", "=SEQUENCE(3)");
+    for _ in 0..2 {
+        model.evaluate();
+        for (cell, value) in [("B2", "7"), ("C1", "1"), ("C2", "2"), ("C3", "3")] {
+            assert_eq!(model._get_text(cell), value, "{cell}");
+        }
+        assert_eq!(super::oracle::violations(&mut model), Vec::<String>::new());
+    }
+}
+
 // ── Cycle verdicts ──────────────────────────────────────────────────────────
 
 //         ║       A        |    D    |

@@ -22,22 +22,13 @@
   },
   "values": {
     "leftover-circ": {
-      "status": "known-deviation",
+      "status": "blocking",
       "cells": {
-        "B2": "#CIRC!",
-        "C1": "#CIRC!",
-        "C2": "",
-        "C3": ""
-      },
-      "correct": {
         "B2": "7",
         "C1": "1",
         "C2": "2",
         "C3": "3"
-      },
-      "defect": "CHIS-201: a restart fact learned from B2's leftover spill cells is kept after they are dropped, so B2 and C1 close a loop; on main live gave 7 and a cold open #CIRC! (EngineMismatch)",
-      "fix": "RestartLog forgets facts whose contradicted cells are dropped as stale (a later fork PR)",
-      "fresh": "a rebuild that evaluates the current sheet from scratch (a lazy settle, a checkpoint restore) gives the correct values, so its digest differs from live; allowed only when it shows exactly the correct cells, and the Worker then replays the journal strictly"
+      }
     },
     "leftover-circ-fresh": {
       "status": "blocking",

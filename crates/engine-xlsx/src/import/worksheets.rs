@@ -480,6 +480,10 @@ pub(super) fn get_cell_from_excel(
                         s: cell_style,
                         a: anchor,
                     }
+                } else if cell_value.is_none_or(|value| value.trim().is_empty()) {
+                    // A numeric type without a value is a blank cell, even
+                    // when the file explicitly writes t="n" or an empty <v/>.
+                    Cell::EmptyCell { s: cell_style }
                 } else {
                     Cell::NumberCell {
                         v: parse_cell_number(cell_value),

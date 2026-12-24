@@ -271,12 +271,17 @@ for (const c of CASES) {
   check("D1 in entered order breaks decision A (sheet order wins)", EXPECT.decided?.d1?.winner === "sheet-order" && lost !== null && won === null, lost);
   const book = (b2, c1, c2, c3) => state({ B2: [["blank"], null, b2], C1: [["blank"], null, c1], C2: [["blank"], null, c2], C3: [["blank"], null, c3] });
   const id = { id: "leftover-circ" };
-  const held = valuesCheck(id, book("#CIRC!", "#CIRC!", "", ""));
-  const fixed = valuesCheck(id, book("7", "1", "2", "3"));
-  const changed = valuesCheck(id, book("5", "1", "2", "3"));
+  const correct = EXPECT.values[id.id].cells;
+  const known = { [id.id]: { status: "known-deviation", cells: { B2: "#CIRC!", C1: "#CIRC!", C2: "", C3: "" }, correct, fix: "control" } };
+  const held = valuesCheck(id, book("#CIRC!", "#CIRC!", "", ""), known);
+  const fixed = valuesCheck(id, book("7", "1", "2", "3"), known);
+  const changed = valuesCheck(id, book("5", "1", "2", "3"), known);
   const fresh = valuesCheck({ id: "leftover-circ-fresh" }, book("#CIRC!", "#CIRC!", "", ""));
   check("a known deviation that is fixed, or changes, and a blocking value that is wrong",
     held === null && fixed?.startsWith("FIXED") && changed?.includes("changed") && fresh?.includes("expected"), [fixed, changed, fresh]);
+  check("CHIS-201 cannot regress to a false cycle",
+    valuesCheck(id, book("#CIRC!", "#CIRC!", "", ""))?.includes("expected") &&
+    valuesCheck(id, book("7", "1", "2", "3")) === null);
 }
 
 console.log("M13 controls: " + failures.length + " missed");
