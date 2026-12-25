@@ -1469,8 +1469,8 @@ cells = { B1 = "-100", B2 = "40", B3 = "40", C1 = "30" }
 pristine = ["error", "#VALUE!"]
 excel = ["number", "3faa6f19943affc0"]
 class = "excel-function"
-reason = "IRR over a union of references is #VALUE! in IronCalc: the financial values helper evaluates its argument as a value, and a union is not one. Excel reads the areas in the order they are written, with a range's rules for each cell (text, logical and empty cells skipped), so this is IRR({-100,40,40,30}). Excel saved IRR(($AQ$4:AQ4,AR5),) as a number in a real workbook (Rental_Property_Investment.xlsx Model_Mthly!AS5, 4,020 union cells in that book); LibreOffice cannot read the union in IRR (Err:504), so it is no second witness."
-ruling = "ChiselKit Sheet Captain on DAV-118 (2026-12-25): local to the financial values helper, opened for IRR and MIRR only; established by the Excel-saved value, since LibreOffice cannot corroborate (CHIS-233 item 1)"
+reason = "IRR over a union of references is #VALUE! in IronCalc: the financial values helper evaluates its argument as a value, and a union is not one. Excel reads the areas in the order they are written, with a range's rules for each cell (text, logical and empty cells skipped), so this is IRR({-100,40,40,30}). Excel saved IRR(($AQ$4:AQ4,AR5),) as a number in a real workbook (4,020 union cells in that book); LibreOffice cannot read the union in IRR (Err:504), so it is no second witness."
+ruling = "Evidence: the value Excel itself saved in a real workbook for IRR over a union of a growing range and one cell, IRR(($AQ$4:AQ4,AR5),). LibreOffice cannot evaluate IRR or MIRR over a union (Err:504), so there is no second witness. single-witness exception to the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md, which wants Excel and LibreOffice to agree), granted by David Turner with the merge of the DAV-118 pull request; local to the financial values helper, opened for IRR and MIRR only (CHIS-233 item 1)"
 source = "CHIS-233 item 1, CHIS-235, CHIS-236"
 
 [[deviation]]
@@ -1481,7 +1481,7 @@ pristine = ["error", "#VALUE!"]
 excel = ["number", "3faa6f19943affc0"]
 class = "excel-function"
 reason = "The exact shape Excel saved in the source workbook, IRR((range,cell),) with an empty guess. Same cause and answer as irr-union."
-ruling = "ChiselKit Sheet Captain on DAV-118 (2026-12-25): same helper as irr-union; Excel-saved value (CHIS-233 item 1)"
+ruling = "Evidence: the value Excel itself saved in a real workbook for exactly this shape, IRR(($AQ$4:AQ4,AR5),) with an empty guess. LibreOffice cannot evaluate IRR or MIRR over a union (Err:504), so there is no second witness. single-witness exception to the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md, which wants Excel and LibreOffice to agree), granted by David Turner with the merge of the DAV-118 pull request (CHIS-233 item 1)"
 source = "CHIS-233 item 1, CHIS-235, CHIS-236"
 
 [[deviation]]
@@ -1492,7 +1492,7 @@ pristine = ["error", "#VALUE!"]
 excel = ["error", "#DIV/0!"]
 class = "excel-function"
 reason = "An error cell inside a union gives that error, as it does inside a range (IRR(B1:B4) with B4 = 1/0 is #DIV/0! in IronCalc and Excel), not the union's #VALUE!. Excel's answer is inferred from the range rule that irr-union establishes Excel applies to each area; no Excel-saved value has an error in a union."
-ruling = "ChiselKit Sheet Captain on DAV-118 (2026-12-25): follows from irr-union (each area is read as a range); inferred, not run in Excel"
+ruling = "Evidence: inferred, not run in Excel: irr-union's Excel-saved value shows each area is read with a range's rules, and a range holding an error cell answers that error. LibreOffice cannot evaluate IRR or MIRR over a union (Err:504), so there is no second witness. single-witness exception to the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md, which wants Excel and LibreOffice to agree), granted by David Turner with the merge of the DAV-118 pull request"
 source = "CHIS-235, CHIS-236"
 
 [[deviation]]
@@ -1502,8 +1502,8 @@ cells = { B1 = "-100", B2 = "40", B3 = "40", C1 = "30" }
 pristine = ["error", "#VALUE!"]
 excel = ["number", "3fb1d79d02e0e610"]
 class = "excel-function"
-reason = "MIRR shares IRR's values helper and its union #VALUE!. Excel reads the areas in written order, so this is MIRR({-100,40,40,30},0.1,0.1). Excel saved MIRR(($AQ$4:AQ4,AR5),finance_rate,reinvestment_rate) = -0.014946773809524028 in a real workbook (Rental_Property_Investment.xlsx Model_Mthly!AU5; AU6 and AU30 have the same shape), which the fixed engine reproduces within 128 ulp; the bits here are the engine's own MIRR of the same cash flows. LibreOffice cannot read the union (Err:504)."
-ruling = "ChiselKit Sheet Captain on DAV-118 (2026-12-25): same helper as irr-union; Excel-saved value (CHIS-235, Model_Mthly!AU5)"
+reason = "MIRR shares IRR's values helper and its union #VALUE!. Excel reads the areas in written order, so this is MIRR({-100,40,40,30},0.1,0.1). Excel saved MIRR(($AQ$4:AQ4,AR5),finance_rate,reinvestment_rate) = -0.014946773809524028 in a real workbook (three cells of that shape), which the fixed engine reproduces within 128 ulp; the bits here are the engine's own MIRR of the same cash flows. LibreOffice cannot read the union (Err:504)."
+ruling = "Evidence: the value Excel itself saved in a real workbook for MIRR over a union of a growing range and one cell, MIRR(($AQ$4:AQ4,AR5),finance_rate,reinvestment_rate). LibreOffice cannot evaluate IRR or MIRR over a union (Err:504), so there is no second witness. single-witness exception to the standing Excel-divergence rule (drive://captain-noggin/AGENTS.md, which wants Excel and LibreOffice to agree), granted by David Turner with the merge of the DAV-118 pull request; same helper as irr-union (CHIS-235)"
 source = "CHIS-233 item 1, CHIS-235, CHIS-236"
 
 [[deviation]]
@@ -1513,7 +1513,7 @@ cells = { B1 = "45000" }
 pristine = ["error", "#VALUE!"]
 excel = ["number", "40e5f9a000000000"]
 class = "excel-function"
-reason = "A single empty cell as WORKDAY's holidays is #VALUE! in IronCalc (the one-cell reference evaluates to an empty cell, which reached the invalid-holiday arm), while the empty cells of a holidays range are skipped. Excel treats it as no holiday: Excel saved WORKDAY(C18,6,H14) = 36196 with H14 empty in a real workbook (timeline.xls IPO Timeline!C19, 38 such cells). LibreOffice 24.2 answers 45005."
+reason = "A single empty cell as WORKDAY's holidays is #VALUE! in IronCalc (the one-cell reference evaluates to an empty cell, which reached the invalid-holiday arm), while the empty cells of a holidays range are skipped. Excel treats it as no holiday: Excel saved WORKDAY(C18,6,H14) = 36196 with H14 empty in a real workbook (38 such cells). LibreOffice 24.2 answers 45005."
 ruling = "Standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to the shared holidays reader; the Excel-saved value and LibreOffice agree (CHIS-233 item 4)"
 source = "CHIS-233 item 4, CHIS-235, CHIS-236"
 
