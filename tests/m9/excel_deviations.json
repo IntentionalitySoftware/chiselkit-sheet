@@ -2779,6 +2779,187 @@
    "reason": "statrs' inverse regularized incomplete beta (statrs 0.19.1 function/beta.rs:131) unwraps an Err (XOutOfRange) when the probability is tiny (1E-200 and below), so T.INV (degrees of freedom 2 and up), BETA.INV/BETAINV and F.INV panic: a trap on native and WASM, in pristine and the fork, which loses the workbook. TINV and T.INV.2T already answer #NUM!. LibreOffice 24.2 answers Err:502 for T.INV(1E-308,2) and BETAINV(1E-308,0.5,0.5) and non-converged values for the others; Excel not checked. The guard maps the statrs domain error to #NUM!.",
    "ruling": "Noggin ruling 2026-12-13 on CHIS-89 (hardening flake turn): the T.INV(1E-308,2) / T.INV(1E-300,2) crash is fixed in the fork, a local guard on the statrs inverse-beta domain for T.INV, TINV, BETA.INV, BETAINV and any sibling reaching beta.rs:131, answering #NUM!",
    "source": "CHIS-89 probe of the CI fuzz finding"
+  },
+  {
+   "cells": {
+    "B1": "-100",
+    "B2": "40",
+    "B3": "40",
+    "C1": "30"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "3faa6f19943affc0"
+   ],
+   "excel_also": [],
+   "formula": "=IRR((B1:B3,C1))",
+   "id": "irr-union",
+   "oracle_input": "=0.05162887510732572",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "IRR over a union of references is #VALUE! in IronCalc: the financial values helper evaluates its argument as a value, and a union is not one. Excel reads the areas in the order they are written, with a range's rules for each cell (text, logical and empty cells skipped), so this is IRR({-100,40,40,30}). Excel saved IRR(($AQ$4:AQ4,AR5),) as a number in a real workbook (Rental_Property_Investment.xlsx Model_Mthly!AS5, 4,020 union cells in that book); LibreOffice cannot read the union in IRR (Err:504), so it is no second witness.",
+   "ruling": "ChiselKit Sheet Captain on DAV-118 (2026-12-25): local to the financial values helper, opened for IRR and MIRR only; established by the Excel-saved value, since LibreOffice cannot corroborate (CHIS-233 item 1)",
+   "source": "CHIS-233 item 1, CHIS-235, CHIS-236"
+  },
+  {
+   "cells": {
+    "B1": "-100",
+    "B2": "40",
+    "B3": "40",
+    "C1": "30"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "3faa6f19943affc0"
+   ],
+   "excel_also": [],
+   "formula": "=IRR((B1:B3,C1),)",
+   "id": "irr-union-empty-guess",
+   "oracle_input": "=0.05162887510732572",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "The exact shape Excel saved in the source workbook, IRR((range,cell),) with an empty guess. Same cause and answer as irr-union.",
+   "ruling": "ChiselKit Sheet Captain on DAV-118 (2026-12-25): same helper as irr-union; Excel-saved value (CHIS-233 item 1)",
+   "source": "CHIS-233 item 1, CHIS-235, CHIS-236"
+  },
+  {
+   "cells": {
+    "B1": "-100",
+    "B2": "40",
+    "B3": "40",
+    "C1": "30",
+    "D1": "=1/0"
+   },
+   "class": "excel-function",
+   "excel": [
+    "error",
+    "#DIV/0!"
+   ],
+   "excel_also": [],
+   "formula": "=IRR((B1:B3,C1,D1))",
+   "id": "irr-union-error-cell",
+   "oracle_input": "=#DIV/0!",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "An error cell inside a union gives that error, as it does inside a range (IRR(B1:B4) with B4 = 1/0 is #DIV/0! in IronCalc and Excel), not the union's #VALUE!. Excel's answer is inferred from the range rule that irr-union establishes Excel applies to each area; no Excel-saved value has an error in a union.",
+   "ruling": "ChiselKit Sheet Captain on DAV-118 (2026-12-25): follows from irr-union (each area is read as a range); inferred, not run in Excel",
+   "source": "CHIS-235, CHIS-236"
+  },
+  {
+   "cells": {
+    "B1": "-100",
+    "B2": "40",
+    "B3": "40",
+    "C1": "30"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "3fb1d79d02e0e610"
+   ],
+   "excel_also": [],
+   "formula": "=MIRR((B1:B3,C1),0.1,0.1)",
+   "id": "mirr-union",
+   "oracle_input": "=0.06969624824787268",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "MIRR shares IRR's values helper and its union #VALUE!. Excel reads the areas in written order, so this is MIRR({-100,40,40,30},0.1,0.1). Excel saved MIRR(($AQ$4:AQ4,AR5),finance_rate,reinvestment_rate) = -0.014946773809524028 in a real workbook (Rental_Property_Investment.xlsx Model_Mthly!AU5; AU6 and AU30 have the same shape), which the fixed engine reproduces within 128 ulp; the bits here are the engine's own MIRR of the same cash flows. LibreOffice cannot read the union (Err:504).",
+   "ruling": "ChiselKit Sheet Captain on DAV-118 (2026-12-25): same helper as irr-union; Excel-saved value (CHIS-235, Model_Mthly!AU5)",
+   "source": "CHIS-233 item 1, CHIS-235, CHIS-236"
+  },
+  {
+   "cells": {
+    "B1": "45000"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "40e5f9a000000000"
+   ],
+   "excel_also": [],
+   "formula": "=WORKDAY(B1,3,C1)",
+   "id": "workday-blank-holiday",
+   "oracle_input": "=45005.0",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "A single empty cell as WORKDAY's holidays is #VALUE! in IronCalc (the one-cell reference evaluates to an empty cell, which reached the invalid-holiday arm), while the empty cells of a holidays range are skipped. Excel treats it as no holiday: Excel saved WORKDAY(C18,6,H14) = 36196 with H14 empty in a real workbook (timeline.xls IPO Timeline!C19, 38 such cells). LibreOffice 24.2 answers 45005.",
+   "ruling": "Standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): local to the shared holidays reader; the Excel-saved value and LibreOffice agree (CHIS-233 item 4)",
+   "source": "CHIS-233 item 4, CHIS-235, CHIS-236"
+  },
+  {
+   "cells": {
+    "B1": "45000"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "40e5f9a000000000"
+   ],
+   "excel_also": [],
+   "formula": "=WORKDAY.INTL(B1,3,1,C1)",
+   "id": "workday-intl-blank-holiday",
+   "oracle_input": "=45005.0",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "WORKDAY.INTL reads holidays with WORKDAY's reader; a single empty cell is no holiday, the same 45005 as WORKDAY.INTL(B1,3,1). LibreOffice 24.2 answers 45005. Excel's answer is by the same reader as workday-blank-holiday; not run in Excel.",
+   "ruling": "Standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): same reader as workday-blank-holiday; LibreOffice agrees, not run in Excel",
+   "source": "CHIS-235, CHIS-236"
+  },
+  {
+   "cells": {
+    "B1": "45000"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "4020000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=NETWORKDAYS(B1,B1+10,C1)",
+   "id": "networkdays-blank-holiday",
+   "oracle_input": "=8.0",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "NETWORKDAYS reads holidays with WORKDAY's reader; a single empty cell is no holiday, the same 8 as NETWORKDAYS(B1,B1+10). LibreOffice 24.2 answers 8. Excel's answer is by the same reader as workday-blank-holiday; not run in Excel.",
+   "ruling": "Standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): same reader as workday-blank-holiday; LibreOffice agrees, not run in Excel",
+   "source": "CHIS-235, CHIS-236"
+  },
+  {
+   "cells": {
+    "B1": "45000"
+   },
+   "class": "excel-function",
+   "excel": [
+    "number",
+    "4020000000000000"
+   ],
+   "excel_also": [],
+   "formula": "=NETWORKDAYS.INTL(B1,B1+10,1,C1)",
+   "id": "networkdays-intl-blank-holiday",
+   "oracle_input": "=8.0",
+   "pristine": [
+    "error",
+    "#VALUE!"
+   ],
+   "reason": "NETWORKDAYS.INTL reads holidays with WORKDAY's reader; a single empty cell is no holiday, the same 8 as NETWORKDAYS.INTL(B1,B1+10,1). LibreOffice 24.2 answers 8. Excel's answer is by the same reader as workday-blank-holiday; not run in Excel.",
+   "ruling": "Standing Excel-divergence rule (drive://captain-noggin/AGENTS.md): same reader as workday-blank-holiday; LibreOffice agrees, not run in Excel",
+   "source": "CHIS-235, CHIS-236"
   }
  ],
  "version": 1
