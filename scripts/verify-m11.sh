@@ -50,7 +50,7 @@ fi
 reference=0
 cargo build --quiet --release --locked --manifest-path crates/diff-harness/m11/reference/Cargo.toml || reference=$?
 export M11_REFERENCE="$CARGO_TARGET_DIR/release/m11-reference" M10_BUILT=1
-steps=(contract structure formats changes undo agent durability upgrade)
+steps=(contract structure formats changes undo agent durability upgrade names)
 codes=("build=$build")
 failed=$build
 for step in "${steps[@]}"; do
