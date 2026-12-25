@@ -2,10 +2,17 @@
 // reason, on every run. A gate that has never failed proves nothing; these run before the gate itself
 // and the step fails if any fault goes unnoticed or is noticed for another reason.
 //   node|bun tests/m13/controls.mjs --host wasm:<engine.wasm>|native:<m13-native>
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { host } from "./engine.mjs";
 import { history } from "./families.mjs";
-import { checkExpected, COMMITTED_SEED, coverageCheck, digestStatus, EXPECT, ratchetCheck, runHistory, valuesCheck, winnerCheck } from "./gate.mjs";
+import { checkExpected, COMMITTED_SEED, coverageCheck, digestStatus, EXPECT, ratchetCheck, runHistory, valuesCheck, winnerCheck, workCheck } from "./gate.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
 
 const args = process.argv.slice(2);
 const H = host(args[args.indexOf("--host") + 1]);
@@ -209,6 +216,38 @@ for (const c of CASES) {
   const ok2 = g.length === 1;
   console.log("M13 control " + (ok2 ? "caught " : "MISSED ") + "incremental required but the engine reports only full" + " -> " + JSON.stringify(g));
   if (!ok2) failures.push("required but absent");
+  const q = [];
+  coverageCheck({ ledger: { counted: 0, incremental: 0, fallbacks: {} }, cycles: { counted: 4, incremental: 4, fallbacks: {} } }, { modes: ["full", "incremental"] },
+    { ...EXPECT, incremental: "required" }, q);
+  const ok3 = q.length === 1 && q[0] === "coverage: no counted transactions for ledger";
+  console.log("M13 control " + (ok3 ? "caught " : "MISSED ") + "a family run with no counted transactions, and only it" + " -> " + JSON.stringify(q));
+  if (!ok3) failures.push("uncounted family");
+}
+
+// coverage across hosts (contract §6): with the incremental path required, the counters host must have run every family
+{
+  const dir = mkdtempSync(join(tmpdir(), "m13-summary-"));
+  const record = { id: "ledger/0", family: "ledger", ms: 1, legs: { live: 1 }, failures: [], fingerprint: "x", work: { counted: 1 } };
+  writeFileSync(join(dir, "node-native-counters-ledger.json"), JSON.stringify({ host: "native:x", counters: { modes: ["full", "incremental"] }, records: [record], failures: [] }));
+  writeFileSync(join(dir, "node-native-counters-ledger.log"), "");
+  const run = spawnSync(process.execPath, [join(HERE, "summary.mjs"), dir], { encoding: "utf8" });
+  rmSync(dir, { recursive: true, force: true });
+  const ok = run.status === 1 && /coverage: no host with work counters ran volatile/.test(run.stdout);
+  console.log("M13 control " + (ok ? "caught " : "MISSED ") + "families the counters host did not run" + " -> " + JSON.stringify((run.stdout.match(/M13 FAIL coverage.*/) ?? [""])[0].slice(0, 160)));
+  if (!ok) failures.push("summary coverage");
+}
+
+// the work record against the reference's (contract §5 W1): a record that claims the incremental path after the full pass
+{
+  const f = [
+    workCheck({ path: "incremental", evaluated: 12, cellsRead: 40 }, { path: "full", cellsRead: 900 }, 10),
+    workCheck({ path: "incremental", evaluated: 3, cellsRead: 900 }, { path: "full", cellsRead: 900 }, 10),
+  ];
+  const clean = [workCheck({ path: "incremental", evaluated: 3, cellsRead: 40 }, { path: "full", cellsRead: 900 }, 10),
+    workCheck({ path: "full", evaluated: 12, cellsRead: 900 }, { path: "full", cellsRead: 900 }, 10)];
+  const ok = f.every((x) => typeof x === "string") && clean.every((x) => x === null);
+  console.log("M13 control " + (ok ? "caught " : "MISSED ") + "an incremental record with more formulas than the book, or the full pass's reads -> " + JSON.stringify(f).slice(0, 200));
+  if (!ok) failures.push("work record");
 }
 
 // digest staging (contract §2.5): v2 required but absent, and v2 present while still marked absent
@@ -232,6 +271,14 @@ for (const c of CASES) {
   const ok = f.length === 1 && f[0].includes("evaluated 10 > committed 9") && g.length === 1 && !q.length && pending.length === 1;
   console.log("M13 control " + (ok ? "caught " : "MISSED ") + "a work sum over its ratchet, and a family with no committed sums once required -> " + JSON.stringify([...f, ...g]).slice(0, 200));
   if (!ok) failures.push("ratchets");
+  const inc = { ledger: { sums: { evaluated: 10, indexEntries: 4 }, refSums: { evaluated: 9, indexEntries: 0 } } };
+  const committed = { families: { ledger: { evaluated: 9 } }, incremental: { ledger: { evaluated: 9, indexEntries: 4, cellsRead: 7 } } };
+  const full = [], over = [];
+  ratchetCheck(inc, committed, EXPECT, full, { sums: "refSums" });
+  ratchetCheck(inc, committed, EXPECT, over, { table: "incremental" });
+  const ok2 = !full.length && over.length === 2 && over[0].includes("incremental ledger evaluated 10 > committed 9") && over[1].includes("cellsRead is committed but not measured");
+  console.log("M13 control " + (ok2 ? "caught " : "MISSED ") + "the incremental table over its ratchet, and a committed sum not measured, with the full path's in bounds -> " + JSON.stringify(over).slice(0, 200));
+  if (!ok2) failures.push("incremental ratchets");
 }
 
 // D1 and the literal values (contract §3.3, §4), on hand-built states: since DAV-25 PR 2 the engine

@@ -11,9 +11,13 @@ gives the same result on every blocking run; fresh seeds run only in the non-blo
 * the blocking workflow sets none of them and never passes github.run_id;
 * the exploration workflow sets every one of them to "random";
 * every verify script sources scripts/seeds.sh and draws no seed of its own;
-* sourcing scripts/seeds.sh twice gives the same seeds, and "random" draws and prints a new one.
+* sourcing scripts/seeds.sh twice gives the same seeds, and "random" draws and prints a new one;
+* every Rust toolchain step in both workflows names an exact release (x.y.z): a moving channel such
+  as stable changes a gate's answer when the runners update (rustc 1.101.0 moved M2's
+  three-cell-cycle and the native frames, CHIS-232).
 Controls: a blocking seed from github.run_id, a verify script drawing its own seed, an exploration
-workflow missing a variable and a seed set missing a variable that a step reads must each fail.
+workflow missing a variable, a seed set missing a variable that a step reads, a toolchain step on
+stable, one on master without a version and one naming a channel must each fail.
 """
 
 import os
@@ -32,6 +36,8 @@ VERIFY = ["scripts/verify.sh", "scripts/verify-m5.sh", "scripts/verify-m6.sh", "
 FIXED_ELSEWHERE = {"M3_SEED", "M8_SEED"}
 READ = re.compile(r'(?:environ\.get\(|getenv\(|env::var\(|environ\[)"([A-Z0-9_]*SEED)"|process\.env\.([A-Z0-9_]*SEED)')
 DRAW = re.compile(r"secrets\.randbits|SystemRandom|secrets\.randbelow")
+EXACT = re.compile(r"\d+\.\d+\.\d+")
+TOOLCHAIN_STEP = re.compile(r"^(\s*)(?:- )?(?:&\w+\s*)?uses: dtolnay/rust-toolchain@(\S+)\s*$", re.M)
 
 
 def committed(text):
@@ -68,6 +74,28 @@ def problems(seeds_text, blocking, explore, scripts, reads):
     return out
 
 
+def toolchain_problems(name, text):
+    """Each dtolnay/rust-toolchain step pins x.y.z, by its ref or by toolchain: under @master."""
+    out = []
+    lines = text.splitlines()
+    for m in TOOLCHAIN_STEP.finditer(text):
+        ref = m.group(2)
+        start = text[:m.start()].count("\n") + 1
+        indent = len(m.group(1)) + 2
+        block = []
+        for line in lines[start:]:
+            if line.strip() and (len(line) - len(line.lstrip())) < indent or line.lstrip().startswith("- "):
+                break
+            block.append(line)
+        named = re.search(r"^\s*toolchain:\s*(\S+)\s*$", "\n".join(block), re.M)
+        if EXACT.fullmatch(ref):
+            continue
+        if ref != "master" or not named or not EXACT.fullmatch(named.group(1).strip("'\"")):
+            out.append(f"{name}: a Rust toolchain step does not name an exact release "
+                       f"(line {start}: @{ref}, toolchain {named.group(1) if named else 'unset'})")
+    return out
+
+
 def sourced(env):
     script = "source scripts/seeds.sh; for n in " + " ".join(committed(SEEDS.read_text())) + '; do echo "$n=${!n}"; done'
     run = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True, text=True, check=True)
@@ -79,6 +107,7 @@ def main():
     scripts = {p: (ROOT / p).read_text() for p in VERIFY}
     reads = read_seeds()
     found = problems(seeds_text, blocking, explore, scripts, reads)
+    found += toolchain_problems("verify.yml", blocking) + toolchain_problems("explore.yml", explore)
     base = {k: v for k, v in os.environ.items() if not k.endswith("SEED")}
     first, second = sourced(base)[0], sourced(base)[0]
     if first != second or any(not line.split("=", 1)[1].isdigit() for line in first.split()):
@@ -100,6 +129,17 @@ def main():
             re.sub(r"^committed_seed PROPTEST_RNG_SEED .*\n", "", seeds_text, flags=re.M), blocking,
             explore.replace("  PROPTEST_RNG_SEED: random\n", ""), scripts, reads),
     }
+    pinned = "uses: dtolnay/rust-toolchain@master\n        with:\n          toolchain: 1.100.1\n"
+    if blocking.count(pinned) < 2:
+        found.append("the toolchain controls need the blocking workflow's pinned parity step")
+    controls.update({
+        "a toolchain step on stable": toolchain_problems(
+            "verify.yml", blocking.replace(pinned, "uses: dtolnay/rust-toolchain@stable\n", 1)),
+        "a toolchain step on master without a version": toolchain_problems(
+            "verify.yml", blocking.replace(pinned, "uses: dtolnay/rust-toolchain@master\n", 1)),
+        "a toolchain step naming a channel": toolchain_problems(
+            "explore.yml", explore.replace("toolchain: 1.100.1", "toolchain: stable", 1)),
+    })
     for name, got in controls.items():
         if not got:
             found.append(f"control passes: {name}")
@@ -108,7 +148,8 @@ def main():
     if found:
         return 1
     print(f"CI seeds OK ({len(committed(seeds_text))} committed seeds cover {len(reads)} seed variables read by gate "
-          f"steps; blocking workflow fixed, exploration random; {len(controls)} controls refused)")
+          f"steps; blocking workflow fixed, exploration random; every Rust toolchain exact; "
+          f"{len(controls)} controls refused)")
     return 0
 
 

@@ -1,16 +1,21 @@
 {
-  "basis": "full path (W1 modes [\"full\"]), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. Lowered on chiselkit-sheet#23 at 09b4502 (DAV-25 PR 3: anchors from anchor_order and kept spill shapes); first pinned on chiselkit-sheet#19 at c238d5f",
+  "basis": "full path (W1 modes [\"full\"]), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. cellsHashed lowered on chiselkit-sheet#26 at e270935 (DAV-25 PR 7: the digest kept per block of 64 rows, so a write rehashes only the blocks it changed; the literal block-edges added there); the literals spill-readers, mode-switch and spill-unblock added in DAV-25 PR 5 (chiselkit-sheet#27) and partial-edges in its re-make on #28 at 7df1f79; cellsRead lowered on chiselkit-sheet#23 at 09b4502 (DAV-25 PR 3); first pinned on chiselkit-sheet#19 at c238d5f",
   "corrections": {
-    "leftover-circ": "CHIS-201: two additional spill values are present after the corrected calculation, increasing cellsHashed from 9 to 11. The full-path evaluated and cellsRead limits are unchanged."
+    "leftover-circ": "CHIS-201: two additional spill values are present after the corrected calculation, increasing cellsHashed from 9 to 11. evaluated is unchanged at 3; cellsRead fell from 52 to 51 and is lowered to it (CHIS-232, measured at ce4a821). The incremental table takes the same correction on the stack re-made on #30 (CHIS-232): cellsHashed 9 to 11 and cellsRead 52 to 51, measured on the counters host; leftover-circ never reaches the partial pass (not-evaluated, anchor-set, large), so its incremental sums equal the full path's."
   },
   "families": {
+    "block-edges": {
+      "cellsHashed": 66,
+      "cellsRead": 377,
+      "evaluated": 46
+    },
     "collisions": {
       "cellsHashed": 4041,
       "cellsRead": 25994,
       "evaluated": 2192
     },
     "cycles": {
-      "cellsHashed": 6933,
+      "cellsHashed": 6453,
       "cellsRead": 30049,
       "evaluated": 5364
     },
@@ -25,22 +30,22 @@
       "evaluated": 5
     },
     "dynrefs": {
-      "cellsHashed": 69865,
+      "cellsHashed": 59260,
       "cellsRead": 281859,
       "evaluated": 35734
     },
     "fixture-dcf": {
-      "cellsHashed": 730645,
+      "cellsHashed": 319429,
       "cellsRead": 3410459,
       "evaluated": 527770
     },
     "fixtures": {
-      "cellsHashed": 1300431,
+      "cellsHashed": 281860,
       "cellsRead": 5516458,
       "evaluated": 729440
     },
     "generated": {
-      "cellsHashed": 116658,
+      "cellsHashed": 89589,
       "cellsRead": 572681,
       "evaluated": 52650
     },
@@ -60,13 +65,13 @@
       "evaluated": 5
     },
     "ledger": {
-      "cellsHashed": 132368,
+      "cellsHashed": 114097,
       "cellsRead": 539845,
       "evaluated": 65820
     },
     "leftover-circ": {
       "cellsHashed": 11,
-      "cellsRead": 52,
+      "cellsRead": 51,
       "evaluated": 3
     },
     "leftover-circ-fresh": {
@@ -74,15 +79,40 @@
       "cellsRead": 18,
       "evaluated": 2
     },
+    "leftover-circ-padded": {
+      "cellsHashed": 255,
+      "cellsRead": 1067,
+      "evaluated": 124
+    },
     "leftover-circ-split": {
       "cellsHashed": 13,
       "cellsRead": 76,
       "evaluated": 4
     },
+    "mode-switch": {
+      "cellsHashed": 265,
+      "cellsRead": 1074,
+      "evaluated": 131
+    },
+    "partial-edges": {
+      "cellsHashed": 276,
+      "cellsRead": 1208,
+      "evaluated": 114
+    },
     "report": {
-      "cellsHashed": 208473,
+      "cellsHashed": 103835,
       "cellsRead": 886442,
       "evaluated": 102930
+    },
+    "spill-readers": {
+      "cellsHashed": 226,
+      "cellsRead": 926,
+      "evaluated": 111
+    },
+    "spill-unblock": {
+      "cellsHashed": 244,
+      "cellsRead": 1015,
+      "evaluated": 115
     },
     "spills": {
       "cellsHashed": 37161,
@@ -90,7 +120,7 @@
       "evaluated": 3104
     },
     "structural": {
-      "cellsHashed": 12796,
+      "cellsHashed": 12786,
       "cellsRead": 54463,
       "evaluated": 7679
     },
@@ -100,9 +130,168 @@
       "evaluated": 24762
     },
     "wholecol": {
-      "cellsHashed": 29657,
+      "cellsHashed": 28233,
       "cellsRead": 120138,
       "evaluated": 1549
+    }
+  },
+  "incrementalBasis": "the candidate's incremental path ({recalc: \"incremental\"}, counters host), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. First pinned on chiselkit-sheet#27 at 9ad5eef (DAV-25 PR 5); re-made on chiselkit-sheet#28's v2 digest at 7df1f79, where cellsHashed fell to the full path's in every family (1,096,513 in all, from 2,688,731) and block-edges was added (evaluated 39, cellsRead 306, against the full path's 46 and 377), with the first indexEntries sums (the index size after each write, summed). held-cells evaluated 19 and held-cells-early 17 are above the full path's 18 and 15: each late reshape fallback (1 and 2 of them) evaluates the reshaping anchor once in the partial pass before the full pass runs (design \u00a73.7); the anchors run first, so that one evaluation is all the partial pass spends. The full path's sums above are unchanged by PR 5's engine, on #28's tree too. spill-readers, mode-switch and spill-unblock are literal histories added on #27, and partial-edges on its re-make at 7df1f79 (gaps the fault proofs found), new in both tables.",
+  "incremental": {
+    "block-edges": {
+      "cellsHashed": 66,
+      "cellsRead": 306,
+      "evaluated": 39,
+      "indexEntries": 22
+    },
+    "collisions": {
+      "cellsHashed": 4041,
+      "cellsRead": 25834,
+      "evaluated": 2177,
+      "indexEntries": 2192
+    },
+    "cycles": {
+      "cellsHashed": 6453,
+      "cellsRead": 28717,
+      "evaluated": 5133,
+      "indexEntries": 6010
+    },
+    "d1": {
+      "cellsHashed": 14,
+      "cellsRead": 65,
+      "evaluated": 5,
+      "indexEntries": 5
+    },
+    "d1-sheet-order": {
+      "cellsHashed": 14,
+      "cellsRead": 65,
+      "evaluated": 5,
+      "indexEntries": 5
+    },
+    "dynrefs": {
+      "cellsHashed": 59260,
+      "cellsRead": 48664,
+      "evaluated": 7868,
+      "indexEntries": 45973
+    },
+    "fixture-dcf": {
+      "cellsHashed": 319429,
+      "cellsRead": 1289061,
+      "evaluated": 193416,
+      "indexEntries": 1747062
+    },
+    "fixtures": {
+      "cellsHashed": 281860,
+      "cellsRead": 2390331,
+      "evaluated": 320832,
+      "indexEntries": 1975972
+    },
+    "generated": {
+      "cellsHashed": 89589,
+      "cellsRead": 101520,
+      "evaluated": 16081,
+      "indexEntries": 157622
+    },
+    "held-cells": {
+      "cellsHashed": 45,
+      "cellsRead": 246,
+      "evaluated": 19,
+      "indexEntries": 12
+    },
+    "held-cells-early": {
+      "cellsHashed": 42,
+      "cellsRead": 234,
+      "evaluated": 17,
+      "indexEntries": 10
+    },
+    "kept-counts": {
+      "cellsHashed": 20,
+      "cellsRead": 82,
+      "evaluated": 4,
+      "indexEntries": 4
+    },
+    "ledger": {
+      "cellsHashed": 114097,
+      "cellsRead": 51671,
+      "evaluated": 12039,
+      "indexEntries": 109170
+    },
+    "leftover-circ": {
+      "cellsHashed": 11,
+      "cellsRead": 51,
+      "evaluated": 3,
+      "indexEntries": 8
+    },
+    "leftover-circ-fresh": {
+      "cellsHashed": 5,
+      "cellsRead": 18,
+      "evaluated": 2,
+      "indexEntries": 4
+    },
+    "leftover-circ-padded": {
+      "cellsHashed": 255,
+      "cellsRead": 371,
+      "evaluated": 45,
+      "indexEntries": 142
+    },
+    "leftover-circ-split": {
+      "cellsHashed": 13,
+      "cellsRead": 76,
+      "evaluated": 4,
+      "indexEntries": 12
+    },
+    "mode-switch": {
+      "cellsHashed": 265,
+      "cellsRead": 354,
+      "evaluated": 44,
+      "indexEntries": 104
+    },
+    "partial-edges": {
+      "cellsHashed": 276,
+      "cellsRead": 683,
+      "evaluated": 66,
+      "indexEntries": 117
+    },
+    "report": {
+      "cellsHashed": 103835,
+      "cellsRead": 244601,
+      "evaluated": 32689,
+      "indexEntries": 308882
+    },
+    "spill-readers": {
+      "cellsHashed": 226,
+      "cellsRead": 382,
+      "evaluated": 48,
+      "indexEntries": 115
+    },
+    "spill-unblock": {
+      "cellsHashed": 244,
+      "cellsRead": 695,
+      "evaluated": 80,
+      "indexEntries": 115
+    },
+    "spills": {
+      "cellsHashed": 37161,
+      "cellsRead": 120391,
+      "evaluated": 2496,
+      "indexEntries": 3580
+    },
+    "structural": {
+      "cellsHashed": 12786,
+      "cellsRead": 41669,
+      "evaluated": 6192,
+      "indexEntries": 2283
+    },
+    "volatile": {
+      "cellsHashed": 38806,
+      "cellsRead": 33887,
+      "evaluated": 8189,
+      "indexEntries": 46843
+    },
+    "wholecol": {
+      "cellsHashed": 28233,
+      "cellsRead": 62462,
+      "evaluated": 950,
+      "indexEntries": 2797
     }
   }
 }

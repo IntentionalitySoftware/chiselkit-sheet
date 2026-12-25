@@ -2524,11 +2524,16 @@ pub(crate) struct Mentions {
     /// callback handed to `MAP` or `REDUCE`, a `LET` binding, another name):
     /// what it reads has no known bound.
     pub unbounded: bool,
+    /// Whether it, or a name it expands, calls a function whose value does
+    /// not follow from the cells it mentions alone (volatile, or depending
+    /// on the sheet, the clock or a formula's identity: [`Fun::Unfaithful`]).
+    pub volatile: bool,
 }
 
 impl Mentions {
     /// Takes in what the definition of a mentioned name mentions.
     fn absorb(&mut self, definition: Mentions) {
+        self.volatile |= definition.volatile;
         self.unbounded |= definition.dynamic || definition.unbounded;
         self.dynamic |= definition.dynamic;
         self.areas.extend(definition.areas);
@@ -2563,6 +2568,30 @@ pub(crate) fn static_mentions(model: &Model<'static>) -> Vec<(Key, Mentions)> {
         }
     }
     out
+}
+
+/// The static mentions of the formulas stored at `keys` (`None` where no
+/// formula is), as [`static_mentions`] finds them.
+pub(crate) fn mentions_at(model: &Model<'static>, keys: &[Key]) -> Vec<(Key, Option<Mentions>)> {
+    let values = Values::default();
+    let mut resolver = Resolver::new(model, &values);
+    keys.iter()
+        .map(|&(sheet, row, col)| {
+            let node = model
+                .workbook
+                .worksheets
+                .get(sheet as usize)
+                .and_then(|ws| ws.sheet_data.cell(row, col))
+                .and_then(|cell| cell.get_formula())
+                .and_then(|f| model.parsed_formulas.get(sheet as usize)?.get(f as usize));
+            let mentions = node.map(|(node, _)| {
+                let mut mentions = Mentions::default();
+                resolver.mention(node, Ctx { sheet, row, col }, &mut Vec::new(), &mut Vec::new(), &mut mentions);
+                mentions
+            });
+            ((sheet, row, col), mentions)
+        })
+        .collect()
 }
 
 /// Local names in scope (LET bindings and LAMBDA parameters, innermost
@@ -2703,6 +2732,7 @@ impl Resolver<'_> {
                     .map(|a| self.mention(a, ctx, locals, expanding, out))
                     .collect();
                 out.dynamic |= matches!(fun, Fun::Indirect | Fun::Offset);
+                out.volatile |= fun == Fun::Unfaithful;
                 // The implicit extent of each range a criteria function
                 // reads in the shape of the one it walks.
                 if let Fun::Criteria(walk) = fun {
@@ -2838,6 +2868,7 @@ impl Resolver<'_> {
                 out.sums.extend(inner.sums);
                 out.dynamic |= inner.dynamic;
                 out.unbounded |= inner.unbounded;
+                out.volatile |= inner.volatile;
                 out.areas
                     .extend(inner.areas.into_iter().filter(|a| !areas.contains(a)));
                 areas

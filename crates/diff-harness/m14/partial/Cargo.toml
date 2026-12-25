@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "m14-partial"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+# The tier build (what engine-core, the WASM engines and the native hosts compile). Without it this
+# is the zero-tier build that the M2 frame check compares with pristine.
+tier = ["engine_base/tier3_full"]
+
+[dependencies]
+engine_base = { package = "engine-base", path = "../../../engine-base", default-features = false }

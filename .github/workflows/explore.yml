@@ -54,7 +54,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
       - run: scripts/verify.sh --through-m3 --profile "${{ matrix.profile }}"
         env:
           PROPTEST_CASES: '512'
@@ -63,7 +65,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - *checkout
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
       - run: scripts/verify.sh --m4-only
         env:
           M4_DEEP: '1'
