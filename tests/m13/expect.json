@@ -71,6 +71,15 @@
         "C2": "2",
         "C3": "3"
       }
+    },
+    "leftover-circ-padded": {
+      "status": "blocking",
+      "cells": {
+        "B2": "7",
+        "C1": "1",
+        "C2": "2",
+        "C3": "3"
+      }
     }
   },
   "minIncremental": {

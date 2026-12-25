@@ -79,6 +79,11 @@
       "cellsRead": 18,
       "evaluated": 2
     },
+    "leftover-circ-padded": {
+      "cellsHashed": 255,
+      "cellsRead": 1067,
+      "evaluated": 124
+    },
     "leftover-circ-split": {
       "cellsHashed": 13,
       "cellsRead": 76,
@@ -221,6 +226,12 @@
       "cellsRead": 18,
       "evaluated": 2,
       "indexEntries": 4
+    },
+    "leftover-circ-padded": {
+      "cellsHashed": 255,
+      "cellsRead": 371,
+      "evaluated": 45,
+      "indexEntries": 142
     },
     "leftover-circ-split": {
       "cellsHashed": 13,

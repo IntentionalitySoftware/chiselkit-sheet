@@ -512,6 +512,16 @@ export const LITERAL = {
   "leftover-circ": [one("A1", "1"), one("B2", LEFTOVER), many(["A1", "0"], ["C1", "=SEQUENCE(3)"])],
   "leftover-circ-fresh": [many(["A1", "0"], ["B2", LEFTOVER], ["C1", "=SEQUENCE(3)"])],
   "leftover-circ-split": [one("A1", "1"), one("B2", LEFTOVER), one("A1", "0"), one("C1", "=SEQUENCE(3)")],
+  // chiselkit-sheet#30 on the incremental path (CHIS-232): the CHIS-201 sheet with 24 unrelated cells,
+  // so that writes take the partial pass. The batch that frees B2's spill cells for C1 falls back
+  // (anchor-set) to the full pass, which relearns the anchor order after dropping the stale cells: B2
+  // must be 7 and C1:C3 1, 2, 3, live and on every replay. Then partial passes: a leaf write, A1 = 0
+  // again (B2 in the cone, reading C1's spill cells as stored), a reader of C1's spill and B2, and a
+  // leaf write. (A1 = 1 back, where B2 and C1 contest C2:C3, is left out: a lazy rebuild from an
+  // earlier checkpoint gives B2 the cells live gives C1, on main too; CHIS-232.)
+  "leftover-circ-padded": [many(...Array.from({ length: 12 }, (_, i) => [["G" + (i + 1), String(i + 1)], ["H" + (i + 1), "=G" + (i + 1) + "+1"]]).flat()),
+    one("A1", "1"), one("B2", LEFTOVER), many(["A1", "0"], ["C1", "=SEQUENCE(3)"]), one("G5", "50"), one("A1", "0"),
+    one("D1", "=SUM(C1:C3)+B2"), one("G6", "7"), one("A1", "0")],
   // DAV-25 PR 3: the limit counts a write keeps must move when a spill changes shape outside the
   // written cells. C2:C3 share the anchor's format, so as spill cells they do not count as populated;
   // when A1 shrinks the spill they become formatted blanks, which do (M12 §7), and back again.
