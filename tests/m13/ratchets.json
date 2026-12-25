@@ -1,7 +1,7 @@
 {
   "basis": "full path (W1 modes [\"full\"]), committed M13 histories, M13_SEED 49158621578; edit transactions only; contract \u00a77. Lowered on chiselkit-sheet#23 at 09b4502 (DAV-25 PR 3: anchors from anchor_order and kept spill shapes); first pinned on chiselkit-sheet#19 at c238d5f",
   "corrections": {
-    "leftover-circ": "CHIS-201: two additional spill values are present after the corrected calculation, increasing cellsHashed from 9 to 11. The full-path evaluated and cellsRead limits are unchanged."
+    "leftover-circ": "CHIS-201: two additional spill values are present after the corrected calculation, increasing cellsHashed from 9 to 11. evaluated is unchanged at 3; cellsRead fell from 52 to 51 and is lowered to it (CHIS-232, measured at ce4a821)."
   },
   "families": {
     "collisions": {
@@ -66,7 +66,7 @@
     },
     "leftover-circ": {
       "cellsHashed": 11,
-      "cellsRead": 52,
+      "cellsRead": 51,
       "evaluated": 3
     },
     "leftover-circ-fresh": {
