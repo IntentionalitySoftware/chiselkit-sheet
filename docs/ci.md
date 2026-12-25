@@ -77,12 +77,25 @@ from then on through the deterministic gate. A seed is never added to the
 gate because it fails, and the committed seed set is never changed to make
 the gate pass.
 
+Every Rust toolchain step names an exact release, because a moving channel
+changes a gate's answer when the runners update. On 2026-12-24 the runners
+moved `stable` from rustc 1.100.1 to 1.101.0. Under 1.101.0, M2's stack-byte
+control `three-cell-cycle` gives TRUE instead of `#CIRC!` on AArch64 release,
+and `check-m2-native-frames.py` finds `evaluate_node_or_union` 1,048 B against
+pristine's 1,064 B on x86_64 release, on main as before. The jobs that said `stable`
+(`parity`, `evaluator-frames`, `semantic`) now name 1.100.1, the toolchain of
+the last green gate on main; the WebAssembly, facade and other jobs keep
+1.99.0. Moving to a new toolchain is a gate change of its own: it must first
+make both of those checks hold under it.
+
 `tests/ci_seeds.py` runs with every scope of `scripts/verify.sh`. It checks
 that the committed set covers every seed variable a gate step reads, that the
 blocking workflow sets none of them and never passes `github.run_id`, that
 exploration sets them all to `random`, that every verify script sources the
 set and draws no seed of its own, and that sourcing it twice gives the same
-seeds. Its controls (a blocking seed from `github.run_id`, a verify script
-drawing its own seed, an exploration workflow or a seed set missing a
-variable) must each fail.
+seeds, and that every Rust toolchain step names an exact release. Its
+controls (a blocking seed from `github.run_id`, a verify script drawing its
+own seed, an exploration workflow or a seed set missing a variable, and a
+toolchain step on `stable`, on `master` without a version, or naming a
+channel) must each fail.
 

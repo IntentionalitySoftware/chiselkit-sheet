@@ -22,7 +22,7 @@ id = "collision-winner"
 kind = "evaluation-order"
 m2 = ["spill-unchanged-blocked-rewrite-changes-next-fallback"]
 m13 = ["d1", "collisions"]
-classify = "the departure remains when every random draw is the same value, an array formula is #SPILL! or #CIRC! in exactly one pristine book (it won or lost a contested cell), and the canonical book has no #CIRC! the live one lacks (a #CIRC! only canonical order makes, such as the leftover-#CIRC! defect, stays unclassified)"
+classify = "the departure remains when every random draw is the same value, an array formula is #SPILL! or #CIRC! in exactly one pristine book (it won or lost a contested cell), and the canonical book has no #CIRC! the live one lacks (a #CIRC! only canonical order makes stays unclassified, as in the leftover-#CIRC! case, fixed by chiselkit-sheet#30)"
 pristine = "a live session evaluates dynamic arrays in the order their formulas were entered (and the order earlier restarts arrived at); when two arrays claim a cell neither held, the one entered first wins: A1=2, A3==SEQUENCE(1,A1), C1==SEQUENCE(A1), then A1=3 leaves A3 spilling 1, 2, 3 across and C1 #SPILL!, while a freshly loaded copy of the same sheet gives the opposite"
 chiselkit = "the anchor first in sheet order (sheet, row, column) wins, live and on every replay: C1 spills 1, 2, 3 down and A3 is #SPILL!. Spill cells kept from the previous evaluation still block, so an array keeps cells it already holds (design §8)"
 excel = "not checked in Excel (no Excel available; CHIS-177 found Excel's own choice also depends on history)"
