@@ -33,7 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(ROOT / "tests/m12")]
-from harness import HOST, Book, Failures, Workerd, build, contract, databases, edit, hooked, readonly, serving, short, tables  # noqa: E402
+from harness import EMPTY, HOST, Book, Failures, Grid, Workerd, build, contract, databases, edit, hooked, readonly, serving, short, tables  # noqa: E402
 
 EXPECT = json.loads((HERE / "expect.json").read_text())
 
@@ -186,17 +186,63 @@ def upgrade(h, tmp, old, split, pure, failures, label):
     if code is not None:
         failures.append(f"{label}: rollback: the old build with migrate [\"engine\"] answered {code}")
         return
-    failures.expect(f"{label}: rollback with migrate: grid and head tx", (mig_grid, mig_head["tx"]), (end_grid, end_head["tx"]))
+    older = rollback_values(h, old)
+    if older is None:
+        failures.expect(f"{label}: rollback with migrate: grid and head tx", (mig_grid, mig_head["tx"]), (end_grid, end_head["tx"]))
+    else:
+        failures.expect(f"{label}: rollback with migrate: head tx", mig_head["tx"], end_head["tx"])
+        failures.expect(f"{label}: rollback with migrate: the old build's values (expect.json digest.rollbackValues)",
+                        older_values(mig_grid, end_grid, older), [])
     if mig_head["digest"] == end_head["digest"]:
         failures.append(f"{label}: rollback with migrate: head.digest kept the candidate's v2 string")
     failures.expect(f"{label}: rollback with migrate: identity.digest_version", stored(state)[0], 1)
     # ... and the candidate opens the migrated store again, digest unchanged
     hooked(directory)
     code, fwd_head, fwd_grid = cold(directory, state, book)
-    if code is not None:
+    if older is not None:
+        # ... unless the old build recorded other values: then EngineMismatch until migrate again,
+        # which records the candidate's values (RELEASES.md, chiselkit-sheet#30 notes)
+        if code != "EngineMismatch":
+            failures.append(f"{label}: roll forward after a rollback that recorded the old build's values answered {code or 'its head'}, not EngineMismatch")
+        hooked(directory, host={**HOST, "migrate": ["engine"]})
+        code, fwd_head, fwd_grid = cold(directory, state, book)
+        if code is not None:
+            failures.append(f"{label}: roll forward with migrate after that rollback answered {code}")
+        else:
+            failures.expect(f"{label}: roll forward with migrate after that rollback: grid and head tx", (fwd_grid, fwd_head["tx"]), (end_grid, end_head["tx"]))
+    elif code is not None:
         failures.append(f"{label}: roll forward after the migrated rollback answered {code}")
     else:
         failures.expect(f"{label}: roll forward after the migrated rollback: head and grid", (fwd_head, fwd_grid), (mig_head, mig_grid))
+
+
+def rollback_values(h, old):
+    """expect.json digest.rollbackValues: the cells an old build records differently on a migrated rollback."""
+    entry = EXPECT.get("digest", {}).get("rollbackValues", {}).get(h["id"])
+    commit = commit_of(old)
+    if entry and any(full.startswith(commit) for full in entry["olds"]):
+        return entry["display"]
+    return None
+
+
+def older_values(got, want, display):
+    """What differs from the stated old-build values: every listed Sheet1 cell shows its display text
+    ("" for an empty cell), and every other cell equals the candidate's."""
+    if not isinstance(got, Grid) or not isinstance(want, Grid):
+        return [f"grid: {got!r}"]
+    listed = {(1, int(ref[1:]), ord(ref[0]) - 64): text for ref, text in display.items()}
+    out = []
+    for key in sorted(set(got.cells) | set(want.cells)):
+        state = got.cells.get(key, EMPTY)
+        if key in listed:
+            shown = state[3] if state != EMPTY else ""
+            if (shown or "") != listed[key]:
+                out.append(f"cell {key}: shows {shown!r}, expected {listed[key]!r}")
+        elif state != want.cells.get(key, EMPTY):
+            out.append(f"cell {key}: {short(list(state), 200)} vs the candidate's {short(list(want.cells.get(key, EMPTY)), 200)}")
+    if (got.sheets, got.names) != (want.sheets, want.names):
+        out.append("tabs or names differ")
+    return out
 
 
 LIMIT_SNAPSHOT = 64
