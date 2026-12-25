@@ -2,10 +2,34 @@
   "incremental": "absent",
   "ratchets": "required",
   "digest": {
-    "v2": "absent",
+    "v2": "required",
     "decision": "B, David Turner 2026-12-20: a digest kept per block of 64 rows (design §7B option 1)",
     "flips": "DAV-25 PR 7",
-    "upgradeFrom": "931c5ab80d8e477d6db90a5c08241c3d189aa3bd"
+    "upgradeFrom": [
+      "ecb707b55a4cb451250d88df5a05d2fd9da8ac9c",
+      "c73ff5f709183c30ebe981f8ddc0bfbd0b2f6725",
+      "ce4a821e91866d88284bc91533482c9c4d2e76a1"
+    ],
+    "upgradeFromWhy": {
+      "ecb707b55a4cb451250d88df5a05d2fd9da8ac9c": "the build production runs: milestone-12-verified, deployed as chiselkit-sheet c2eb23f3 on 2026-12-14 (CanvasView CANV-46; Bryce's notes 2026-12-19); its engine and Worker sources equal 931c5ab's, the pin before",
+      "c73ff5f709183c30ebe981f8ddc0bfbd0b2f6725": "the last main before the v2 digest (DAV-25 PR 7's merge base): D1 sheet order, the speed build and DAV-25 PR 3, none deployed",
+      "ce4a821e91866d88284bc91533482c9c4d2e76a1": "main after chiselkit-sheet#30 (the leftover-#CIRC! restart fix and styled blank .xlsx cells), the merge base of the re-made DAV-25 stack, not deployed"
+    },
+    "rollbackValues": {
+      "leftover-circ": {
+        "olds": [
+          "ecb707b55a4cb451250d88df5a05d2fd9da8ac9c",
+          "c73ff5f709183c30ebe981f8ddc0bfbd0b2f6725"
+        ],
+        "display": {
+          "B2": "#CIRC!",
+          "C1": "#CIRC!",
+          "C2": "",
+          "C3": ""
+        },
+        "why": "sheets/worker/RELEASES.md (chiselkit-sheet#30 notes): the builds before #30 replay the journal strictly to B2 and C1 #CIRC!, so a migrated rollback to one of them records #CIRC! where the candidate has 7 and 1, 2, 3; rolling forward then answers EngineMismatch until migrate [\"engine\"] is given again, which records 7 and 1, 2, 3"
+      }
+    }
   },
   "expected": {},
   "decided": {
