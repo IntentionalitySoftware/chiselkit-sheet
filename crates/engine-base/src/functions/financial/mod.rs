@@ -19,6 +19,9 @@ mod financial_util;
 
 use financial_util::{compute_irr, compute_npv, compute_rate, compute_xirr, compute_xnpv};
 
+/// NPV over a union of references, `NPV(0.1,(A1:A3,C1))`, waits for Excel's answer.
+const NPV_TAKES_UNION: bool = false;
+
 // See:
 // https://github.com/apache/openoffice/blob/c014b5f2b55cff8d4b0c952d5c16d62ecde09ca1/main/scaddins/source/analysis/financial.cxx
 
@@ -897,9 +900,16 @@ impl<'a> Model<'a> {
                     self.push_npv_values_of_area(left, right, cell, &mut values)
                 }
                 // The areas of a union, `(A1:A3,C1)`, in the order they are written
-                CalcResult::Union(areas) => areas.into_iter().try_for_each(|area| {
-                    self.push_npv_values_of_area(area.left, area.right, cell, &mut values)
-                }),
+                CalcResult::Union(areas) if NPV_TAKES_UNION => {
+                    areas.into_iter().try_for_each(|area| {
+                        self.push_npv_values_of_area(area.left, area.right, cell, &mut values)
+                    })
+                }
+                CalcResult::Union(_) => Err(CalcResult::new_error(
+                    Error::VALUE,
+                    cell,
+                    "A union of references is not a value".to_string(),
+                )),
                 error @ CalcResult::Error { .. } => Err(error),
                 _ => {
                     // We ignore booleans and strings
