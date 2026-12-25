@@ -2,6 +2,9 @@
 //! the methods of the [`Model`] that list, create, check, update and delete
 //! them.
 
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, DefaultHasher};
+
 use bitcode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +78,59 @@ pub(crate) enum ParsedDefinedName {
     Formula(Node),
     /// A formula that does not parse
     InvalidDefinedNameFormula,
+}
+
+/// (index of the sheet a defined name is local to, its name)
+type NameKey = (Option<u32>, String);
+
+/// The parsed defined names, keyed by (index of the sheet the name is local
+/// to, lowercase name). A name is only ever inserted: the whole set is built
+/// again whenever a name or a sheet changes.
+#[derive(Clone, Default)]
+pub(crate) struct ParsedDefinedNames {
+    names: HashMap<NameKey, ParsedDefinedName>,
+    /// The keys of `names` by (scope, uppercase of the lowercase name). Its
+    /// hasher has fixed keys so that building it does not advance the
+    /// `RandomState` keys, and with them the iteration order, of later maps.
+    keys_by_uppercase: HashMap<NameKey, Vec<NameKey>, BuildHasherDefault<DefaultHasher>>,
+}
+
+impl ParsedDefinedNames {
+    pub(crate) fn insert(&mut self, key: NameKey, name: ParsedDefinedName) {
+        if self.names.insert(key.clone(), name).is_none() {
+            self.keys_by_uppercase
+                .entry((key.0, key.1.to_uppercase()))
+                .or_default()
+                .push(key);
+        }
+    }
+
+    pub(crate) fn get(&self, key: &NameKey) -> Option<&ParsedDefinedName> {
+        self.names.get(key)
+    }
+
+    pub(crate) fn contains_key(&self, key: &NameKey) -> bool {
+        self.names.contains_key(key)
+    }
+
+    /// The name in `scope` whose key is equal to `name` once both are
+    /// uppercase. Uppercase is not one to one (`ß` and `ss`, `ſ` and `s`):
+    /// when several keys match, the first one the map yields wins.
+    pub(crate) fn get_ignoring_case(
+        &self,
+        name: &str,
+        scope: Option<u32>,
+    ) -> Option<&ParsedDefinedName> {
+        let upper = (scope, name.to_uppercase());
+        match self.keys_by_uppercase.get(&upper)?.as_slice() {
+            [key] => self.names.get(key),
+            _ => self
+                .names
+                .iter()
+                .find(|(key, _)| key.0 == scope && key.1.to_uppercase() == upper.1)
+                .map(|(_, name)| name),
+        }
+    }
 }
 
 /// A defined name as seen by the API, both when listing names and when
@@ -1350,5 +1406,308 @@ impl<'a> Model<'a> {
         } else {
             Err("Defined name not found".to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod parsed_defined_names_tests {
+    use super::*;
+    use crate::types::DefinedName;
+
+    /// The lookup as it was before the index: a scan of the whole map
+    fn scan<'m>(
+        names: &'m HashMap<(Option<u32>, String), ParsedDefinedName>,
+        name: &str,
+        scope: Option<u32>,
+    ) -> Option<&'m ParsedDefinedName> {
+        let name_upper = name.to_uppercase();
+        for (key, df) in names {
+            if key.1.to_uppercase() == name_upper && key.0 == scope {
+                return Some(df);
+            }
+        }
+        None
+    }
+
+    const NAMES: &[&str] = &[
+        "rate", "Rate", "RATE", "tax", "A1", "SUM", "ß", "SS", "ss", "Straße", "STRASSE", "ſ", "S",
+        "s", "ı", "I", "i", "İ", "i̇", "Σ", "σ", "ς", "K", "k", "K", "ﬀ", "FF", "ǅ", "ǆ",
+    ];
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    fn same(a: Option<&ParsedDefinedName>, b: Option<&ParsedDefinedName>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::ptr::eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// Every key is in the bucket of its uppercase form, once
+    fn assert_consistent(parsed: &ParsedDefinedNames) {
+        let bucketed: usize = parsed.keys_by_uppercase.values().map(Vec::len).sum();
+        assert_eq!(bucketed, parsed.names.len());
+        for (upper, keys) in &parsed.keys_by_uppercase {
+            for key in keys {
+                assert!(parsed.names.contains_key(key));
+                assert_eq!((key.0, key.1.to_uppercase()), *upper);
+            }
+        }
+    }
+
+    fn assert_matches_scan(parsed: &ParsedDefinedNames, scopes: u32) {
+        assert_consistent(parsed);
+        for name in NAMES {
+            for scope in std::iter::once(None).chain((0..scopes).map(Some)) {
+                assert!(
+                    same(
+                        parsed.get_ignoring_case(name, scope),
+                        scan(&parsed.names, name, scope)
+                    ),
+                    "{name} in {scope:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn index_finds_what_the_scan_found() {
+        let mut rng = Rng(118);
+        for _ in 0..2_000 {
+            let mut parsed = ParsedDefinedNames::default();
+            for _ in 0..rng.below(20) {
+                let scope = rng.below(4).checked_sub(1).map(|s| s as u32);
+                let name = NAMES[rng.below(NAMES.len())].to_lowercase();
+                parsed.insert((scope, name), ParsedDefinedName::InvalidDefinedNameFormula);
+            }
+            assert_matches_scan(&parsed, 3);
+        }
+    }
+
+    #[test]
+    fn several_names_with_one_uppercase_form() {
+        let mut parsed = ParsedDefinedNames::default();
+        for name in ["ß", "ss", "ſ", "s"] {
+            parsed.insert(
+                (None, name.to_string()),
+                ParsedDefinedName::InvalidDefinedNameFormula,
+            );
+        }
+        assert_matches_scan(&parsed, 1);
+        assert!(parsed.get_ignoring_case("SS", None).is_some());
+        assert!(parsed.get_ignoring_case("S", None).is_some());
+        assert!(parsed.get_ignoring_case("S", Some(0)).is_none());
+        // A key inserted twice keeps one bucket entry
+        parsed.insert(
+            (None, "ss".to_string()),
+            ParsedDefinedName::InvalidDefinedNameFormula,
+        );
+        assert_consistent(&parsed);
+    }
+
+    fn values(model: &Model) -> Vec<(u32, i32, i32, String, Option<String>)> {
+        let mut cells = Vec::new();
+        for (sheet, worksheet) in model.workbook.worksheets.iter().enumerate() {
+            let mut keys: Vec<(i32, i32)> = worksheet
+                .sheet_data
+                .cells()
+                .map(|(r, c, _)| (r, c))
+                .collect();
+            keys.sort_unstable();
+            for (row, column) in keys {
+                let sheet = sheet as u32;
+                cells.push((
+                    sheet,
+                    row,
+                    column,
+                    model.get_formatted_cell_value(sheet, row, column).unwrap(),
+                    model.get_cell_formula(sheet, row, column).unwrap(),
+                ));
+            }
+        }
+        cells
+    }
+
+    /// The model after a change equals the same workbook opened from scratch,
+    /// and its lookups equal the scans
+    fn assert_fresh(model: &Model) {
+        let mut fresh = Model::from_bytes(&model.to_bytes(), "en").unwrap();
+        fresh.evaluate();
+        assert_eq!(values(model), values(&fresh));
+        let mut keys: Vec<_> = model.parsed_defined_names.names.keys().collect();
+        let mut fresh_keys: Vec<_> = fresh.parsed_defined_names.names.keys().collect();
+        keys.sort();
+        fresh_keys.sort();
+        assert_eq!(keys, fresh_keys);
+        assert_matches_scan(
+            &model.parsed_defined_names,
+            model.workbook.worksheets.len() as u32,
+        );
+    }
+
+    const FORMULAS: &[&str] = &[
+        "=rate*2",
+        "=RATE+Tax",
+        "=SUM(block)",
+        "=Sheet1!rate+1",
+        "=Sheet2!Rate+1",
+        "=chain+1",
+        "=IFERROR(missing,7)",
+        "=ROWS(block)",
+        "=A1+rate",
+    ];
+
+    const REFERENCES: &[&str] = &["Sheet1!$A$1", "Sheet2!$A$2", "Sheet2!$A$3", "3"];
+
+    fn entry(name: &str, formula: &str, scope: Option<u32>) -> DefinedNameEntry {
+        let entry = DefinedNameEntry::new(name, formula);
+        match scope {
+            Some(sheet) => entry.scope(sheet),
+            None => entry,
+        }
+    }
+
+    /// Names in levels: a name refers only to names of a later level, so that
+    /// no name refers to itself (that overflows the stack on main as well).
+    /// Only `block` is a range: a cell typed while a name was undefined
+    /// stays scalar (the CHIS-227 defect, a debug assertion on main).
+    const DEFINED: &[(&str, &[&str])] = &[
+        ("chain", &["rate+1", "Rate*2+tax"]),
+        ("rate", &["tax*10", "SUM(block)+tax"]),
+        ("Rate", &["tax*10", "SUM(block)+tax"]),
+        ("tax", &[]),
+        ("block", &["Sheet1!$A$1:$A$3", "Sheet2!$A$1:$A$3"]),
+        ("missing", &[]),
+        ("ß", &[]),
+        ("SS", &[]),
+    ];
+
+    fn definition(rng: &mut Rng, name: &str) -> &'static str {
+        let formulas = DEFINED
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(&[][..], |(_, f)| *f);
+        let choice = rng.below(REFERENCES.len() + formulas.len());
+        REFERENCES
+            .get(choice)
+            .copied()
+            .unwrap_or_else(|| formulas[choice - REFERENCES.len()])
+    }
+
+    #[test]
+    fn every_change_of_names_and_sheets_matches_a_fresh_open() {
+        let mut rng = Rng(118);
+        for _ in 0..24 {
+            let mut model = Model::new_empty("model", "en", "UTC", "en").unwrap();
+            model.add_sheet("Sheet2").unwrap();
+            for sheet in 0..2 {
+                for row in 1..4 {
+                    model
+                        .set_user_input(sheet, row, 1, format!("{}", row + 10 * sheet as i32))
+                        .unwrap();
+                }
+                for (i, formula) in FORMULAS.iter().enumerate() {
+                    model
+                        .set_user_input(sheet, i as i32 + 1, 2, formula.to_string())
+                        .unwrap();
+                }
+            }
+            model.evaluate();
+            for _ in 0..40 {
+                let sheets = model.workbook.worksheets.len();
+                let op = rng.below(11);
+                let existing = model.get_defined_name_list();
+                let (name, scope) = match op {
+                    2..=4 if !existing.is_empty() => {
+                        let picked = &existing[rng.below(existing.len())];
+                        (picked.name.clone(), picked.scope)
+                    }
+                    _ => (
+                        DEFINED[rng.below(DEFINED.len())].0.to_string(),
+                        rng.below(sheets + 2).checked_sub(2).map(|s| s as u32),
+                    ),
+                };
+                let name = name.as_str();
+                let _ = match op {
+                    0 | 1 => model.new_defined_name(entry(name, definition(&mut rng, name), scope)),
+                    // A rename keeps the definition and takes a name no
+                    // definition uses, so that it makes no cycle
+                    2 => {
+                        let formula = existing
+                            .iter()
+                            .find(|e| e.name == name && e.scope == scope)
+                            .map_or(String::new(), |e| e.formula.clone());
+                        let new_name = format!("renamed{}", rng.below(4));
+                        model.update_defined_name(name, scope, entry(&new_name, &formula, scope))
+                    }
+                    3 => model.update_defined_name(
+                        name,
+                        scope,
+                        entry(
+                            name,
+                            definition(&mut rng, name),
+                            rng.below(sheets + 1).checked_sub(1).map(|s| s as u32),
+                        ),
+                    ),
+                    4 => model.delete_defined_name(name, scope),
+                    5 => model.add_sheet(&format!("Extra{}", rng.below(5))),
+                    6 => model.insert_sheet(&format!("Ins{}", rng.below(5)), 0, None),
+                    7 => {
+                        let sheet = rng.below(sheets) as u32;
+                        let names = ["Sheet1", "Sheet2", "Other", "sheet1"];
+                        model.rename_sheet_by_index(sheet, names[rng.below(names.len())])
+                    }
+                    8 => model.duplicate_sheet(rng.below(sheets) as u32).map(|_| ()),
+                    9 => model.move_sheet(rng.below(sheets) as u32, rng.below(sheets) as u32),
+                    _ if sheets > 1 => model.delete_sheet(rng.below(sheets) as u32),
+                    _ => Ok(()),
+                };
+                assert_fresh(&model);
+            }
+        }
+    }
+
+    #[test]
+    fn names_as_a_file_brings_them() {
+        // Duplicates and case variants a file may hold, the first one wins
+        let mut model = Model::new_empty("model", "en", "UTC", "en").unwrap();
+        model.add_sheet("Sheet2").unwrap();
+        model.set_user_input(0, 1, 1, "1".to_string()).unwrap();
+        model.set_user_input(0, 2, 1, "2".to_string()).unwrap();
+        model.set_user_input(1, 1, 1, "3".to_string()).unwrap();
+        let sheet2 = model.workbook.worksheets[1].sheet_id;
+        for (name, formula, sheet_id) in [
+            ("Rate", "Sheet1!$A$1", None),
+            ("RATE", "Sheet1!$A$2", None),
+            ("rate", "Sheet2!$A$1", Some(sheet2)),
+            ("ß", "Sheet1!$A$2", None),
+            ("SS", "Sheet2!$A$1", Some(sheet2)),
+        ] {
+            model.workbook.defined_names.push(DefinedName {
+                name: name.to_string(),
+                formula: formula.to_string(),
+                sheet_id,
+                hidden: false,
+                comment: String::new(),
+            });
+        }
+        model.set_user_input(0, 1, 2, "=rate".to_string()).unwrap();
+        model.set_user_input(1, 1, 2, "=rAtE".to_string()).unwrap();
+        model.set_user_input(0, 2, 2, "=ß*10".to_string()).unwrap();
+        model.reset_parsed_structures();
+        assert_eq!(model.get_formatted_cell_value(0, 1, 2).unwrap(), "2");
+        assert_eq!(model.get_formatted_cell_value(1, 1, 2).unwrap(), "3");
+        assert_eq!(model.get_formatted_cell_value(0, 2, 2).unwrap(), "20");
+        assert_fresh(&model);
     }
 }

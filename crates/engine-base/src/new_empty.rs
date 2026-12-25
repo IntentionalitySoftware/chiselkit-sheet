@@ -18,7 +18,7 @@ use crate::{
     },
     language::{get_default_language, get_language},
     locale::{get_default_locale, get_locale},
-    model::{get_milliseconds_since_epoch, Model, ParsedDefinedName},
+    model::{get_milliseconds_since_epoch, Model, ParsedDefinedName, ParsedDefinedNames},
     types::{
         parameter_names, DateSystem, DefinedName, Metadata, NamedFunction, SheetState, Workbook,
         WorkbookSettings, Worksheet,
@@ -116,7 +116,7 @@ impl<'a> Model<'a> {
             .map(|dn| (dn.name.clone(), dn.formula.clone(), dn.sheet_id))
             .collect();
 
-        let mut parsed_defined_names = HashMap::new();
+        let mut parsed_defined_names = ParsedDefinedNames::default();
 
         for (name, formula, sheet_id) in entries {
             let local_sheet_index = if let Some(sid) = sheet_id {
@@ -239,7 +239,7 @@ impl<'a> Model<'a> {
             .set_named_functions(self.workbook.get_named_functions_with_scope());
         self.parsed_formulas = vec![];
         self.parse_formulas();
-        self.parsed_defined_names = HashMap::new();
+        self.parsed_defined_names = ParsedDefinedNames::default();
         self.parse_defined_names();
         self.parse_named_functions();
         self.evaluate();
@@ -780,7 +780,7 @@ impl<'a> Model<'a> {
             shared_formula_lookup: Vec::new(),
             last_sum: None,
             lambda_stack: 0,
-            parsed_defined_names: HashMap::new(),
+            parsed_defined_names: ParsedDefinedNames::default(),
             parsed_named_functions: HashMap::new(),
             parser,
             locale,

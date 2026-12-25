@@ -29,7 +29,9 @@ f_args  => e (',' e)*
 </pre>
 */
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, DefaultHasher};
 
 use crate::functions::Function;
 use crate::language::get_default_language;
@@ -356,6 +358,9 @@ pub struct Parser<'a> {
     lexer: lexer::Lexer<'a>,
     worksheets: Vec<String>,
     defined_names: Vec<DefinedNameS>,
+    /// `defined_names` by lowercase name, built on the first lookup and
+    /// dropped whenever `defined_names` is replaced
+    defined_name_index: OnceCell<DefinedNameIndex>,
     /// The named functions (name, sheet index it is local to), so that a
     /// reference to one takes the name as it was defined
     named_functions: Vec<(String, Option<u32>)>,
@@ -376,6 +381,31 @@ pub struct Parser<'a> {
     /// function/name completion even when the surrounding parse succeeds (`SU`,
     /// `A1+F`) or fails for an unrelated reason (`IF(VLOOK`). See that method.
     trailing_name: Option<(String, usize)>,
+}
+
+/// Where a defined name is in the list, by lowercase name: the first entry in
+/// the workbook scope and the first entry local to each sheet that has one.
+/// Its hasher has fixed keys: a `RandomState` would advance the keys of every
+/// map created after it, and so the order in which those maps are iterated.
+type DefinedNameIndex =
+    HashMap<String, (Option<usize>, Vec<(u32, usize)>), BuildHasherDefault<DefaultHasher>>;
+
+fn index_defined_names(defined_names: &[DefinedNameS]) -> DefinedNameIndex {
+    let mut index = DefinedNameIndex::default();
+    for (position, (name, scope, _)) in defined_names.iter().enumerate() {
+        let (workbook, local) = index.entry(name.to_lowercase()).or_default();
+        match scope {
+            None => {
+                workbook.get_or_insert(position);
+            }
+            Some(sheet) => {
+                if !local.iter().any(|(s, _)| s == sheet) {
+                    local.push((*sheet, position));
+                }
+            }
+        }
+    }
+    index
 }
 
 pub fn new_parser_english<'a>(
@@ -406,6 +436,7 @@ impl<'a> Parser<'a> {
             lexer,
             worksheets,
             defined_names,
+            defined_name_index: OnceCell::new(),
             named_functions: Vec::new(),
             bound_names: Vec::new(),
             context,
@@ -437,6 +468,7 @@ impl<'a> Parser<'a> {
     ) {
         self.worksheets = worksheets;
         self.defined_names = defined_names;
+        self.defined_name_index = OnceCell::new();
     }
 
     /// Sets the named functions as (name, index of the sheet the function is
@@ -611,18 +643,27 @@ impl<'a> Parser<'a> {
     //  * None: If there is no defined name by that name
     //  * Some((Some(index), formula)): If there is a defined name local to that sheet
     //  * Some(None): If there is a global defined name
+    //
+    // Names are equal when their lowercase forms are: the first entry local to
+    // the sheet wins, then the first workbook one.
     fn get_defined_name(&self, name: &str, sheet: u32) -> Option<(Option<u32>, String)> {
-        for (df_name, df_scope, df_formula) in &self.defined_names {
-            if name.to_lowercase() == df_name.to_lowercase() && df_scope == &Some(sheet) {
-                return Some((*df_scope, df_formula.to_owned()));
-            }
+        let (_, df_scope, df_formula) =
+            &self.defined_names[self.defined_name_position(name, sheet)?];
+        Some((*df_scope, df_formula.to_owned()))
+    }
+
+    fn defined_name_position(&self, name: &str, sheet: u32) -> Option<usize> {
+        if self.defined_names.is_empty() {
+            return None;
         }
-        for (df_name, df_scope, df_formula) in &self.defined_names {
-            if name.to_lowercase() == df_name.to_lowercase() && df_scope.is_none() {
-                return Some((None, df_formula.to_owned()));
-            }
+        let index = self
+            .defined_name_index
+            .get_or_init(|| index_defined_names(&self.defined_names));
+        let (workbook, local) = index.get(&name.to_lowercase())?;
+        match local.iter().find(|(s, _)| *s == sheet) {
+            Some((_, position)) => Some(*position),
+            None => *workbook,
         }
-        None
     }
 
     fn parse_expr(&mut self) -> Node {
@@ -1711,5 +1752,132 @@ impl<'a> Parser<'a> {
             ExpectedTokens::Argument(fn_name.to_string(), index),
             ExpectedTokens::Range,
         ];
+    }
+}
+
+#[cfg(test)]
+mod defined_name_index_tests {
+    use super::*;
+
+    /// The lookup as it was before the index: a scan of the whole list
+    fn linear(
+        defined_names: &[DefinedNameS],
+        name: &str,
+        sheet: u32,
+    ) -> Option<(Option<u32>, String)> {
+        for (df_name, df_scope, df_formula) in defined_names {
+            if name.to_lowercase() == df_name.to_lowercase() && df_scope == &Some(sheet) {
+                return Some((*df_scope, df_formula.to_owned()));
+            }
+        }
+        for (df_name, df_scope, df_formula) in defined_names {
+            if name.to_lowercase() == df_name.to_lowercase() && df_scope.is_none() {
+                return Some((None, df_formula.to_owned()));
+            }
+        }
+        None
+    }
+
+    const NAMES: &[&str] = &[
+        "rate", "Rate", "RATE", "rAtE", "tax", "A1", "XFD1", "SUM", "Sum", "_x", "ß", "SS", "ss",
+        "Ss", "Straße", "STRASSE", "strasse", "ſ", "S", "s", "ı", "I", "i", "İ", "i̇", "Σ", "σ",
+        "ς", "ΣΑΣ", "σας", "K", "k", "K", "ﬀ", "FF", "ǅ", "ǆ", "Ǆ", "Ꭰ", "ꭰ",
+    ];
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    fn random_names(rng: &mut Rng, sheets: u32) -> Vec<DefinedNameS> {
+        let count = rng.below(24);
+        (0..count)
+            .map(|i| {
+                let scope = match rng.below(sheets as usize + 2) {
+                    0 | 1 => None,
+                    s => Some(s as u32 - 2),
+                };
+                (
+                    NAMES[rng.below(NAMES.len())].to_string(),
+                    scope,
+                    format!("f{i}"),
+                )
+            })
+            .collect()
+    }
+
+    fn assert_matches_linear(parser: &Parser, defined_names: &[DefinedNameS], sheets: u32) {
+        for name in NAMES {
+            for sheet in 0..sheets + 1 {
+                assert_eq!(
+                    parser.get_defined_name(name, sheet),
+                    linear(defined_names, name, sheet),
+                    "{name} in sheet {sheet} of {defined_names:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn index_finds_what_the_scan_found() {
+        let sheets = vec![
+            "Sheet1".to_string(),
+            "Sheet2".to_string(),
+            "Sheet3".to_string(),
+        ];
+        let mut rng = Rng(118);
+        for _ in 0..2_000 {
+            let defined_names = random_names(&mut rng, 3);
+            let parser = new_parser_english(sheets.clone(), defined_names.clone(), HashMap::new());
+            assert_matches_linear(&parser, &defined_names, 3);
+        }
+    }
+
+    #[test]
+    fn index_follows_every_new_list() {
+        let sheets = vec!["Sheet1".to_string(), "Sheet2".to_string()];
+        let mut rng = Rng(25);
+        let first = random_names(&mut rng, 2);
+        let mut parser = new_parser_english(sheets.clone(), first.clone(), HashMap::new());
+        for _ in 0..500 {
+            // A lookup builds the index; the next list must drop it
+            let before = random_names(&mut rng, 2);
+            parser.set_worksheets_and_names(sheets.clone(), before.clone());
+            assert_matches_linear(&parser, &before, 2);
+            let copy = parser.clone();
+            let after = random_names(&mut rng, 2);
+            parser.set_worksheets_and_names(sheets.clone(), after.clone());
+            assert_matches_linear(&parser, &after, 2);
+            assert_matches_linear(&copy, &before, 2);
+        }
+        parser.set_worksheets_and_names(sheets, Vec::new());
+        assert_matches_linear(&parser, &[], 2);
+    }
+
+    #[test]
+    fn local_name_shadows_workbook_name_and_first_entry_wins() {
+        let defined_names: Vec<DefinedNameS> = vec![
+            ("Rate".to_string(), None, "Sheet1!$A$1".to_string()),
+            ("RATE".to_string(), Some(1), "Sheet2!$B$1".to_string()),
+            ("rate".to_string(), None, "Sheet1!$A$2".to_string()),
+            ("rate".to_string(), Some(1), "Sheet2!$B$2".to_string()),
+        ];
+        let sheets = vec!["Sheet1".to_string(), "Sheet2".to_string()];
+        let parser = new_parser_english(sheets, defined_names, HashMap::new());
+        assert_eq!(
+            parser.get_defined_name("rAtE", 0),
+            Some((None, "Sheet1!$A$1".to_string()))
+        );
+        assert_eq!(
+            parser.get_defined_name("rate", 1),
+            Some((Some(1), "Sheet2!$B$1".to_string()))
+        );
+        assert_eq!(parser.get_defined_name("rates", 0), None);
     }
 }

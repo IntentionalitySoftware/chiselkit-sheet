@@ -35,8 +35,8 @@ use crate::{
 };
 
 use crate::evaluation::{CellKey, Evaluation, FormulaCell, Seen};
-pub(crate) use crate::names::ParsedDefinedName;
 pub use crate::names::{DefinedNameEntry, NamedFunctionCheck, NamedFunctionEntry};
+pub(crate) use crate::names::{ParsedDefinedName, ParsedDefinedNames};
 use crate::{cf_types::CfCellResult, tz::Tz};
 
 #[cfg(any(test, feature = "mock_time"))]
@@ -242,7 +242,7 @@ pub struct Model<'a> {
     /// borrowed mutably, without copying it.
     pub parsed_formulas: Vec<Vec<(Arc<Node>, StaticResult)>>,
     /// A list of parsed defined names
-    pub(crate) parsed_defined_names: HashMap<(Option<u32>, String), ParsedDefinedName>,
+    pub(crate) parsed_defined_names: ParsedDefinedNames,
     /// The parsed named functions: parameters and body, keyed by (sheet index
     /// the function is local to, lowercase name)
     pub(crate) parsed_named_functions: HashMap<(Option<u32>, String), (Vec<NamedVariable>, Node)>,
@@ -2203,7 +2203,7 @@ impl<'a> Model<'a> {
             last_sum: None,
             lambda_stack: 0,
             shared_strings,
-            parsed_defined_names: HashMap::new(),
+            parsed_defined_names: ParsedDefinedNames::default(),
             parsed_named_functions: HashMap::new(),
             parser,
             language,
@@ -3297,14 +3297,10 @@ impl<'a> Model<'a> {
         name: &str,
         scope: Option<u32>,
     ) -> Result<Option<ParsedDefinedName>, String> {
-        let name_upper = name.to_uppercase();
-
-        for (key, df) in &self.parsed_defined_names {
-            if key.1.to_uppercase() == name_upper && key.0 == scope {
-                return Ok(Some(df.clone()));
-            }
-        }
-        Ok(None)
+        Ok(self
+            .parsed_defined_names
+            .get_ignoring_case(name, scope)
+            .cloned())
     }
 
     /// Gets the Excel Value (Bool, Number, String) of a cell
