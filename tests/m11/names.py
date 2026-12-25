@@ -12,6 +12,7 @@ a checkpoint restore, a journal replay, undo and redo, a revert and an xlsx expo
 import io
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -24,6 +25,7 @@ MODULE = Path(os.environ.get("M11_NAMES_WASM", ROOT / "target/m5/wasm/tier3_xlsx
 NATIVE = ROOT / "target/release/m8-native"
 HOST = {"clock_ms": "0", "seed": "1"}
 NAME = ["error", "#NAME?"]
+UNIT_FILTERS, UNIT_TESTS = ("defined_name_index_tests", "parsed_defined_names_tests"), 7
 
 
 def N(x):
@@ -246,6 +248,17 @@ def main():
     if not (MODULE.is_file() and NATIVE.is_file()):
         raise SystemExit("M11 names needs the M8 native peer and tier3_xlsx.wasm (python3 -B tests/m9/build.py)")
     failures = total = 0
+    # The index's own unit tests: every lookup equals the scan, and the index equals a fresh build after
+    # random name and sheet operations. The rest of the engine-base suite has known failures on main.
+    total += 1
+    units = subprocess.run(["cargo", "test", "--quiet", "--locked", "-p", "engine-base", "--lib", "--", *UNIT_FILTERS],
+                           cwd=ROOT, capture_output=True, text=True)
+    passed = re.search(r"test result: ok\. (\d+) passed; 0 failed", units.stdout)
+    if units.returncode or not passed or int(passed.group(1)) < UNIT_TESTS:
+        failures += 1
+        print(f"M11 FAIL names unit tests ({' '.join(UNIT_FILTERS)}): {(units.stdout + units.stderr).strip()[-400:]}")
+    else:
+        print(f"M11 names unit tests: {passed.group(1)} passed")
     for kind in ("native", "node"):
         for case in CASES:
             want = list(case[2].values())
